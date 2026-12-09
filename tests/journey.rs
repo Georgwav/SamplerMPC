@@ -1,0 +1,369 @@
+//! Plays the device from the first click to opening the project again, without a window.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use samplermpc::app::{App, Key, Screen};
+use samplermpc::audio::engine::{Engine, engine};
+use samplermpc::media::files;
+use samplermpc::screen::Body;
+
+const RATE: u32 = 48_000;
+
+struct Player {
+    app: App,
+    engine: Engine,
+    home: PathBuf,
+}
+
+impl Player {
+    fn new(name: &str) -> Self {
+        let home =
+            std::env::temp_dir().join(format!("samplermpc-journey-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        Self::open(home)
+    }
+
+    fn open(home: PathBuf) -> Self {
+        let (remote, engine) = engine(RATE);
+        let app = App::new(&home, Some(remote), RATE, &(Arc::new(|| {}) as Arc<_>));
+        let mut player = Self { app, engine, home };
+        player.until(|player| {
+            player.app.press_pad(15, 127);
+            let heard = player.run(0.01) > 0.01;
+            player.app.release_pad(15);
+            heard
+        });
+        player.app.press(Key::Stop);
+        player.run(0.5);
+        player.app.select(0);
+        player
+    }
+
+    /// Lets time pass; returns the loudest moment.
+    fn run(&mut self, seconds: f64) -> f32 {
+        let mut block = [[0.0; 2]; 128];
+        let mut peak = 0.0f32;
+        for _ in 0..(seconds * f64::from(RATE) / 128.0) as usize {
+            self.engine.process(&mut block);
+            peak = block
+                .iter()
+                .flatten()
+                .fold(peak, |peak, x| peak.max(x.abs()));
+        }
+        self.app.tick();
+        peak
+    }
+
+    #[track_caller]
+    fn until(&mut self, done: impl Fn(&mut Self) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            let page = self.app.page();
+            let late = start.elapsed() > Duration::from_secs(180);
+            assert!(!late, "waited too long at {:?}", (page.title, page.hint));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn tap(&mut self, pad: usize) -> f32 {
+        self.app.press_pad(pad, 110);
+        let peak = self.run(0.05);
+        self.app.release_pad(pad);
+        peak
+    }
+
+    fn events(&self) -> Vec<(u32, u8)> {
+        let mut events: Vec<_> = self.app.sequence().tracks[0]
+            .events
+            .iter()
+            .map(|one| (one.tick, one.pad))
+            .collect();
+        events.sort_unstable();
+        events
+    }
+}
+
+#[test]
+fn record_a_beat_undo_it_and_find_it_again() {
+    let mut player = Player::new("beat");
+    for pad in 0..16 {
+        assert!(player.tap(pad) > 0.02, "pad {pad} is silent");
+        player.run(0.1);
+    }
+    player.app.press(Key::Stop);
+    player.run(2.5);
+    player.app.press(Key::Record);
+    assert!(player.run(0.2) < 0.01, "it waits for the first pad");
+    player.tap(0);
+    player.run(0.45);
+    player.tap(1);
+    player.run(0.45);
+    player.tap(0);
+    player.app.press(Key::Record);
+    assert_eq!(player.events(), [(0, 0), (960, 1), (1920, 0)]);
+    // It plays back by itself: past the end and round again.
+    player.run(2.9);
+    assert!(player.run(0.2) > 0.1);
+    player.app.press(Key::Stop);
+    player.app.press(Key::Undo);
+    assert!(player.events().is_empty());
+    player.app.press(Key::Shift);
+    player.app.press(Key::Undo);
+    assert_eq!(player.events().len(), 3);
+    player.app.save();
+    let again = Player::open(player.home.clone());
+    assert_eq!(again.events(), player.events());
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn add_a_loop_and_chop_it_onto_pads() {
+    let mut player = Player::new("chop");
+    let file = player.home.join("My loop.wav");
+    let hits: Vec<[f32; 2]> = (0..RATE as usize * 2)
+        .map(|frame| {
+            let t = (frame % 24_000) as f32 / RATE as f32;
+            [(t * 900.0).sin() * (-t * 30.0).exp(); 2]
+        })
+        .collect();
+    files::write(&file, &hits, RATE).unwrap();
+    player.app.add_file(file);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().title == "My loop"
+    });
+    // The kit fills bank A, so it lands on the next one.
+    assert_eq!(player.app.selection.pad, 16);
+    player.app.press(Key::Open(Screen::Chop));
+    assert!(
+        player.app.page().title.ends_with('4'),
+        "{}",
+        player.app.page().title
+    );
+    player.app.push_select();
+    assert_eq!(player.app.selection.pad, 32);
+    player.until(|player| player.tap(3) > 0.1);
+    player.app.press(Key::Undo);
+    player.run(1.0);
+    assert_eq!(player.tap(2), 0.0);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn knobs_always_change_the_sound_on_screen() {
+    let mut player = Player::new("knobs");
+    player.tap(4);
+    player.app.set_dial(1, 1.0);
+    assert_eq!(player.app.page().dials[1].value, "+24");
+    player.tap(5);
+    let page = player.app.page();
+    assert_eq!(
+        (page.title.as_str(), page.dials[1].value.as_str()),
+        ("Clap", "+0")
+    );
+    player.app.reset_dial(1);
+    player.tap(4);
+    assert_eq!(player.app.page().dials[1].value, "+24");
+    player.app.reset_dial(1);
+    assert_eq!(player.app.page().dials[1].value, "+0");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn every_screen_opens_closes_and_takes_every_click() {
+    let mut player = Player::new("screens");
+    for screen in [
+        Screen::Sounds,
+        Screen::Sample,
+        Screen::Chop,
+        Screen::Pad,
+        Screen::Steps,
+        Screen::Mix,
+        Screen::Song,
+    ] {
+        player.app.press(Key::Open(screen));
+        assert_eq!(player.app.screen, screen);
+        let page = player.app.page();
+        assert!(!page.title.is_empty() && !page.hint.is_empty());
+        for turn in [0.0, 0.3, 0.7, 1.0] {
+            (0..3).for_each(|dial| player.app.set_dial(dial, turn));
+        }
+        for spot in 0..60 {
+            player.app.screen = screen;
+            player.app.turn_select(1);
+            player
+                .app
+                .click_screen((spot % 10) as f32 / 9.0, (spot / 10) as f32 / 5.0);
+            player.app.page();
+        }
+        player.app.screen = screen;
+        player.app.press(Key::Back);
+        assert_eq!(player.app.screen, Screen::Home);
+    }
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn steps_are_drawn_with_the_pads() {
+    let mut player = Player::new("steps");
+    player.tap(1);
+    player.app.press(Key::Open(Screen::Steps));
+    for pad in [4, 12] {
+        player.app.press_pad(pad, 100);
+        player.app.release_pad(pad);
+    }
+    assert_eq!(player.events(), [(960, 1), (2880, 1)]);
+    let Body::Steps { steps, .. } = player.app.page().body else {
+        panic!()
+    };
+    assert!(steps[4] > 0.5 && steps[12] > 0.5 && steps[5] == 0.0);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn the_device_samples_itself() {
+    let mut player = Player::new("sample");
+    player.app.press(Key::Open(Screen::Sample));
+    player.app.set_dial(0, 1.0);
+    player.app.push_select();
+    player.run(0.3);
+    assert_eq!(
+        player.app.page().body,
+        Body::Words {
+            big: "Listening".into(),
+            small: "Starts with the first sound from this device".into(),
+        }
+    );
+    player.tap(0);
+    player.run(0.4);
+    assert!(
+        player.app.page().title.starts_with("Recording 0.4"),
+        "{}",
+        player.app.page().title
+    );
+    player.app.push_select();
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().title == "Take"
+    });
+    assert_eq!(player.app.selection.pad, 16);
+    player.run(1.0);
+    player.until(|player| player.tap(0) > 0.1);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn export_writes_the_mix_and_every_pad() {
+    let mut player = Player::new("export");
+    player.tap(0);
+    player.app.press(Key::Open(Screen::Steps));
+    (0..3).for_each(|beat| player.app.press_pad(beat * 4, 120));
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Song));
+    let folder = player.home.join("Beat/exports/Beat");
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().hint.starts_with("Exported")
+    });
+    let mix = files::read(&folder.join("Mix.wav")).unwrap();
+    let kick = files::read(&folder.join("Kick.wav")).unwrap();
+    // Two bars at 120 are four seconds.
+    assert!(mix.frames.len() >= RATE as usize * 4 && mix.frames == kick.frames);
+    assert!(mix.frames[..4800].iter().any(|frame| frame[0].abs() > 0.2));
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn projects_stay_apart() {
+    let mut player = Player::new("projects");
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(3, 100);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Sounds));
+    assert_eq!(player.app.page().title, "Projects");
+    player.app.push_select();
+    assert_eq!(player.app.project.name, "Beat 2");
+    assert!(player.events().is_empty());
+    player.until(|player| player.tap(0) > 0.1);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Sounds));
+    player.app.turn_select(2);
+    player.app.push_select();
+    assert_eq!(
+        (player.app.project.name.as_str(), player.events().len()),
+        ("Beat", 1)
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn copy_solo_layers_and_chords() {
+    let mut player = Player::new("more");
+    player.tap(0);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Erase);
+    player.app.press_pad(5, 100);
+    assert_eq!(
+        (player.app.selection.pad, player.app.page().title.as_str()),
+        (5, "Kick")
+    );
+    player.app.press(Key::Shift);
+    player.app.press(Key::Mute);
+    player.app.press_pad(1, 100);
+    player.run(1.0);
+    player.app.press(Key::Mute);
+    player.app.press(Key::Back);
+    player.app.press(Key::Open(Screen::Sounds));
+    player.app.turn_select(1);
+    player.app.set_shift(true);
+    player.app.push_select();
+    player.app.set_shift(false);
+    player.app.press(Key::Open(Screen::Pad));
+    player.app.turn_select(5);
+    assert_eq!(player.app.page().dials[0].value, "2 of 2");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Notes);
+    player.app.press(Key::Record);
+    player.app.press_pad(0, 100);
+    player.run(0.1);
+    assert_eq!(player.events().len(), 3, "a chord is three notes");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// Needs the splitter's download, so it only runs when asked: `cargo test -- --ignored`
+#[test]
+#[ignore = "downloads the splitter"]
+fn split_a_song_play_its_parts() {
+    let Some(song) = std::env::var_os("SONG") else {
+        panic!("set SONG to a file")
+    };
+    let mut player = Player::new("split");
+    player.app.program = env!("CARGO_BIN_EXE_samplermpc").into();
+    player.app.add_file(song.into());
+    let see = |words: &'static str| {
+        move |player: &mut Player| {
+            player.run(0.01);
+            player.app.page().hint.contains(words)
+        }
+    };
+    player.until(see("is on pad"));
+    player.app.push_select();
+    assert!(matches!(player.app.page().body, Body::Progress { .. }));
+    player.app.push_select();
+    player.until(see("stopped"));
+    player.app.push_select();
+    player.until(see("Vocals, drums, bass and music: pads B2 to B5"));
+    for pad in 1..5 {
+        player.until(|player| {
+            player.tap(pad);
+            let heard = player.run(45.0) > 0.01;
+            player.app.press(Key::Stop);
+            player.run(0.1);
+            heard
+        });
+    }
+    player.until(see("cleaner"));
+    std::fs::remove_dir_all(&player.home).unwrap();
+}

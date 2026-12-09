@@ -1,0 +1,685 @@
+//! The device as it stands in front of you: what is under the pointer, what is
+//! pressed, how far every knob is turned and which lights are on.
+
+use std::collections::HashMap;
+use std::f32::consts::PI;
+
+use glam::{Mat4, Vec2, Vec3, Vec4};
+
+use super::camera::{Pose, View};
+use super::hand::Hand;
+use super::model::{Model, Part};
+use super::motion::{Feel, Press, Spring};
+use super::render::{PartState, Placement};
+use crate::app::{App, Key, Screen};
+
+const KEY: (Feel, f64, f64) = (
+    Feel {
+        stiffness: 2600.0,
+        damping: 62.0,
+    },
+    0.0016,
+    0.55,
+);
+const PAD: (Feel, f64, f64) = (
+    Feel {
+        stiffness: 2200.0,
+        damping: 54.0,
+    },
+    0.0022,
+    0.7,
+);
+const KNOB: (Feel, f64, f64) = (
+    Feel {
+        stiffness: 2600.0,
+        damping: 62.0,
+    },
+    0.001,
+    0.4,
+);
+const TURN: Feel = Feel {
+    stiffness: 900.0,
+    damping: 52.0,
+};
+const LIGHT: Feel = Feel {
+    stiffness: 700.0,
+    damping: 46.0,
+};
+/// A tap shorter than this still goes all the way down.
+const TAP: f64 = 0.045;
+/// How far the fader slides, in metres.
+const SLIDE: f32 = 0.0541;
+/// Clicks this far outside a control still count as on it.
+const MARGIN: f32 = 0.0006;
+const SWEEP: f32 = PI * 5.0 / 3.0;
+const FLASH_DECAY: f32 = 9.0;
+
+/// Red, green, blue and white, as light.
+const COLORS: [Vec3; 4] = [
+    Vec3::new(0.80, 0.045, 0.06),
+    Vec3::new(0.06, 0.55, 0.20),
+    Vec3::new(0.10, 0.22, 0.85),
+    Vec3::new(0.85, 0.83, 0.78),
+];
+const WARM: Vec3 = Vec3::new(1.0, 0.62, 0.30);
+
+pub const KNOBS: [&str; 6] = ["speed", "pitch", "space", "volume", "select", "gain"];
+pub const VOLUME: usize = 3;
+pub const SELECT: usize = 4;
+/// REC GAIN on the back.
+pub const GAIN: usize = 5;
+pub const SETTINGS: [&str; 4] = ["sounds", "feel", "lights", "screen"];
+/// How far a rocker tips either way, as built in the model.
+const ROCK: f32 = 5.5 * PI / 180.0;
+const VIEW: Feel = Feel {
+    stiffness: 38.0,
+    damping: 12.5,
+};
+const ROCKER: Feel = Feel {
+    stiffness: 1600.0,
+    damping: 66.0,
+};
+/// The connections on the back that answer a press.
+pub const PORTS: [&str; 10] = [
+    "phones", "sync", "midi-out", "midi-in", "out-l", "out-r", "in-l", "in-r", "usb", "power",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    Key(Key),
+    Pad(usize),
+    Knob(usize),
+    Fader,
+    Screen,
+    /// One of the four rockers on the front.
+    Setting(usize),
+    /// A connection on the back.
+    Port(usize),
+}
+
+/// A control under the pointer, and where on it: 0 to 1 across and down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touch {
+    pub control: Control,
+    pub at: Vec2,
+}
+
+struct Target {
+    control: Control,
+    part: usize,
+    min: Vec3,
+    max: Vec3,
+}
+
+struct Light {
+    part: usize,
+    color: Vec3,
+    level: Spring,
+    flash: f32,
+}
+
+pub struct Stage {
+    parts: Vec<Part>,
+    targets: Vec<Target>,
+    presses: HashMap<usize, Press>,
+    turns: [Spring; 6],
+    rockers: [Spring; 4],
+    /// Where the front wall stands, for the rockers to tip about.
+    wall: f32,
+    bright: bool,
+    pub hand: Hand,
+    view: View,
+    from: Pose,
+    blend: Spring,
+    slide: Spring,
+    lights: HashMap<String, Light>,
+    meter: [f32; 2],
+    min: Vec3,
+    max: Vec3,
+    screen: (Vec3, Vec3),
+    /// Steps Select has been turned; it goes round for ever.
+    pub selected: i32,
+}
+
+fn key(name: &str) -> Option<Key> {
+    Some(match name {
+        "undo" => Key::Undo,
+        "tap" => Key::Tap,
+        "sounds" => Key::Open(Screen::Sounds),
+        "sample" => Key::Open(Screen::Sample),
+        "chop" => Key::Open(Screen::Chop),
+        "pad" => Key::Open(Screen::Pad),
+        "steps" => Key::Open(Screen::Steps),
+        "mix" => Key::Open(Screen::Mix),
+        "song" => Key::Open(Screen::Song),
+        "bank" => Key::Bank,
+        "repeat" => Key::Repeat,
+        "levels" => Key::Levels,
+        "notes" => Key::Notes,
+        "mute" => Key::Mute,
+        "erase" => Key::Erase,
+        "record" => Key::Record,
+        "overdub" => Key::Overdub,
+        "stop" => Key::Stop,
+        "play" => Key::Play,
+        "shift" => Key::Shift,
+        _ => return None,
+    })
+}
+
+fn control(name: &str) -> Option<Control> {
+    if let Some(id) = name.strip_prefix("key-") {
+        return key(id).map(Control::Key);
+    }
+    if let Some(id) = name.strip_prefix("pad-") {
+        return id.parse().ok().map(Control::Pad);
+    }
+    if let Some(id) = name
+        .strip_prefix("knob-")
+        .or_else(|| name.strip_prefix("plate-"))
+    {
+        return KNOBS.iter().position(|knob| *knob == id).map(Control::Knob);
+    }
+    if let Some(id) = name.strip_prefix("setting-") {
+        return SETTINGS
+            .iter()
+            .position(|it| *it == id)
+            .map(Control::Setting);
+    }
+    if name == "port-gain" {
+        return Some(Control::Knob(GAIN));
+    }
+    if let Some(id) = name.strip_prefix("port-") {
+        return PORTS.iter().position(|it| *it == id).map(Control::Port);
+    }
+    match name {
+        "fader-cap" | "fader_plate" => Some(Control::Fader),
+        "screen" | "screen_cap" => Some(Control::Screen),
+        _ => None,
+    }
+}
+
+impl Stage {
+    pub fn new(model: &mut Model) -> Self {
+        let parts = std::mem::take(&mut model.parts);
+        let wall = parts
+            .iter()
+            .find(|part| part.name == "frame")
+            .map_or(model.max.z, |part| part.max.z);
+        let targets: Vec<Target> = parts
+            .iter()
+            .enumerate()
+            .filter_map(|(part, found)| {
+                let (min, max) = (found.min, found.max);
+                control(&found.name).map(|control| Target {
+                    control,
+                    part,
+                    min,
+                    max,
+                })
+            })
+            .collect();
+        let presses = targets
+            .iter()
+            .filter(|target| !parts[target.part].name.starts_with("plate-"))
+            .filter_map(|target| {
+                let (feel, depth, kick) = match target.control {
+                    Control::Key(_) => KEY,
+                    Control::Pad(_) => PAD,
+                    Control::Knob(_) => KNOB,
+                    Control::Fader | Control::Screen | Control::Setting(_) | Control::Port(_) => {
+                        return None;
+                    }
+                };
+                Some((target.part, Press::new(feel, depth, kick, TAP)))
+            })
+            .collect();
+        let lights = parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| part.name.starts_with("led-"))
+            .map(|(index, part)| {
+                let light = Light {
+                    part: index,
+                    color: COLORS[1],
+                    level: Spring::default(),
+                    flash: 0.0,
+                };
+                (part.name.clone(), light)
+            })
+            .collect();
+        let screen = parts
+            .iter()
+            .find(|part| part.name == "screen")
+            .map_or((Vec3::ZERO, Vec3::ONE), |part| (part.min, part.max));
+        Self {
+            parts,
+            targets,
+            presses,
+            turns: [Spring::default(); 6],
+            rockers: [Spring::at(1.0); 4],
+            wall,
+            bright: true,
+            hand: Hand::default(),
+            view: View::Top,
+            from: Pose::of(View::Top, model.max - model.min, screen, 1.0),
+            blend: Spring::at(1.0),
+            slide: Spring::default(),
+            lights,
+            meter: [0.0; 2],
+            min: model.min,
+            max: model.max,
+            screen,
+            selected: 0,
+        }
+    }
+
+    pub fn pose(&self, view: View, aspect: f32) -> Pose {
+        if view == View::Hold {
+            let centre =
+                (self.min + self.max) / 2.0 + Vec3::Y * self.hand.height(self.max - self.min);
+            return Pose::held(centre, self.max - self.min, aspect);
+        }
+        Pose::of(view, self.max - self.min, self.screen, aspect)
+    }
+
+    /// Where the camera is now, on its way to the view.
+    pub fn camera(&self, aspect: f32) -> Pose {
+        self.from
+            .mix(self.pose(self.view, aspect), self.blend.value as f32)
+    }
+
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// The camera flows over to another view, from wherever it is now.
+    pub fn look(&mut self, view: View, aspect: f32) {
+        if view != self.view {
+            self.from = self.camera(aspect);
+            self.view = view;
+            self.blend = Spring {
+                target: 1.0,
+                ..Spring::default()
+            };
+        }
+    }
+
+    /// Taken up in the hand, the camera standing back to see it all round.
+    pub fn pick_up(&mut self, aspect: f32) {
+        self.hand.grab();
+        self.look(View::Hold, aspect);
+    }
+
+    pub fn put_down(&mut self, aspect: f32) {
+        self.hand.put_down();
+        self.look(View::Top, aspect);
+    }
+
+    /// The device's place: lifted and turned in the hand, or on the table.
+    fn world(&self) -> Mat4 {
+        let centre = (self.min + self.max) / 2.0;
+        let up = self.hand.height(self.max - self.min);
+        Mat4::from_translation(centre + Vec3::Y * up)
+            * Mat4::from_quat(self.hand.orientation)
+            * Mat4::from_translation(-centre)
+    }
+
+    pub fn placement(&self) -> Placement {
+        Placement {
+            world: self.world(),
+            centre: (self.min + self.max) / 2.0,
+            size: self.max - self.min,
+            lifted: self.hand.lift.value as f32,
+        }
+    }
+
+    /// What is under a point of the window, given from 0 to 1 across and down.
+    pub fn touch(&self, pose: &Pose, aspect: f32, point: Vec2) -> Option<Touch> {
+        let back = pose.matrix(aspect).inverse();
+        let place =
+            |depth| back.project_point3(Vec3::new(point.x * 2.0 - 1.0, 1.0 - point.y * 2.0, depth));
+        // Into the device's own frame, however it is held.
+        let into = self.world().inverse();
+        let (from, way) = (
+            into.transform_point3(place(0.0)),
+            into.transform_vector3(place(1.0) - place(0.0)).normalize(),
+        );
+        let hit = |target: &Target| {
+            let margin = Vec3::new(MARGIN, 0.0, MARGIN);
+            let a = (target.min - margin - from) / way;
+            let b = (target.max + margin - from) / way;
+            let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());
+            (enter <= leave && leave > 0.0).then_some(enter)
+        };
+        let (target, reach) = self
+            .targets
+            .iter()
+            .filter_map(|target| hit(target).map(|reach| (target, reach)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let (min, max) = if target.control == Control::Screen {
+            self.screen
+        } else {
+            (target.min, target.max)
+        };
+        if matches!(
+            target.control,
+            Control::Setting(_) | Control::Port(_) | Control::Knob(GAIN)
+        ) {
+            // On a wall: where across it the ray goes in.
+            let spot = from + way * reach;
+            let at = (spot - min) / (max - min);
+            return Some(Touch {
+                control: target.control,
+                at: Vec2::new(at.x, 1.0 - at.y).clamp(Vec2::ZERO, Vec2::ONE),
+            });
+        }
+        // Where it meets the top of the control.
+        let spot = from + way * ((max.y - from.y) / way.y);
+        let at = (Vec2::new(spot.x - min.x, spot.z - min.z)
+            / Vec2::new(max.x - min.x, max.z - min.z))
+        .clamp(Vec2::ZERO, Vec2::ONE);
+        Some(Touch {
+            control: target.control,
+            at,
+        })
+    }
+
+    /// Where the middle of a control shows in the window, from 0 to 1 across and down.
+    pub fn find(&self, name: &str, pose: &Pose, aspect: f32) -> Option<Vec2> {
+        let part = self.parts.iter().find(|part| part.name == name)?;
+        let top = Vec3::new(1.0, 2.0, 1.0);
+        let middle = (part.min + part.max) / 2.0 * top - Vec3::Y * part.min.y;
+        let middle = if name.starts_with("setting-") || name.starts_with("port-") {
+            (part.min + part.max) / 2.0
+        } else {
+            middle
+        };
+        let shown = (pose.matrix(aspect) * self.world()).project_point3(middle);
+        Some(Vec2::new(shown.x + 1.0, 1.0 - shown.y) / 2.0)
+    }
+
+    /// Every part's name, in the order of `states`.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().map(|part| part.name.as_str())
+    }
+
+    /// Where a part sits on the resting device.
+    pub fn extent(&self, name: &str) -> Option<(Vec3, Vec3)> {
+        let part = self.parts.iter().find(|part| part.name == name)?;
+        Some((part.min, part.max))
+    }
+
+    pub fn press(&mut self, control: Control, down: bool, now: f64) {
+        for target in self
+            .targets
+            .iter()
+            .filter(|target| target.control == control)
+        {
+            if let Some(press) = self.presses.get_mut(&target.part) {
+                if down {
+                    press.press(now)
+                } else {
+                    press.release(now)
+                }
+            }
+        }
+    }
+
+    fn light(&mut self, name: &str, color: Vec3, level: f32) {
+        if let Some(light) = self.lights.get_mut(name) {
+            light.color = color;
+            light.level.target = level.into();
+        }
+    }
+
+    /// Takes on everything the app says the device should show.
+    pub fn follow(&mut self, app: &mut App) {
+        for (turn, dial) in self.turns.iter_mut().zip(app.dials()) {
+            turn.target = dial.share.into();
+        }
+        self.turns[VOLUME].target = app.volume.into();
+        self.turns[SELECT].target = f64::from(self.selected) / 20.0;
+        self.turns[GAIN].target = app.gain.into();
+        for (which, rocker) in self.rockers.iter_mut().enumerate() {
+            rocker.target = if app.setting(which) { 1.0 } else { -1.0 };
+        }
+        self.bright = app.bright;
+        self.slide.target = app.level().into();
+        for (name, color, level) in app.lights() {
+            self.light(name, COLORS[usize::from(color) % 4], level);
+        }
+        for pad in 0..16 {
+            let (color, level) = app.pad_light(pad);
+            self.light(
+                &format!("led-pad-{pad}"),
+                COLORS[usize::from(color) % 4],
+                level,
+            );
+        }
+        for (pad, strength) in std::mem::take(&mut app.flashes) {
+            if let Some(pad) = app.pad_shown(pad)
+                && let Some(light) = self.lights.get_mut(&format!("led-pad-{pad}"))
+            {
+                light.flash = 1.0 + strength;
+            }
+        }
+        for (level, peak) in self.meter.iter_mut().zip(app.peaks()) {
+            *level = level.max(peak);
+        }
+        for dot in 0..3 {
+            let share = app.level() * 3.0 - dot as f32;
+            self.light(
+                &format!("led-level-{dot}"),
+                WARM,
+                share.clamp(0.0, 1.0) * 0.9,
+            );
+        }
+    }
+
+    /// Moves everything on; true while anything still moves.
+    pub fn step(&mut self, now: f64, dt: f64) -> bool {
+        let mut moving = self.hand.step(dt);
+        moving |= self.blend.step(VIEW, dt, 1e-4);
+        for rocker in &mut self.rockers {
+            moving |= rocker.step(ROCKER, dt, 1e-4);
+        }
+        for press in self.presses.values_mut() {
+            moving |= press.step(now, dt);
+        }
+        for turn in self.turns.iter_mut().chain([&mut self.slide]) {
+            moving |= turn.step(TURN, dt, 1e-4);
+        }
+        for side in 0..2 {
+            // The meter falls a little slower than the sound.
+            self.meter[side] *= (-dt as f32 * 7.0).exp();
+            if self.meter[side] < 0.003 {
+                self.meter[side] = 0.0;
+            }
+            moving |= self.meter[side] > 0.0;
+            let decibels = 20.0 * self.meter[side].max(1e-5).log10();
+            for dot in 0..9 {
+                let color = COLORS[if dot > 6 { 0 } else { 1 }];
+                let lit = decibels > -36.0 + dot as f32 * 4.2;
+                self.light(
+                    &format!("led-meter-{side}-{dot}"),
+                    color,
+                    if lit { 0.8 } else { 0.0 },
+                );
+            }
+        }
+        for light in self.lights.values_mut() {
+            light.flash *= (-dt as f32 * FLASH_DECAY).exp();
+            if light.flash < 0.01 {
+                light.flash = 0.0;
+            }
+            moving |= light.level.step(LIGHT, dt, 2e-3) || light.flash > 0.0;
+        }
+        moving
+    }
+
+    /// Every part as it is right now.
+    pub fn states(&self) -> Vec<PartState> {
+        let mut states: Vec<PartState> = Vec::with_capacity(self.parts.len());
+        let held = self.world();
+        for (index, part) in self.parts.iter().enumerate() {
+            let above = part.parent.map_or(held, |parent| states[parent].world);
+            let mut world = above * part.rest;
+            if let Some(press) = self.presses.get(&index) {
+                world *= Mat4::from_translation(Vec3::Y * press.spring.value as f32);
+            }
+            let mut state = PartState {
+                world,
+                glow: Vec4::ZERO,
+                ring: Vec4::ZERO,
+            };
+            if let Some(which) = part
+                .name
+                .strip_prefix("setting-")
+                .and_then(|id| SETTINGS.iter().position(|it| *it == id))
+            {
+                let centre = (part.min + part.max) / 2.0;
+                let pivot = Vec3::new(centre.x, centre.y, self.wall);
+                let tip = ROCK * self.rockers[which].value as f32;
+                state.world = held
+                    * Mat4::from_translation(pivot)
+                    * Mat4::from_rotation_y(tip)
+                    * Mat4::from_translation(-pivot)
+                    * part.rest;
+            } else if part.name == "port-gain" {
+                let centre = (part.min + part.max) / 2.0;
+                let angle = (self.turns[GAIN].value as f32 - 0.5) * SWEEP;
+                state.world = held
+                    * Mat4::from_translation(centre)
+                    * Mat4::from_rotation_z(angle)
+                    * Mat4::from_translation(-centre)
+                    * part.rest;
+            } else if let Some(knob) = part.name.strip_prefix("knob-").and_then(place) {
+                let share = self.turns[knob].value as f32;
+                let angle = if knob == SELECT {
+                    share * 2.0 * PI
+                } else {
+                    (share - 0.5) * SWEEP
+                };
+                let centre = (part.min + part.max) / 2.0;
+                state.world = held
+                    * Mat4::from_translation(centre)
+                    * Mat4::from_rotation_y(-angle)
+                    * Mat4::from_translation(-centre)
+                    * held.inverse()
+                    * world;
+            } else if let Some(knob) = part.name.strip_prefix("ring-").and_then(place)
+                && knob != SELECT
+            {
+                let share = self.turns[knob].value as f32;
+                let centre = part
+                    .rest
+                    .inverse()
+                    .transform_point3((part.min + part.max) / 2.0);
+                let color = [COLORS[2], COLORS[1], COLORS[0], WARM][knob];
+                let strength = if self.bright { 1.1 } else { 0.5 };
+                state.glow = color.extend((share * 40.0).clamp(0.0, 1.0) * strength);
+                state.ring = Vec4::new(centre.x, centre.z, share, SWEEP);
+            } else if part.name == "fader-cap" {
+                let slide = Vec3::NEG_Z * SLIDE * self.slide.value as f32;
+                state.world = world * Mat4::from_translation(slide);
+            }
+            states.push(state);
+        }
+        for light in self.lights.values() {
+            let glow = (light.level.value as f32).max(light.flash);
+            let strength = if self.bright { 1.3 } else { 0.55 };
+            states[light.part].glow = light.color.extend(glow * strength);
+        }
+        states
+    }
+}
+
+fn place(id: &str) -> Option<usize> {
+    KNOBS.iter().position(|knob| *knob == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_control_answers_where_it_shows_at_any_window_shape() {
+        let stage = Stage::new(&mut Model::load().unwrap());
+        for aspect in [0.8, 1.0, 1.6, 2.4] {
+            let pose = stage.pose(View::Top, aspect);
+            for target in &stage.targets {
+                let name = &stage.parts[target.part].name;
+                if matches!(name.as_str(), "screen_cap" | "fader_plate")
+                    || name.starts_with("plate")
+                    || name.starts_with("setting-")
+                    || name.starts_with("port-")
+                {
+                    continue;
+                }
+                let point = stage.find(name, &pose, aspect).unwrap();
+                let touch = stage.touch(&pose, aspect, point).unwrap();
+                assert_eq!(touch.control, target.control, "{name} at {aspect}");
+                assert!((touch.at - 0.5).length() < 0.2, "{name} {}", touch.at);
+            }
+        }
+    }
+
+    #[test]
+    fn the_rockers_and_the_back_answer_from_their_walls() {
+        let stage = Stage::new(&mut Model::load().unwrap());
+        for (view, names) in [
+            (
+                View::Front,
+                SETTINGS.map(|id| format!("setting-{id}")).to_vec(),
+            ),
+            (
+                View::Back,
+                ["port-gain", "port-usb", "port-power", "port-phones"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+        ] {
+            let pose = stage.pose(view, 1.6);
+            for name in names {
+                let point = stage.find(&name, &pose, 1.6).unwrap();
+                let touch = stage.touch(&pose, 1.6, point).unwrap();
+                assert_eq!(
+                    stage.parts[stage
+                        .targets
+                        .iter()
+                        .find(|t| t.control == touch.control)
+                        .unwrap()
+                        .part]
+                        .name,
+                    name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_gaps_between_pads_still_play_a_pad() {
+        let stage = Stage::new(&mut Model::load().unwrap());
+        let pose = stage.pose(View::Top, 1.0);
+        let at = |name| stage.find(name, &pose, 1.0).unwrap();
+        let (a, b) = (at("pad-5"), at("pad-6"));
+        for step in 0..=40 {
+            let touch = stage
+                .touch(&pose, 1.0, a.lerp(b, step as f32 / 40.0))
+                .unwrap();
+            assert!(matches!(touch.control, Control::Pad(5 | 6)), "{step}");
+        }
+    }
+
+    #[test]
+    fn a_device_at_rest_needs_no_frames() {
+        let mut stage = Stage::new(&mut Model::load().unwrap());
+        stage.press(Control::Pad(3), true, 0.0);
+        stage.press(Control::Pad(3), false, 0.01);
+        let frames = (1..600)
+            .take_while(|f| stage.step(f64::from(*f) / 60.0, 1.0 / 60.0))
+            .count();
+        assert!((3..60).contains(&frames), "{frames}");
+    }
+}

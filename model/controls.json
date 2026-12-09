@@ -1,0 +1,77 @@
+{
+  "knobs": {
+    "volume": {
+      "value": "main-volume",
+      "min": 0,
+      "max": 1,
+      "detents": 24,
+      "glow": "warm",
+      "default": 1
+    },
+    "speed": {
+      "value": "sound-speed",
+      "min": -2,
+      "max": 2,
+      "detents": 32,
+      "glow": "navy",
+      "default": 0
+    },
+    "pitch": {
+      "value": "sound-pitch",
+      "min": -24,
+      "max": 24,
+      "detents": 48,
+      "glow": "green",
+      "default": 0
+    },
+    "space": {
+      "value": "sound-space",
+      "min": 0,
+      "max": 1,
+      "detents": 20,
+      "glow": "red",
+      "default": 0
+    },
+    "select": {
+      "value": "selected-pad",
+      "min": 0,
+      "max": 15,
+      "detents": 16,
+      "glow": "warm"
+    }
+  },
+  "settings": {
+    "sounds": {
+      "label": "SOUNDS",
+      "marks": [
+        "OFF",
+        "ON"
+      ],
+      "x": -7.1
+    },
+    "feel": {
+      "label": "FEEL",
+      "marks": [
+        "OFF",
+        "ON"
+      ],
+      "x": -1.5
+    },
+    "lights": {
+      "label": "LIGHTS",
+      "marks": [
+        "DIM",
+        "FULL"
+      ],
+      "x": 4.1
+    },
+    "screen": {
+      "label": "SCREEN",
+      "marks": [
+        "DARK",
+        "LIGHT"
+      ],
+      "x": 9.7
+    }
+  }
+}

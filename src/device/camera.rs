@@ -1,0 +1,87 @@
+//! Where the camera stands for each view of the device.
+
+use glam::camera::rh::{proj::directx, view::look_at_mat4};
+use glam::{Mat4, Vec3};
+
+const FOV: f32 = 22.0;
+const TILT: f32 = 12.0;
+const MARGIN: f32 = 1.16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// From above, where it is played.
+    Top,
+    /// Close over the screen.
+    Screen,
+    /// Down at the settings on the front wall.
+    Front,
+    /// Down at the connections on the back wall.
+    Back,
+    /// Standing back from the device held in the hand.
+    Hold,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub up: Vec3,
+}
+
+impl Pose {
+    /// For a device of this size, standing in the middle of the table.
+    pub fn of(view: View, size: Vec3, screen: (Vec3, Vec3), aspect: f32) -> Self {
+        let wall = |side: f32| Self {
+            eye: Vec3::new(0.0, 0.15, side * (size.z / 2.0 + 0.42)),
+            target: Vec3::new(0.0, 0.0085, side * size.z / 4.0),
+            up: Vec3::Y,
+        };
+        match view {
+            View::Top => over(Vec3::ZERO, size, MARGIN, aspect),
+            View::Screen => {
+                let (min, max) = screen;
+                over((min + max) / 2.0, max - min, 1.12, aspect)
+            }
+            View::Front => wall(1.0),
+            View::Back => wall(-1.0),
+            View::Hold => Self::held(Vec3::new(0.0, size.y / 2.0, 0.0), size, aspect),
+        }
+    }
+
+    /// Above the front of something held up, far enough off to see it whichever way round it is.
+    pub fn held(centre: Vec3, size: Vec3, aspect: f32) -> Self {
+        let rise = 24f32.to_radians();
+        let reach = size.length() * 0.84 * aspect.recip().max(1.0);
+        let distance = reach / (2.0 * (FOV.to_radians() / 2.0).tan());
+        Self {
+            eye: centre + Vec3::new(0.0, rise.sin(), rise.cos()) * distance,
+            target: centre,
+            up: Vec3::Y,
+        }
+    }
+
+    pub fn mix(self, to: Self, share: f32) -> Self {
+        Self {
+            eye: self.eye.lerp(to.eye, share),
+            target: self.target.lerp(to.target, share),
+            up: self.up.lerp(to.up, share).normalize_or(Vec3::Y),
+        }
+    }
+
+    pub fn matrix(&self, aspect: f32) -> Mat4 {
+        directx::perspective(FOV.to_radians(), aspect, 0.02, 20.0)
+            * look_at_mat4(self.eye, self.target, self.up)
+    }
+}
+
+/// Over something, tilted a little, with all of it in view.
+fn over(centre: Vec3, size: Vec3, margin: f32, aspect: f32) -> Pose {
+    let tilt = TILT.to_radians();
+    let need = (size.z * tilt.cos()).max(size.x / aspect) * margin;
+    let distance = need / (2.0 * (FOV.to_radians() / 2.0).tan());
+    Pose {
+        eye: centre + Vec3::new(0.0, tilt.cos(), tilt.sin()) * distance,
+        target: centre,
+        up: Vec3::NEG_Z,
+    }
+}

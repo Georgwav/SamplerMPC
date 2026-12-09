@@ -1,0 +1,944 @@
+//! The sound of the device: pads, voices and the running sequence.
+//!
+//! `Engine::process` runs on the audio thread. It never locks, allocates or
+//! frees: commands come in through a ring, and everything it is done with goes
+//! back through another one to be freed elsewhere. Blocks are split where
+//! events fall, so every hit starts on its exact frame.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use super::master::{Chain, Master};
+use crate::project::model::{LayerPick, PADS, PadMode};
+
+pub type Frame = [f32; 2];
+
+const VOICES: usize = 64;
+/// Seconds a cut-off voice takes to fade, so it never clicks.
+const RELEASE: f32 = 0.008;
+const COMMANDS: usize = 1024;
+/// Notes held at once that the arpeggio walks through.
+const NOTES: usize = 32;
+const TOUCHES: usize = 12;
+/// The kit holds two more pads than you can reach: the metronome's.
+pub const CLICK: u8 = PADS as u8;
+pub const CLICK_ACCENT: u8 = CLICK + 1;
+const KIT: usize = PADS + 2;
+/// What a preview plays on, apart from every pad.
+const PREVIEW: u8 = u8::MAX;
+
+/// A finished piece of audio, already stretched, faded and at the output's rate.
+pub struct Clip(pub Vec<Frame>);
+
+#[derive(Clone)]
+pub struct KitLayer {
+    pub clip: Arc<Clip>,
+    pub velocity: (u8, u8),
+    pub gain: f32,
+}
+
+#[derive(Clone)]
+pub struct KitPad {
+    pub layers: Vec<KitLayer>,
+    pub pick: LayerPick,
+    pub mode: PadMode,
+    pub choke: Option<u8>,
+    pub level: f32,
+    pub pan: f32,
+}
+
+impl Default for KitPad {
+    fn default() -> Self {
+        Self {
+            layers: Vec::new(),
+            pick: LayerPick::default(),
+            mode: PadMode::default(),
+            choke: None,
+            level: 1.0,
+            pan: 0.0,
+        }
+    }
+}
+
+/// Every pad as the engine plays it.
+pub struct Kit(pub Vec<Option<KitPad>>);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    /// Frames from the start of the pattern.
+    pub frame: u64,
+    pub pad: u8,
+    pub velocity: u8,
+    /// Semitones away from the pad's own pitch.
+    pub tune: i8,
+    /// Frames until it is let go; only pads that are held care.
+    pub length: u64,
+    /// Silent until the clock gets here, so a hit just played live is not heard twice.
+    pub after: u64,
+    /// Percent.
+    pub chance: u8,
+}
+
+/// One sequence laid out in frames, its hits in order.
+pub struct Pattern {
+    pub hits: Vec<Hit>,
+    pub length: u64,
+}
+
+pub enum Command {
+    Kit(Arc<Kit>),
+    Pattern(Arc<Pattern>),
+    Hit {
+        pad: u8,
+        velocity: u8,
+        tune: i8,
+    },
+    /// Lets go of one note of a pad.
+    Release {
+        pad: u8,
+        tune: i8,
+    },
+    Play,
+    Stop,
+    /// Cuts every voice, and the sequence with them.
+    Silence,
+    Volume(f32),
+    /// Held pads play again every so many frames; 0 turns it off.
+    Repeat(u64),
+    /// Repeat plays the held notes one after another, lowest first, instead of together.
+    Arp(bool),
+    /// Plays something once, whatever the pads do.
+    Preview(Arc<Clip>),
+    /// A sound of the device itself: heard, but never part of the music.
+    Touch(Arc<Clip>),
+    Master(Master),
+    /// Passes everything played on to the app.
+    Listen(bool),
+}
+
+/// A hit as it was really played, for recording and for the lights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Report {
+    Hit {
+        pad: u8,
+        velocity: u8,
+        tune: i8,
+        /// Played by hand, not by the sequence.
+        live: bool,
+        position: u64,
+        clock: u64,
+    },
+    Release {
+        pad: u8,
+        clock: u64,
+    },
+}
+
+/// What the engine is doing right now, readable from anywhere.
+#[derive(Default)]
+pub struct Status {
+    pub playing: AtomicBool,
+    /// Frames into the pattern.
+    pub position: AtomicU64,
+    /// Frames since Play, or since the start.
+    pub clock: AtomicU64,
+    pub voices: AtomicU32,
+    peaks: [AtomicU32; 2],
+}
+
+impl Status {
+    /// The loudest sample on each side since the last call.
+    pub fn take_peaks(&self) -> [f32; 2] {
+        [0, 1].map(|side: usize| f32::from_bits(self.peaks[side].swap(0, Relaxed)))
+    }
+}
+
+enum Trash {
+    Kit(#[allow(dead_code)] Arc<Kit>),
+    Pattern(#[allow(dead_code)] Arc<Pattern>),
+    Clip(#[allow(dead_code)] Arc<Clip>),
+}
+
+struct Voice {
+    clip: Arc<Clip>,
+    pad: u8,
+    tune: i8,
+    position: f64,
+    /// Frames of the clip per frame of output.
+    step: f64,
+    gain: Frame,
+    looped: bool,
+    held: bool,
+    /// Frames until it lets go by itself.
+    release_in: Option<u64>,
+    /// 1 while it sounds; falls to 0 once let go.
+    fade: f32,
+    fading: bool,
+}
+
+pub struct Engine {
+    rate: f32,
+    commands: Consumer<Command>,
+    trash: Producer<Trash>,
+    reports: Producer<Report>,
+    status: Arc<Status>,
+    kit: Arc<Kit>,
+    pattern: Arc<Pattern>,
+    voices: Vec<Voice>,
+    cycle: [u8; KIT],
+    playing: bool,
+    position: u64,
+    next_hit: usize,
+    clock: u64,
+    repeat: u64,
+    repeat_from: u64,
+    luck: u32,
+    touches: Vec<(Arc<Clip>, usize)>,
+    master: Chain,
+    listening: bool,
+    heard: Producer<Frame>,
+    /// Velocity and tuning of every pad held down; velocity 0 is up.
+    held: [(u8, i8); PADS],
+    /// Every note held down, as pad, velocity and tuning, lowest first.
+    notes: Vec<(u8, u8, i8)>,
+    arp: bool,
+    /// The note the arpeggio played last; the next one is the one above it.
+    arp_last: Option<(u8, i8)>,
+    volume: f32,
+    target_volume: f32,
+}
+
+/// The app's end of the engine.
+pub struct Remote {
+    commands: Producer<Command>,
+    trash: Consumer<Trash>,
+    reports: Consumer<Report>,
+    heard: Consumer<Frame>,
+    pub status: Arc<Status>,
+}
+
+impl Remote {
+    /// False if the engine has stopped taking commands.
+    pub fn send(&mut self, command: Command) -> bool {
+        self.clean();
+        self.commands.push(command).is_ok()
+    }
+
+    /// The next thing that was played.
+    pub fn report(&mut self) -> Option<Report> {
+        self.reports.pop().ok()
+    }
+
+    /// What the device played since the last call, while it is listened to.
+    pub fn heard(&mut self) -> Vec<Frame> {
+        std::iter::from_fn(|| self.heard.pop().ok()).collect()
+    }
+
+    /// Frees what the engine is done with.
+    pub fn clean(&mut self) {
+        while self.trash.pop().is_ok() {}
+    }
+}
+
+pub fn engine(rate: u32) -> (Remote, Engine) {
+    let (commands, incoming) = RingBuffer::new(COMMANDS);
+    let (outgoing, trash) = RingBuffer::new(COMMANDS * 4);
+    let (played, reports) = RingBuffer::new(COMMANDS);
+    let (heard, ears) = RingBuffer::new(rate as usize * 2);
+    let status = Arc::new(Status::default());
+    let engine = Engine {
+        rate: rate as f32,
+        commands: incoming,
+        trash: outgoing,
+        reports: played,
+        status: Arc::clone(&status),
+        kit: Arc::new(Kit(Vec::new())),
+        pattern: Arc::new(Pattern {
+            hits: Vec::new(),
+            length: u64::from(rate),
+        }),
+        voices: Vec::with_capacity(VOICES),
+        cycle: [0; KIT],
+        playing: false,
+        position: 0,
+        next_hit: 0,
+        clock: 0,
+        repeat: 0,
+        repeat_from: 0,
+        luck: 1,
+        touches: Vec::with_capacity(TOUCHES),
+        master: Chain::new(rate as f32),
+        listening: false,
+        heard,
+        held: [(0, 0); PADS],
+        notes: Vec::with_capacity(NOTES),
+        arp: false,
+        arp_last: None,
+        volume: 1.0,
+        target_volume: 1.0,
+    };
+    (
+        Remote {
+            commands,
+            trash,
+            reports,
+            heard: ears,
+            status,
+        },
+        engine,
+    )
+}
+
+impl Engine {
+    pub fn process(&mut self, output: &mut [Frame]) {
+        output.fill([0.0; 2]);
+        // Leaves commands waiting rather than risk freeing memory here.
+        while self.trash.slots() > VOICES {
+            let Ok(command) = self.commands.pop() else {
+                break;
+            };
+            self.apply(command);
+        }
+        let mut done = 0;
+        while done < output.len() {
+            let mut block = (output.len() - done).min(self.repeat_held());
+            if self.playing {
+                block = block.min(self.start_due_hits());
+            }
+            self.render(&mut output[done..done + block]);
+            done += block;
+            self.clock += block as u64;
+            if self.playing {
+                self.position += block as u64;
+            }
+        }
+        self.master.process(output);
+        if self.listening {
+            for frame in &*output {
+                let _ = self.heard.push(frame.map(soft_clip));
+            }
+        }
+        let glide = 1.0 - (-1.0 / (0.015 * self.rate)).exp();
+        let mut peaks = [0.0f32; 2];
+        for frame in &mut *output {
+            self.volume += (self.target_volume - self.volume) * glide;
+            for (sample, peak) in frame.iter_mut().zip(&mut peaks) {
+                *sample = soft_clip(*sample * self.volume);
+                *peak = peak.max(sample.abs());
+            }
+        }
+        self.touch(output);
+        for (shared, peak) in self.status.peaks.iter().zip(peaks) {
+            if peak > f32::from_bits(shared.load(Relaxed)) {
+                shared.store(peak.to_bits(), Relaxed);
+            }
+        }
+        self.status.playing.store(self.playing, Relaxed);
+        self.status.position.store(self.position, Relaxed);
+        self.status.clock.store(self.clock, Relaxed);
+        self.status.voices.store(self.voices.len() as u32, Relaxed);
+    }
+
+    fn touch(&mut self, output: &mut [Frame]) {
+        let mut index = 0;
+        while index < self.touches.len() {
+            let (clip, at) = &mut self.touches[index];
+            for (out, frame) in output.iter_mut().zip(&clip.0[*at..]) {
+                *out = [out[0] + frame[0], out[1] + frame[1]];
+            }
+            *at = (*at + output.len()).min(clip.0.len());
+            if *at < clip.0.len() {
+                index += 1;
+            } else {
+                let (clip, _) = self.touches.remove(index);
+                self.discard(Trash::Clip(clip));
+            }
+        }
+    }
+
+    /// Plays held pads again if it is time; returns the frames until it next is.
+    fn repeat_held(&mut self) -> usize {
+        if self.repeat == 0 || self.notes.is_empty() {
+            return usize::MAX;
+        }
+        let now = if self.playing {
+            self.position % self.pattern.length.max(1)
+        } else {
+            self.clock - self.repeat_from.min(self.clock)
+        };
+        let late = now % self.repeat;
+        if late == 0 && self.arp {
+            let next = self.arp_last.map_or(0, |last| {
+                self.notes.partition_point(|note| (note.0, note.2) <= last)
+            });
+            let (pad, velocity, tune) = self.notes.get(next).copied().unwrap_or(self.notes[0]);
+            self.arp_last = Some((pad, tune));
+            self.hit(pad, velocity, tune, None);
+        } else if late == 0 {
+            for pad in 0..PADS {
+                let (velocity, tune) = self.held[pad];
+                if velocity > 0 {
+                    self.hit(pad as u8, velocity, tune, None);
+                }
+            }
+        }
+        (self.repeat - late) as usize
+    }
+
+    /// Starts everything that falls on this very frame; returns the frames until the next event.
+    fn start_due_hits(&mut self) -> usize {
+        if self.position >= self.pattern.length {
+            self.position = 0;
+            self.next_hit = 0;
+        }
+        while let Some(&hit) = self.pattern.hits.get(self.next_hit) {
+            if hit.frame > self.position {
+                return (hit.frame.min(self.pattern.length) - self.position).max(1) as usize;
+            }
+            self.next_hit += 1;
+            if self.clock >= hit.after && self.lucky(hit.chance) {
+                self.hit(hit.pad, hit.velocity, hit.tune, Some(hit.length));
+            }
+        }
+        (self.pattern.length - self.position).max(1) as usize
+    }
+
+    fn apply(&mut self, command: Command) {
+        match command {
+            Command::Kit(kit) => {
+                let old = std::mem::replace(&mut self.kit, kit);
+                self.discard(Trash::Kit(old));
+            }
+            Command::Pattern(pattern) => {
+                let old = std::mem::replace(&mut self.pattern, pattern);
+                self.discard(Trash::Pattern(old));
+                // Carries on in time; nothing already played plays twice.
+                self.position %= self.pattern.length.max(1);
+                let position = self.position;
+                self.next_hit = self
+                    .pattern
+                    .hits
+                    .partition_point(|hit| hit.frame < position);
+            }
+            Command::Hit {
+                pad,
+                velocity,
+                tune,
+            } => {
+                if self.notes.is_empty() {
+                    self.repeat_from = self.clock;
+                    self.arp_last = None;
+                }
+                if let Some(held) = self.held.get_mut(usize::from(pad)) {
+                    *held = (velocity, tune);
+                }
+                self.notes.retain(|note| (note.0, note.2) != (pad, tune));
+                if self.notes.len() < NOTES {
+                    let at = self
+                        .notes
+                        .partition_point(|note| (note.0, note.2) < (pad, tune));
+                    self.notes.insert(at, (pad, velocity, tune));
+                }
+                if self.repeat == 0 {
+                    self.hit(pad, velocity, tune, None);
+                }
+            }
+            Command::Release { pad, tune } => {
+                self.notes.retain(|note| (note.0, note.2) != (pad, tune));
+                let still = self.notes.iter().find(|note| note.0 == pad);
+                if let Some(held) = self.held.get_mut(usize::from(pad)) {
+                    *held = still.map_or((0, 0), |note| (note.1, note.2));
+                }
+                let clock = self.clock;
+                let _ = self.reports.push(Report::Release { pad, clock });
+                for voice in &mut self.voices {
+                    if voice.pad == pad && voice.tune == tune && voice.held {
+                        voice.fading = true;
+                    }
+                }
+            }
+            Command::Play => {
+                self.playing = true;
+                self.position = 0;
+                self.next_hit = 0;
+                self.clock = 0;
+                self.repeat_from = 0;
+            }
+            Command::Stop => {
+                self.playing = false;
+                for voice in &mut self.voices {
+                    voice.fading |= voice.looped || voice.held;
+                }
+            }
+            Command::Touch(clip) => {
+                if self.touches.len() < TOUCHES {
+                    self.touches.push((clip, 0));
+                } else {
+                    self.discard(Trash::Clip(clip));
+                }
+            }
+            Command::Master(master) => self.master.set(master),
+            Command::Listen(on) => self.listening = on,
+            Command::Repeat(frames) => self.repeat = frames,
+            Command::Arp(on) => self.arp = on,
+            Command::Preview(clip) => {
+                for voice in &mut self.voices {
+                    voice.fading |= voice.pad == PREVIEW;
+                }
+                self.make_room();
+                self.voices.push(Voice {
+                    clip,
+                    pad: PREVIEW,
+                    tune: 0,
+                    position: 0.0,
+                    step: 1.0,
+                    gain: [0.9; 2],
+                    looped: false,
+                    held: false,
+                    release_in: None,
+                    fade: 1.0,
+                    fading: false,
+                });
+            }
+            Command::Silence => {
+                self.playing = false;
+                self.voices.iter_mut().for_each(|voice| voice.fading = true);
+            }
+            Command::Volume(volume) => self.target_volume = volume,
+        }
+    }
+
+    fn hit(&mut self, pad: u8, velocity: u8, tune: i8, length: Option<u64>) {
+        let kit = Arc::clone(&self.kit);
+        if let Some(Some(sound)) = kit.0.get(usize::from(pad)) {
+            self.start(pad, sound, velocity, tune, length);
+        }
+        if usize::from(pad) < PADS {
+            let _ = self.reports.push(Report::Hit {
+                pad,
+                velocity,
+                tune,
+                live: length.is_none(),
+                position: self.position,
+                clock: self.clock,
+            });
+        }
+        self.discard(Trash::Kit(kit));
+    }
+
+    fn start(&mut self, pad: u8, sound: &KitPad, velocity: u8, tune: i8, length: Option<u64>) {
+        let mut was_looping = false;
+        for voice in &mut self.voices {
+            if voice.pad == pad {
+                // Different notes of one pad sound together, as a chord.
+                if voice.tune == tune {
+                    was_looping |= voice.looped && !voice.fading;
+                    voice.fading = true;
+                }
+            } else if let Some(group) = sound.choke {
+                let other = self
+                    .kit
+                    .0
+                    .get(usize::from(voice.pad))
+                    .and_then(Option::as_ref);
+                voice.fading |= other.is_some_and(|other| other.choke == Some(group));
+            }
+        }
+        // A second press on a running loop stops it; the sequence only ever starts one.
+        if was_looping && length.is_none() {
+            return;
+        }
+        let turn = usize::from(self.cycle[usize::from(pad)]);
+        self.cycle[usize::from(pad)] = ((turn + 1) % sound.layers.len().max(1)) as u8;
+        // Equal power, so a sound keeps its loudness as it moves across.
+        let angle = (sound.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+        for (index, layer) in sound.layers.iter().enumerate() {
+            let chosen = match sound.pick {
+                LayerPick::Velocity => (layer.velocity.0..=layer.velocity.1).contains(&velocity),
+                LayerPick::Cycle => index == turn,
+            };
+            if !chosen || layer.clip.0.is_empty() {
+                continue;
+            }
+            self.make_room();
+            let level = sound.level * layer.gain * f32::from(velocity) / 127.0;
+            let side = |share: f32| level * share * std::f32::consts::SQRT_2;
+            self.voices.push(Voice {
+                clip: Arc::clone(&layer.clip),
+                pad,
+                tune,
+                position: 0.0,
+                step: (f64::from(tune) / 12.0).exp2(),
+                gain: [side(angle.cos()), side(angle.sin())],
+                looped: sound.mode == PadMode::Loop,
+                held: sound.mode == PadMode::Hold,
+                release_in: length.filter(|_| sound.mode == PadMode::Hold),
+                fade: 1.0,
+                fading: false,
+            });
+        }
+    }
+
+    fn lucky(&mut self, chance: u8) -> bool {
+        self.luck ^= self.luck << 13;
+        self.luck ^= self.luck >> 17;
+        self.luck ^= self.luck << 5;
+        self.luck % 100 < u32::from(chance)
+    }
+
+    /// The oldest voice gives way once all are busy.
+    fn make_room(&mut self) {
+        if self.voices.len() == VOICES {
+            let old = self.voices.remove(0);
+            self.discard(Trash::Clip(old.clip));
+        }
+    }
+
+    fn render(&mut self, output: &mut [Frame]) {
+        let fall = 1.0 / (RELEASE * self.rate);
+        let mut index = 0;
+        while index < self.voices.len() {
+            if self.voices[index].render(output, fall) {
+                index += 1;
+            } else {
+                let voice = self.voices.remove(index);
+                self.discard(Trash::Clip(voice.clip));
+            }
+        }
+    }
+
+    fn discard(&mut self, trash: Trash) {
+        if let Err(rtrb::PushError::Full(trash)) = self.trash.push(trash) {
+            // Never freed here: a leak is inaudible, a pause is not.
+            std::mem::forget(trash);
+        }
+    }
+}
+
+impl Voice {
+    /// False once it has nothing left to play.
+    fn render(&mut self, output: &mut [Frame], fall: f32) -> bool {
+        for frame in output {
+            let length = self.clip.0.len() as f64;
+            if self.position >= length {
+                if !self.looped {
+                    return false;
+                }
+                self.position -= length;
+            }
+            if let Some(left) = &mut self.release_in {
+                self.fading |= *left == 0;
+                *left = left.saturating_sub(1);
+            }
+            if self.fading {
+                self.fade -= fall;
+                if self.fade <= 0.0 {
+                    return false;
+                }
+            }
+            let source = self.source();
+            frame[0] += source[0] * self.gain[0] * self.fade;
+            frame[1] += source[1] * self.gain[1] * self.fade;
+            self.position += self.step;
+        }
+        true
+    }
+
+    /// The clip where the voice is, smoothly between frames when it plays at another pitch.
+    fn source(&self) -> Frame {
+        let clip = &self.clip.0;
+        let at = self.position as usize;
+        let between = self.position.fract() as f32;
+        if between == 0.0 {
+            return clip[at];
+        }
+        let near = |offset: isize| {
+            let index = at as isize + offset;
+            if self.looped {
+                clip[index.rem_euclid(clip.len() as isize) as usize]
+            } else {
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|index| clip.get(index))
+                    .copied()
+                    .unwrap_or_default()
+            }
+        };
+        let (a, b, c, d) = (near(-1), near(0), near(1), near(2));
+        [0, 1].map(|side: usize| {
+            let (a, b, c, d) = (a[side], b[side], c[side], d[side]);
+            let bend = 0.5 * (d - a) + 1.5 * (b - c);
+            let curve = a - 2.5 * b + 2.0 * c - 0.5 * d;
+            ((bend * between + curve) * between + 0.5 * (c - a)) * between + b
+        })
+    }
+}
+
+/// Untouched up to 0.8, then rounded off: loud hits never crack, and nothing is delayed.
+fn soft_clip(x: f32) -> f32 {
+    const KNEE: f32 = 0.8;
+    if x.abs() <= KNEE {
+        return x;
+    }
+    x.signum() * (KNEE + (1.0 - KNEE) * ((x.abs() - KNEE) / (1.0 - KNEE)).tanh())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 48_000;
+
+    fn pad(length: usize, mode: PadMode, choke: Option<u8>) -> Option<KitPad> {
+        Some(KitPad {
+            layers: vec![KitLayer {
+                clip: Arc::new(Clip(vec![[0.5; 2]; length])),
+                velocity: (1, 127),
+                gain: 1.0,
+            }],
+            pick: LayerPick::Velocity,
+            mode,
+            choke,
+            level: 1.0,
+            pan: 0.0,
+        })
+    }
+
+    fn with(pads: Vec<Option<KitPad>>) -> (Remote, Engine) {
+        let (mut remote, engine) = engine(RATE);
+        assert!(remote.send(Command::Kit(Arc::new(Kit(pads)))));
+        (remote, engine)
+    }
+
+    fn run(engine: &mut Engine, frames: usize, block: usize) -> Vec<f32> {
+        let mut output = vec![[0.0; 2]; frames];
+        output
+            .chunks_mut(block)
+            .for_each(|part| engine.process(part));
+        output.iter().map(|frame| frame[0]).collect()
+    }
+
+    #[test]
+    fn a_hit_sounds_from_the_first_frame() {
+        let (mut remote, mut engine) = with(vec![pad(100, PadMode::OneShot, None)]);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        let sound = run(&mut engine, 200, 128);
+        assert!((sound[0] - 0.5).abs() < 1e-3);
+        assert!(sound[99] > 0.4 && sound[100] == 0.0);
+    }
+
+    #[test]
+    fn sequenced_hits_land_on_their_exact_frame_at_any_block_size() {
+        let hit = |frame| Hit {
+            frame,
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+            length: 10,
+            after: 0,
+            chance: 100,
+        };
+        for block in [1, 64, 128, 777, 4096] {
+            let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
+            remote.send(Command::Pattern(Arc::new(Pattern {
+                hits: vec![hit(0), hit(301), hit(999)],
+                length: 1000,
+            })));
+            remote.send(Command::Play);
+            let found: Vec<usize> = run(&mut engine, 2500, block)
+                .iter()
+                .enumerate()
+                .filter(|(_, sample)| **sample > 0.1)
+                .map(|(frame, _)| frame)
+                .collect();
+            assert_eq!(
+                found,
+                [0, 301, 999, 1000, 1301, 1999, 2000, 2301],
+                "{block}"
+            );
+        }
+    }
+
+    #[test]
+    fn pads_of_a_group_cut_each_other_without_a_click() {
+        let (mut remote, mut engine) = with(vec![
+            pad(48_000, PadMode::OneShot, Some(1)),
+            pad(1, PadMode::OneShot, Some(1)),
+        ]);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        run(&mut engine, 128, 128);
+        remote.send(Command::Hit {
+            pad: 1,
+            velocity: 127,
+            tune: 0,
+        });
+        let sound = run(&mut engine, 1000, 128);
+        let step = sound[1..]
+            .windows(2)
+            .map(|w| (w[0] - w[1]).abs())
+            .fold(0.0, f32::max);
+        assert!(step < 0.01, "{step}");
+        assert_eq!(sound[999], 0.0);
+    }
+
+    #[test]
+    fn hold_stops_on_release_and_a_loop_on_its_second_press() {
+        let (mut remote, mut engine) = with(vec![
+            pad(48_000, PadMode::Hold, None),
+            pad(50, PadMode::Loop, None),
+        ]);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        assert!(run(&mut engine, 1000, 128)[999] > 0.4);
+        remote.send(Command::Release { pad: 0, tune: 0 });
+        assert_eq!(run(&mut engine, 1000, 128)[999], 0.0);
+        remote.send(Command::Hit {
+            pad: 1,
+            velocity: 127,
+            tune: 0,
+        });
+        assert!(run(&mut engine, 5000, 128)[4999] > 0.4);
+        remote.send(Command::Hit {
+            pad: 1,
+            velocity: 127,
+            tune: 0,
+        });
+        assert_eq!(run(&mut engine, 1000, 128)[999], 0.0);
+    }
+
+    #[test]
+    fn layers_follow_velocity() {
+        let mut two = pad(10, PadMode::OneShot, None).unwrap();
+        two.layers[0].velocity = (1, 63);
+        two.layers.push(KitLayer {
+            clip: Arc::new(Clip(vec![[-0.5; 2]; 10])),
+            velocity: (64, 127),
+            gain: 1.0,
+        });
+        let (mut remote, mut engine) = with(vec![Some(two)]);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 60,
+            tune: 0,
+        });
+        assert!(run(&mut engine, 20, 20)[5] > 0.0);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 100,
+            tune: 0,
+        });
+        assert!(run(&mut engine, 20, 20)[5] < 0.0);
+    }
+
+    #[test]
+    fn many_loud_pads_never_go_over_full() {
+        let (mut remote, mut engine) =
+            with((0..16).map(|_| pad(4800, PadMode::OneShot, None)).collect());
+        (0..16).for_each(|pad| {
+            remote.send(Command::Hit {
+                pad,
+                velocity: 127,
+                tune: 0,
+            });
+        });
+        assert!(
+            run(&mut engine, 4800, 128)
+                .iter()
+                .all(|sample| sample.abs() <= 1.0)
+        );
+    }
+
+    #[test]
+    fn a_hit_just_played_is_not_heard_twice() {
+        let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
+        remote.send(Command::Pattern(Arc::new(Pattern {
+            hits: vec![Hit {
+                frame: 500,
+                pad: 0,
+                velocity: 127,
+                tune: 0,
+                length: 1,
+                after: 900,
+                chance: 100,
+            }],
+            length: 1000,
+        })));
+        remote.send(Command::Play);
+        let sound = run(&mut engine, 2000, 64);
+        assert_eq!((sound[500], sound[1500] > 0.4), (0.0, true));
+    }
+
+    #[test]
+    fn the_arpeggio_plays_held_notes_in_turn_lowest_first() {
+        let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
+        remote.send(Command::Repeat(300));
+        remote.send(Command::Arp(true));
+        for tune in [7, 0, 4] {
+            remote.send(Command::Hit {
+                pad: 0,
+                velocity: 100,
+                tune,
+            });
+        }
+        run(&mut engine, 1200, 128);
+        remote.send(Command::Release { pad: 0, tune: 4 });
+        run(&mut engine, 600, 128);
+        let tunes: Vec<i8> = std::iter::from_fn(|| remote.report())
+            .filter_map(|report| match report {
+                Report::Hit { tune, .. } => Some(tune),
+                Report::Release { .. } => None,
+            })
+            .collect();
+        assert_eq!(tunes, [0, 4, 7, 0, 7, 0]);
+    }
+
+    #[test]
+    fn held_pads_repeat_on_the_grid_and_are_reported() {
+        let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
+        remote.send(Command::Repeat(300));
+        remote.send(Command::Play);
+        run(&mut engine, 100, 100);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        let sound = run(&mut engine, 900, 128);
+        let found: Vec<usize> = (0..900).filter(|&frame| sound[frame] > 0.1).collect();
+        assert_eq!(found, [200, 500, 800]);
+        let first = std::iter::from_fn(|| remote.report()).next();
+        assert!(matches!(
+            first,
+            Some(Report::Hit {
+                position: 300,
+                live: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn an_octave_up_plays_twice_as_fast() {
+        let (mut remote, mut engine) = with(vec![pad(1000, PadMode::OneShot, None)]);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 12,
+        });
+        let sound = run(&mut engine, 1000, 128);
+        assert!(sound[490] > 0.4 && sound[510] == 0.0);
+    }
+}

@@ -1,0 +1,10 @@
+//! Georgwav's SamplerMPC: a sampler that looks, feels and sounds like a real one.
+
+pub mod app;
+pub mod audio;
+pub mod device;
+pub mod media;
+pub mod project;
+pub mod screen;
+pub mod split;
+pub mod window;

@@ -1,0 +1,829 @@
+//! The window: passes on mouse and keyboard, and draws only when something moves.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use glam::{Vec2, Vec3};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::window::{CursorIcon, Window, WindowId};
+
+use crate::app::{App, Key, Screen, worker::Wake};
+use crate::audio::output::Output;
+use crate::audio::touch::Touch as Sound;
+use crate::device::camera::Pose;
+use crate::device::model::Model;
+use crate::device::render::{PartState, Placement, Renderer, gpu};
+use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME};
+use crate::project::store;
+use crate::screen;
+
+/// A drag this long turns a knob through its whole range.
+const KNOB_DRAG: f64 = 220.0;
+/// Points of scrolling, or of dragging Select, for one step.
+const SCROLL_STEP: f64 = 22.0;
+const SELECT_STEP: f64 = 16.0;
+const DOUBLE_CLICK: Duration = Duration::from_millis(350);
+/// Moving less than this is still a click.
+const STILL: f64 = 5.0;
+/// A drag the window's full height turns the device in the hand this far.
+const TURN_PER_SCREEN: f32 = 210.0;
+/// Detents closer together than this make one click.
+const DETENT_GAP: Duration = Duration::from_millis(28);
+
+/// What stays the same from one start to the next: the volume and the four settings.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Prefs {
+    volume: f32,
+    settings: [bool; 4],
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            volume: 0.8,
+            settings: [true, true, true, false],
+        }
+    }
+}
+
+impl Prefs {
+    fn path() -> PathBuf {
+        store::support().join("settings.json")
+    }
+
+    fn load() -> Self {
+        std::fs::read(Self::path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn of(app: &App) -> Self {
+        Self {
+            volume: app.volume,
+            settings: std::array::from_fn(|which| app.setting(which)),
+        }
+    }
+
+    fn save(&self) {
+        let path = Self::path();
+        if let (Some(folder), Ok(text)) = (path.parent(), serde_json::to_vec_pretty(self)) {
+            let _ = std::fs::create_dir_all(folder);
+            let _ = std::fs::write(path, text);
+        }
+    }
+}
+
+/// A light tap from the trackpad, as a detent clicks under the finger.
+fn haptic() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{
+            NSHapticFeedbackManager, NSHapticFeedbackPattern, NSHapticFeedbackPerformanceTime,
+            NSHapticFeedbackPerformer,
+        };
+        NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
+            NSHapticFeedbackPattern::Alignment,
+            NSHapticFeedbackPerformanceTime::Now,
+        );
+    }
+}
+
+/// Keys for the sixteen pads, by where they are on the keyboard, whatever is printed on them.
+const PAD_KEYS: [KeyCode; 16] = [
+    KeyCode::KeyZ,
+    KeyCode::KeyX,
+    KeyCode::KeyC,
+    KeyCode::KeyV,
+    KeyCode::KeyA,
+    KeyCode::KeyS,
+    KeyCode::KeyD,
+    KeyCode::KeyF,
+    KeyCode::KeyQ,
+    KeyCode::KeyW,
+    KeyCode::KeyE,
+    KeyCode::KeyR,
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+];
+
+enum Event {
+    Wake,
+    Painted,
+}
+
+struct Picture {
+    size: (u32, u32),
+    pose: Pose,
+    place: Placement,
+    parts: Vec<PartState>,
+    screen: Option<Vec<u8>>,
+}
+
+/// A knob or fader in the hand.
+struct Grip {
+    touch: Touch,
+    from: Vec2,
+    last: Vec2,
+    /// Where it stands, before any rounding.
+    share: f64,
+    moved: f64,
+}
+
+struct Shown {
+    window: Arc<Window>,
+    painter: Sender<Picture>,
+}
+
+struct Desk {
+    app: App,
+    stage: Stage,
+    model: Option<Model>,
+    proxy: EventLoopProxy<Event>,
+    shown: Option<Shown>,
+    painting: bool,
+    dirty: bool,
+    seen: Option<usize>,
+    start: Instant,
+    last_frame: Option<Instant>,
+    pointer: Vec2,
+    grip: Option<Grip>,
+    pressed: Option<Control>,
+    last_click: Option<(Control, Instant)>,
+    scroll: f64,
+    scrolled: Option<(usize, f64, Instant)>,
+    modifiers: ModifiersState,
+    /// Turning the device in the hand: where the pointer was, and how far it has gone.
+    turning: Option<(Vec2, f32)>,
+    last_detent: Instant,
+    /// Sound lives as long as this does.
+    _output: Option<cpal::Stream>,
+}
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let events = EventLoop::<Event>::with_user_event().build()?;
+    let proxy = events.create_proxy();
+    let wake: Wake = {
+        let proxy = std::sync::Mutex::new(proxy.clone());
+        Arc::new(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(Event::Wake);
+            }
+        })
+    };
+    let (remote, rate, stream) = match Output::open() {
+        Ok(output) => (Some(output.remote), output.rate, Some(output.stream)),
+        Err(_) => (None, 48_000, None),
+    };
+    // A folder named on the command line keeps trials away from your own projects.
+    let home = std::env::args_os()
+        .nth(1)
+        .map_or_else(store::home, PathBuf::from);
+    let mut app = App::new(&home, remote, rate, &wake);
+    app.reveal = true;
+    app.listen_midi();
+    let prefs = Prefs::load();
+    app.set_volume(prefs.volume);
+    app.touch_sounds = prefs.settings[0];
+    app.feel = prefs.settings[1];
+    app.bright = prefs.settings[2];
+    app.light = prefs.settings[3];
+    let mut model = Model::load()?;
+    let mut desk = Desk {
+        app,
+        stage: Stage::new(&mut model),
+        model: Some(model),
+        proxy,
+        shown: None,
+        painting: false,
+        dirty: true,
+        seen: None,
+        start: Instant::now(),
+        last_frame: None,
+        pointer: Vec2::ZERO,
+        grip: None,
+        pressed: None,
+        last_click: None,
+        scroll: 0.0,
+        scrolled: None,
+        modifiers: ModifiersState::empty(),
+        turning: None,
+        last_detent: Instant::now(),
+        _output: stream,
+    };
+    events.run_app(&mut desk)?;
+    Ok(())
+}
+
+impl ApplicationHandler<Event> for Desk {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.shown.is_some() {
+            return;
+        }
+        let looks = Window::default_attributes()
+            .with_title("Georgwav's SamplerMPC")
+            .with_inner_size(LogicalSize::new(1080.0, 860.0))
+            .with_min_inner_size(LogicalSize::new(560.0, 480.0))
+            .with_visible(false);
+        #[cfg(target_os = "macos")]
+        let looks = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            looks
+                .with_titlebar_transparent(true)
+                .with_title_hidden(true)
+                .with_fullsize_content_view(true)
+        };
+        let opened = events.create_window(looks).map(Arc::new);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        // macOS only gives out a window's surface on the main thread.
+        let opened = opened.ok().and_then(|window| {
+            let surface = instance.create_surface(Arc::clone(&window)).ok()?;
+            Some((window, surface))
+        });
+        if let (Some((window, surface)), Some(model)) = (opened, self.model.take()) {
+            let (painter, pictures) = channel();
+            let proxy = self.proxy.clone();
+            let size = window.inner_size();
+            let size = (size.width.max(1), size.height.max(1));
+            std::thread::spawn(move || {
+                if let Err(error) = paint(&instance, &surface, size, &model, &pictures, &proxy) {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            });
+            self.shown = Some(Shown { window, painter });
+            self.frame();
+        } else {
+            events.exit();
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
+        if matches!(event, Event::Painted) {
+            if let Some(shown) = self.shown.as_ref().filter(|_| self.painting) {
+                shown.window.set_visible(true);
+            }
+            self.painting = false;
+        }
+        self.dirty |= matches!(event, Event::Wake);
+        self.frame();
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::Resized(_)
+            | WindowEvent::RedrawRequested
+            | WindowEvent::Occluded(false) => {
+                self.dirty = true;
+            }
+            WindowEvent::DroppedFile(path) => self.app.add_file(path),
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = self
+                    .shown
+                    .as_ref()
+                    .map_or(1.0, |shown| shown.window.scale_factor());
+                let point = position.to_logical::<f32>(scale);
+                self.pointer = Vec2::new(point.x, point.y);
+                self.drag();
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => match state {
+                ElementState::Pressed => self.mouse_down(events),
+                ElementState::Released => self.mouse_up(),
+            },
+            WindowEvent::MouseWheel { delta, .. } => self.wheel(match delta {
+                MouseScrollDelta::LineDelta(x, y) => f64::from(x + y) * SCROLL_STEP,
+                MouseScrollDelta::PixelDelta(by) => (by.x + by.y) / 2.0,
+            }),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                let state = modifiers.state();
+                if state.shift_key() != self.modifiers.shift_key() {
+                    self.app.set_shift(state.shift_key());
+                    self.stage
+                        .press(Control::Key(Key::Shift), state.shift_key(), self.now());
+                }
+                self.modifiers = state;
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => self.key(events, &event),
+            // Nothing stays held when you look away.
+            WindowEvent::Focused(false) => {
+                self.mouse_up();
+                for pad in 0..16 {
+                    self.app.release_pad(pad);
+                    self.stage.press(Control::Pad(pad), false, self.now());
+                }
+            }
+            _ => return,
+        }
+        self.frame();
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
+            self.frame();
+        }
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        events.set_control_flow(match self.app.next_wake() {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.app.save();
+        Prefs::of(&self.app).save();
+    }
+}
+
+impl Desk {
+    fn now(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    fn view(&self) -> Option<(Vec2, f32, Pose)> {
+        let window = &self.shown.as_ref()?.window;
+        let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+        let size = Vec2::new(size.width, size.height).max(Vec2::ONE);
+        let aspect = size.x / size.y;
+        Some((size, aspect, self.stage.camera(aspect)))
+    }
+
+    fn under(&self) -> Option<Touch> {
+        let (size, aspect, pose) = self.view()?;
+        self.stage.touch(&pose, aspect, self.pointer / size)
+    }
+
+    /// Moves everything on and paints, unless the last picture is still being painted.
+    fn frame(&mut self) {
+        self.app.tick();
+        if self.painting {
+            return;
+        }
+        let Some((_, _, pose)) = self.view() else {
+            return;
+        };
+        self.stage.follow(&mut self.app);
+        let now = Instant::now();
+        // After a rest the clock starts afresh, so nothing leaps.
+        let since = self
+            .last_frame
+            .map_or(1.0 / 60.0, |last| (now - last).as_secs_f64());
+        let moving = self.stage.step(self.now(), since.min(1.0 / 30.0));
+        let step = self.app.moving();
+        let redraw = self.app.changed || step != self.seen;
+        self.seen = step;
+        self.app.changed = false;
+        if !(moving || redraw || self.dirty || self.app.busy()) {
+            self.last_frame = None;
+            return;
+        }
+        self.last_frame = Some(now);
+        self.dirty = false;
+        let Some(shown) = &self.shown else { return };
+        let size = shown.window.inner_size();
+        let picture = Picture {
+            size: (size.width.max(1), size.height.max(1)),
+            pose,
+            place: self.stage.placement(),
+            parts: self.stage.states(),
+            screen: redraw.then(|| screen::draw(&self.app.page())),
+        };
+        self.painting = shown.painter.send(picture).is_ok();
+    }
+
+    // ---------- mouse ----------
+
+    fn aspect(&self) -> f32 {
+        self.view().map_or(1.0, |(_, aspect, _)| aspect)
+    }
+
+    /// A value moved one visible step: a small click, heard and felt.
+    fn detent(&mut self) {
+        if self.last_detent.elapsed() < DETENT_GAP {
+            return;
+        }
+        self.last_detent = Instant::now();
+        self.app.touch(Sound::Detent);
+        if self.app.feel {
+            haptic();
+        }
+    }
+
+    fn share(&self, control: Control) -> f64 {
+        match control {
+            Control::Knob(VOLUME) => self.app.volume.into(),
+            Control::Knob(GAIN) => self.app.gain.into(),
+            Control::Knob(SELECT) => 0.0,
+            Control::Knob(knob) => self.app.dials()[knob].share.into(),
+            _ => self.app.level().into(),
+        }
+    }
+
+    fn set(&mut self, control: Control, share: f64) {
+        let before = self.reading(control);
+        match control {
+            Control::Knob(VOLUME) => self.app.set_volume(share as f32),
+            Control::Knob(GAIN) => {
+                self.app.gain = (share as f32).clamp(0.0, 1.0);
+                self.app.changed = true;
+            }
+            Control::Knob(SELECT) => {}
+            Control::Knob(knob) => self.app.set_dial(knob, share),
+            _ => self.app.set_level(share as f32),
+        }
+        if self.reading(control) != before {
+            self.detent();
+        }
+    }
+
+    /// What a control reads, as far as anyone can see: the dial's words, or steps of 5 %.
+    fn reading(&self, control: Control) -> String {
+        match control {
+            Control::Knob(knob) if knob < 3 => self.app.dials()[knob].value.clone(),
+            _ => format!("{:.0}", self.share(control) * 20.0),
+        }
+    }
+
+    fn select(&mut self, steps: i32) {
+        self.stage.selected += steps;
+        self.app.turn_select(steps);
+        self.detent();
+    }
+
+    /// Something pressed on a wall of the device.
+    fn wall(&mut self, control: Control, touch: Touch, events: Option<&ActiveEventLoop>) {
+        match control {
+            Control::Setting(which) => {
+                let on = touch.at.x > 0.5;
+                if on != self.app.setting(which) {
+                    self.app.set_setting(which, on);
+                    self.app.touch(Sound::KeyDown);
+                    if self.app.feel {
+                        haptic();
+                    }
+                    Prefs::of(&self.app).save();
+                }
+            }
+            Control::Port(port) if PORTS[port] == "power" => {
+                if let Some(events) = events {
+                    events.exit();
+                }
+            }
+            Control::Port(port) => self.app.port(PORTS[port]),
+            _ => {}
+        }
+    }
+
+    fn mouse_down(&mut self, events: &ActiveEventLoop) {
+        let Some(touch) = self.under() else {
+            // Off the controls: take the device up and turn it.
+            if !self.stage.hand.up() {
+                self.stage.pick_up(self.aspect());
+            } else {
+                self.stage.hand.grab();
+            }
+            self.turning = Some((self.pointer, 0.0));
+            if let Some(shown) = &self.shown {
+                shown.window.set_cursor(CursorIcon::Grabbing);
+            }
+            return;
+        };
+        let control = touch.control;
+        let twice = self
+            .last_click
+            .is_some_and(|(last, at)| last == control && at.elapsed() < DOUBLE_CLICK);
+        self.last_click = Some((control, Instant::now()));
+        self.pressed = Some(control);
+        self.stage.press(control, true, self.now());
+        match control {
+            Control::Key(key) => self.app.press(key),
+            // Higher up on the pad is harder.
+            Control::Pad(pad) => {
+                self.app.press_pad(pad, (127.0 - touch.at.y * 75.0) as u8);
+            }
+            Control::Knob(VOLUME) if twice => self.app.set_volume(0.8),
+            Control::Knob(GAIN) if twice => self.app.gain = 0.5,
+            Control::Knob(knob) if twice && knob != SELECT => self.app.reset_dial(knob),
+            Control::Screen => {
+                if self.app.click_screen(touch.at.x, touch.at.y) {
+                    self.choose_file();
+                }
+            }
+            Control::Setting(_) | Control::Port(_) => self.wall(control, touch, Some(events)),
+            Control::Knob(_) | Control::Fader => {}
+        }
+        if matches!(control, Control::Knob(_) | Control::Fader) {
+            let share = self.share(control);
+            self.grip = Some(Grip {
+                touch,
+                from: self.pointer,
+                last: self.pointer,
+                share,
+                moved: 0.0,
+            });
+        }
+    }
+
+    fn drag(&mut self) {
+        if let Some((last, gone)) = self.turning {
+            let height = self.view().map_or(800.0, |(size, _, _)| size.y);
+            let by = self.pointer - last;
+            let per = TURN_PER_SCREEN.to_radians() / height;
+            self.stage.hand.turn(Vec3::Y, by.x * per);
+            self.stage.hand.turn(Vec3::X, by.y * per);
+            self.turning = Some((self.pointer, gone + by.length()));
+            return;
+        }
+        let Some(mut grip) = self.grip.take() else {
+            if let Some(shown) = &self.shown {
+                let icon = match self.under().map(|touch| touch.control) {
+                    Some(Control::Knob(_) | Control::Fader) => CursorIcon::Grab,
+                    Some(_) => CursorIcon::Pointer,
+                    None => CursorIcon::Grab,
+                };
+                shown.window.set_cursor(icon);
+            }
+            return;
+        };
+        let by = (self.pointer - grip.last).as_dvec2();
+        grip.last = self.pointer;
+        grip.moved = grip.moved.max((self.pointer - grip.from).length().into());
+        if grip.moved > STILL {
+            let fine = if self.modifiers.alt_key() { 0.2 } else { 1.0 };
+            match grip.touch.control {
+                Control::Knob(SELECT) => {
+                    grip.share += (by.x - by.y) / SELECT_STEP;
+                    let steps = grip.share.trunc();
+                    grip.share -= steps;
+                    if steps != 0.0 {
+                        self.select(steps as i32);
+                    }
+                }
+                control => {
+                    let turn = if control == Control::Fader {
+                        -by.y
+                    } else {
+                        by.x - by.y
+                    };
+                    let length = if control == Control::Fader {
+                        self.slide()
+                    } else {
+                        KNOB_DRAG
+                    };
+                    grip.share = (grip.share + turn * fine / length).clamp(0.0, 1.0);
+                    self.set(control, grip.share);
+                }
+            }
+        }
+        self.grip = Some(grip);
+    }
+
+    /// How long the fader's slot is in the window.
+    fn slide(&self) -> f64 {
+        self.view().map_or(200.0, |(size, aspect, _)| {
+            f64::from(size.y.min(size.x / aspect)) * 0.18
+        })
+    }
+
+    fn mouse_up(&mut self) {
+        if let Some((_, gone)) = self.turning.take() {
+            // A click without a turn puts it back on the table; after a turn it stays in the hand.
+            if f64::from(gone) <= STILL {
+                self.stage.put_down(self.aspect());
+            } else {
+                self.stage.hand.let_go();
+            }
+            if let Some(shown) = &self.shown {
+                shown.window.set_cursor(CursorIcon::Default);
+            }
+            return;
+        }
+        let grip = self.grip.take();
+        let Some(control) = self.pressed.take() else {
+            return;
+        };
+        self.stage.press(control, false, self.now());
+        if let Control::Pad(pad) = control {
+            self.app.release_pad(pad);
+        }
+        let clicked = grip.is_some_and(|grip| grip.moved <= STILL);
+        if control == Control::Knob(SELECT) && clicked && self.app.push_select() {
+            self.choose_file();
+        }
+    }
+
+    fn wheel(&mut self, by: f64) {
+        match self.under().map(|touch| touch.control) {
+            Some(control @ (Control::Knob(0..=VOLUME | GAIN) | Control::Fader)) => {
+                let id = if let Control::Knob(knob) = control {
+                    knob
+                } else {
+                    9
+                };
+                // Small scrolls add up, even where the value moves in steps.
+                let from = match self.scrolled {
+                    Some((last, share, at)) if last == id && at.elapsed() < DOUBLE_CLICK => share,
+                    _ => self.share(control),
+                };
+                let share = (from + by / 600.0).clamp(0.0, 1.0);
+                self.scrolled = Some((id, share, Instant::now()));
+                self.set(control, share);
+            }
+            Some(_) => {
+                self.scroll -= by / SCROLL_STEP;
+                let steps = self.scroll.trunc();
+                self.scroll -= steps;
+                if steps != 0.0 {
+                    self.select(steps as i32);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn choose_file(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter(
+            "Sound",
+            &[
+                "wav", "mp3", "m4a", "aac", "flac", "aif", "aiff", "ogg", "caf",
+            ],
+        );
+        if let Some(shown) = &self.shown {
+            dialog = dialog.set_parent(&*shown.window);
+        }
+        self.mouse_up();
+        for path in dialog.pick_files().unwrap_or_default() {
+            self.app.add_file(path);
+        }
+    }
+
+    // ---------- keyboard ----------
+
+    fn key(&mut self, events: &ActiveEventLoop, event: &KeyEvent) {
+        let PhysicalKey::Code(code) = event.physical_key else {
+            return;
+        };
+        let down = event.state == ElementState::Pressed;
+        if self.modifiers.super_key() {
+            match code {
+                KeyCode::KeyQ | KeyCode::KeyW if down => events.exit(),
+                KeyCode::KeyO if down && !event.repeat => self.choose_file(),
+                KeyCode::KeyZ | KeyCode::KeyY if down => self.app.press(Key::Undo),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(pad) = PAD_KEYS.iter().position(|key| *key == code) {
+            if !event.repeat {
+                self.stage.press(Control::Pad(pad), down, self.now());
+                if down {
+                    self.app.press_pad(pad, 110)
+                } else {
+                    self.app.release_pad(pad)
+                }
+            }
+            return;
+        }
+        let key = match code {
+            KeyCode::Space => Key::Play,
+            KeyCode::Tab => Key::Record,
+            KeyCode::KeyY => Key::Overdub,
+            KeyCode::Period => Key::Stop,
+            KeyCode::Escape if self.stage.hand.up() => {
+                if down {
+                    self.stage.put_down(self.aspect());
+                }
+                return;
+            }
+            KeyCode::Escape => Key::Back,
+            KeyCode::KeyT => Key::Tap,
+            KeyCode::KeyU => Key::Open(Screen::Sounds),
+            KeyCode::KeyI => Key::Open(Screen::Sample),
+            KeyCode::KeyO => Key::Open(Screen::Chop),
+            KeyCode::KeyP => Key::Open(Screen::Pad),
+            KeyCode::KeyJ => Key::Open(Screen::Steps),
+            KeyCode::KeyK => Key::Open(Screen::Mix),
+            KeyCode::KeyL => Key::Open(Screen::Song),
+            KeyCode::KeyB => Key::Bank,
+            KeyCode::KeyG => Key::Repeat,
+            KeyCode::KeyH => Key::Levels,
+            KeyCode::KeyN => Key::Notes,
+            KeyCode::KeyM => Key::Mute,
+            KeyCode::Backspace => Key::Erase,
+            _ => return self.knob_key(code, down, event.repeat),
+        };
+        if !event.repeat {
+            self.stage.press(Control::Key(key), down, self.now());
+            if down {
+                self.app.press(key);
+            }
+        }
+    }
+
+    fn knob_key(&mut self, code: KeyCode, down: bool, again: bool) {
+        match code {
+            KeyCode::ArrowDown | KeyCode::ArrowRight if down => self.select(1),
+            KeyCode::ArrowUp | KeyCode::ArrowLeft if down => self.select(-1),
+            KeyCode::Minus if down => self.app.set_volume(self.app.volume - 0.05),
+            KeyCode::Equal if down => self.app.set_volume(self.app.volume + 0.05),
+            KeyCode::Enter if !again => {
+                self.stage.press(Control::Knob(SELECT), down, self.now());
+                if down && self.app.push_select() {
+                    self.choose_file();
+                }
+            }
+            // 5 6, 7 8 and 9 0 turn the three knobs down and up.
+            KeyCode::Digit5
+            | KeyCode::Digit6
+            | KeyCode::Digit7
+            | KeyCode::Digit8
+            | KeyCode::Digit9
+            | KeyCode::Digit0
+                if down =>
+            {
+                let (knob, by) = match code {
+                    KeyCode::Digit5 => (0, -1.0),
+                    KeyCode::Digit6 => (0, 1.0),
+                    KeyCode::Digit7 => (1, -1.0),
+                    KeyCode::Digit8 => (1, 1.0),
+                    KeyCode::Digit9 => (2, -1.0),
+                    _ => (2, 1.0),
+                };
+                self.app.nudge(knob, by);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Runs on its own thread, so the pads never wait for the picture.
+fn paint(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface,
+    size: (u32, u32),
+    model: &Model,
+    pictures: &Receiver<Picture>,
+    proxy: &EventLoopProxy<Event>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (adapter, device, queue) = gpu(instance, Some(surface))?;
+    let mut config = surface
+        .get_default_config(&adapter, size.0, size.1)
+        .ok_or("This Mac can't show the device")?;
+    config.format = config.format.add_srgb_suffix();
+    config.present_mode = wgpu::PresentMode::AutoVsync;
+    config.desired_maximum_frame_latency = 1;
+    surface.configure(&device, &config);
+    let mut renderer = Renderer::new(device, queue, config.format, model);
+    for picture in pictures {
+        if let Some(screen) = &picture.screen {
+            renderer.show(screen);
+        }
+        if (config.width, config.height) != picture.size {
+            (config.width, config.height) = picture.size;
+            surface.configure(&renderer.device, &config);
+        }
+        match surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                let view = texture.texture.create_view(&Default::default());
+                renderer.draw(
+                    &view,
+                    picture.size,
+                    &picture.pose,
+                    &picture.place,
+                    &picture.parts,
+                );
+                renderer.queue.present(texture);
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                surface.configure(&renderer.device, &config);
+                let _ = proxy.send_event(Event::Wake);
+            }
+            // Hidden: go slowly until it shows again.
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+        if proxy.send_event(Event::Painted).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}

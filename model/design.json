@@ -1,0 +1,375 @@
+{
+  "$comment": "The BeatPad design system: the one source of colour, type, shape and material for the device, its screen OS and every switch. The app, the Blender model and a future Rust build all read it. Change a value here, never in code.",
+  "color": {
+    "body": {
+      "cap": "#E7E7E4",
+      "key": "#DADBD8",
+      "keyAccent": "#AE1F2C",
+      "printOnAccent": "#F3EFE6",
+      "printOnMetal": "#E9E7E1",
+      "frame": "#A9ABAF",
+      "pocket": "#1C1D20",
+      "knob": "#F2F2F2",
+      "glass": "#060607",
+      "grille": "#050506",
+      "print": "#3C3F44",
+      "printDark": "#1F2124",
+      "printSoft": "#7A7D82",
+      "ring": "#F4F3EE",
+      "studio": "#E7E7E5",
+      "nut": "#2B2C2F",
+      "panel": "#8F9195"
+    },
+    "accent": {
+      "navy": "#26438F",
+      "green": "#257D4E",
+      "red": "#AE1F2C"
+    },
+    "light": {
+      "navy": "#6F90DC",
+      "green": "#4FB582",
+      "red": "#E54850",
+      "white": "#FFFFFF",
+      "off": "#C7C8C9"
+    },
+    "glow": {
+      "navy": "#3D63D6",
+      "green": "#2E9A62",
+      "red": "#D6303C",
+      "neutral": "#9A9DA2",
+      "warm": "#FFD9A8"
+    }
+  },
+  "os": {
+    "$comment": "The screen's own small OS: monochrome, dot-matrix headings, one red accent, in light and dark.",
+    "light": {
+      "background": "#EFEFEC",
+      "surface": "#FFFFFF",
+      "ink": "#111111",
+      "dim": "#7C7C78",
+      "line": "#D6D6D2",
+      "accent": "#D6303C",
+      "navy": "#3D63D6",
+      "green": "#2E9A62"
+    },
+    "dark": {
+      "background": "#000000",
+      "surface": "#121315",
+      "ink": "#F2F2F2",
+      "dim": "#8A8D92",
+      "line": "#2A2B2F",
+      "accent": "#E54850",
+      "navy": "#6F90DC",
+      "green": "#4FB582"
+    },
+    "type": {
+      "display": "Doto",
+      "text": "Space Grotesk",
+      "mono": "IBM Plex Mono"
+    },
+    "radius": {
+      "small": 6,
+      "medium": 14,
+      "large": 22
+    }
+  },
+  "print": {
+    "font": "Inter",
+    "case": "upper",
+    "tracking": 0.08
+  },
+  "shape": {
+    "$comment": "Device geometry in centimetres: one grid step per module, tight even gaps, soft caps; a machined body with generous corners and a soft rounded top edge, on a red base plate and four rubber feet.",
+    "grid": 1.025,
+    "gap": 0.09,
+    "capCorner": 0.42,
+    "capEdge": 0.26,
+    "frameCorner": 0.9,
+    "frameHeight": 1.9,
+    "topFillet": 0.18,
+    "bottomFillet": 0.05,
+    "basePlate": {
+      "$comment": "The red plate the body sits on: it shows only along the front, tucked well inside at the sides and back.",
+      "height": 0.14,
+      "front": 0.06,
+      "inset": 0.9
+    },
+    "foot": {
+      "$comment": "Rubber feet shaped like a keycap: a soft rounded square, narrower at the table, near each corner so the body visibly stands on them.",
+      "size": 1.4,
+      "corner": 0.42,
+      "height": 0.37,
+      "taper": 0.88,
+      "inset": 1.15
+    },
+    "engrave": 0.08,
+    "engraveLip": 0.03,
+    "engraveBold": 0.03,
+    "signature": {
+      "$comment": "The maker's signature, engraved left of the BEATPAD logo with its baseline on the logo's. The image is drawn once and kept in device/signature.png; baseline is where the name sits, from the image's top.",
+      "image": "signature.png",
+      "width": 4.6,
+      "aspect": 0.3483,
+      "baseline": 0.6553,
+      "gap": 0.18
+    },
+    "back": {
+      "$comment": "The back: one white plate set into the metal, every connection named in red above it. x runs as seen from behind, in cm from the middle.",
+      "logoFont": "/System/Library/Fonts/Supplemental/Futura.ttc",
+      "labelFont": "/System/Library/Fonts/Avenir Next Condensed.ttc",
+      "logo": {
+        "words": "GEORGWAV",
+        "size": 0.56,
+        "x": -11.0
+      },
+      "ports": [
+        {
+          "kind": "jack",
+          "label": "PHONES",
+          "x": -6.35,
+          "r": 0.25
+        },
+        {
+          "kind": "jack",
+          "label": "SYNC",
+          "x": -5.45,
+          "r": 0.25
+        },
+        {
+          "kind": "jack",
+          "label": "MIDI OUT",
+          "x": -4.5,
+          "r": 0.25
+        },
+        {
+          "kind": "jack",
+          "label": "MIDI IN",
+          "x": -3.5,
+          "r": 0.25
+        },
+        {
+          "kind": "jack",
+          "label": "OUT L",
+          "x": -2.3,
+          "r": 0.36
+        },
+        {
+          "kind": "jack",
+          "label": "OUT R",
+          "x": -1.25,
+          "r": 0.36
+        },
+        {
+          "kind": "jack",
+          "label": "IN L",
+          "x": 0.0,
+          "r": 0.36
+        },
+        {
+          "kind": "jack",
+          "label": "IN R",
+          "x": 1.05,
+          "r": 0.36
+        },
+        {
+          "kind": "knob",
+          "label": "REC GAIN",
+          "x": 2.5,
+          "r": 0.4
+        },
+        {
+          "kind": "usb",
+          "label": "USB",
+          "x": 4.0
+        },
+        {
+          "kind": "power",
+          "label": "POWER",
+          "x": 5.5,
+          "r": 0.36
+        }
+      ],
+      "model": {
+        "words": "SAMPLER MPC",
+        "size": 0.4,
+        "x": 11.0
+      },
+      "panel": {
+        "width": 23.0,
+        "margin": 0.12,
+        "corner": 0.22,
+        "depth": 0.05
+      },
+      "labelSize": 0.15,
+      "labelUp": 0.4,
+      "portDown": 0.17
+    },
+    "sideDots": {
+      "$comment": "The left and right walls: a beat drawn in drilled dots, like the screen's dot matrix, dark inside so they read from a distance. cm.",
+      "pitch": 0.15,
+      "radius": 0.055,
+      "depth": 0.08,
+      "rows": 7,
+      "columns": 78,
+      "seed": 7
+    },
+    "step": {
+      "$comment": "A machined step round the wall near the bottom: the lower band sits a touch inside, joined by a small chamfer that catches the light.",
+      "height": 0.13,
+      "inset": 0.04
+    },
+    "underside": {
+      "$comment": "An even grid of milled pockets, solid corners under the feet, a small pad grid in the middle. cm.",
+      "coverDrop": 0.1,
+      "deep": {
+        "depth": 0.2,
+        "fillet": 0.06,
+        "rib": 0.32,
+        "wall": 0.7,
+        "corner": 0.5,
+        "grid": [
+          6,
+          6
+        ],
+        "boss": {
+          "cols": [
+            2,
+            3
+          ],
+          "rows": [
+            2,
+            3
+          ]
+        },
+        "lip": 0.05,
+        "lipDepth": 0.03,
+        "redTrim": 0.14
+      }
+    },
+    "rocker": {
+      "$comment": "The settings on the front wall: flush rockers, one half level, the other standing out to show its red side. cm, degrees.",
+      "width": 2.7,
+      "height": 0.64,
+      "deep": 0.16,
+      "gap": 0.035,
+      "well": 0.5,
+      "bend": 5.5,
+      "markSize": 0.2,
+      "nameSize": 0.27
+    }
+  },
+  "material": {
+    "cap": {
+      "roughness": 0.55
+    },
+    "frame": {
+      "$comment": "Bead-blasted anodised aluminium: a satin sheen that shows the studio's soft lights as gradients, with a fine even sparkle of grain.",
+      "roughness": 0.4,
+      "metalness": 1,
+      "grain": {
+        "size": 4e-05,
+        "stretch": 1,
+        "strength": 0.075,
+        "roughnessJitter": 0.09
+      }
+    },
+    "engraving": {
+      "$comment": "The signature, cut into the anodised top by a fine V-bit: the cut shows bare, brighter aluminium that glints as the device turns, with walls that catch the light. wall: how wide the cut's sloping walls are, in pixels of signature.png; depth: how deep they read to the light.",
+      "color": "#D4D6DA",
+      "roughness": 0.22,
+      "metalness": 1,
+      "wall": 4,
+      "depth": 3.2
+    },
+    "knob": {
+      "roughness": 0.4,
+      "coat": 0.15
+    },
+    "glass": {
+      "roughness": 0.35,
+      "coat": 0.15
+    },
+    "table": {
+      "texture": "table.jpg",
+      "tile": 0.32,
+      "roughness": 0.88,
+      "brightness": 1.4
+    },
+    "satin": {
+      "roughness": 0.42,
+      "metalness": 1
+    }
+  },
+  "padColors": [
+    "red",
+    "green",
+    "navy",
+    "white"
+  ],
+  "studio": {
+    "$comment": "The photo studio the device is shot in: large soft light sources reflected in the metal, like product renders. Positions in metres around the device (y up, +z towards the viewer); brightness above 1 is brighter than white.",
+    "backdrop": "#6E6F72",
+    "floor": {
+      "color": "#E6E5E1",
+      "brightness": 1.1
+    },
+    "softboxes": [
+      {
+        "name": "overhead",
+        "position": [
+          -0.7,
+          1.3,
+          -1.0
+        ],
+        "size": [
+          1.5,
+          0.9
+        ],
+        "brightness": 4.0
+      },
+      {
+        "name": "left strip",
+        "position": [
+          -1.6,
+          0.7,
+          0.2
+        ],
+        "size": [
+          0.35,
+          1.6
+        ],
+        "brightness": 2.4
+      },
+      {
+        "name": "right strip",
+        "position": [
+          1.6,
+          0.5,
+          -0.4
+        ],
+        "size": [
+          0.3,
+          1.2
+        ],
+        "brightness": 1.4
+      },
+      {
+        "name": "front sweep",
+        "position": [
+          0,
+          0.25,
+          1.6
+        ],
+        "size": [
+          3.0,
+          0.6
+        ],
+        "brightness": 1.6
+      }
+    ],
+    "environmentIntensity": 1.0,
+    "exposure": 0.82,
+    "keyLight": 1.4,
+    "fillLight": 0.15
+  }
+}

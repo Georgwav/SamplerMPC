@@ -1,0 +1,445 @@
+//! What a project is made of. Sounds never change once they exist; everything
+//! you do to them lives in the layers that point at them.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub const SCHEMA: u32 = 2;
+pub const PADS_PER_BANK: usize = 16;
+pub const BANKS: usize = 8;
+pub const PADS: usize = PADS_PER_BANK * BANKS;
+pub const MAX_LAYERS: usize = 8;
+pub const MAX_INSERTS: usize = 4;
+/// Ticks per beat.
+pub const PPQ: u32 = 960;
+
+macro_rules! id {
+    ($($name:ident),+) => {$(
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub u32);
+    )+};
+}
+id!(SoundId, ProgramId, SequenceId, TrackId);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub schema: u32,
+    pub name: String,
+    pub next_id: u32,
+    pub sounds: BTreeMap<SoundId, Sound>,
+    pub programs: BTreeMap<ProgramId, Program>,
+    pub sequences: Vec<Sequence>,
+    pub song: Vec<SongStep>,
+}
+
+impl Project {
+    /// One program, one two-bar sequence and one drum track, ready to play.
+    pub fn new(name: impl Into<String>) -> Self {
+        let program = ProgramId(1);
+        Self {
+            schema: SCHEMA,
+            name: name.into(),
+            next_id: 4,
+            sounds: BTreeMap::new(),
+            programs: BTreeMap::from([(program, Program::default())]),
+            sequences: vec![Sequence {
+                id: SequenceId(2),
+                name: "Sequence 1".into(),
+                tempo: 120.0,
+                meter: (4, 4),
+                length: Length::Bars(2),
+                swing: 0.5,
+                tracks: vec![Track {
+                    id: TrackId(3),
+                    name: "Drums".into(),
+                    kind: TrackKind::Drum(program),
+                    events: Vec::new(),
+                    level: 1.0,
+                    pan: 0.0,
+                    mute: false,
+                }],
+            }],
+            song: Vec::new(),
+        }
+    }
+
+    pub fn new_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn add_sound(&mut self, sound: Sound) -> SoundId {
+        let id = SoundId(self.new_id());
+        self.sounds.insert(id, sound);
+        id
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sound {
+    pub name: String,
+    /// Inside the project folder, with forward slashes.
+    pub file: String,
+    pub frames: u64,
+    pub rate: u32,
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    pub origin: Origin,
+}
+
+impl Sound {
+    pub fn seconds(&self) -> f64 {
+        self.frames as f64 / f64::from(self.rate)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Origin {
+    File,
+    Song,
+    Stem { song: SoundId, part: Part },
+    Take,
+    Kit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Part {
+    Vocals,
+    Drums,
+    Bass,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Program {
+    pub pads: Vec<Pad>,
+}
+
+impl Default for Program {
+    fn default() -> Self {
+        Self {
+            pads: (0..PADS).map(|_| Pad::default()).collect(),
+        }
+    }
+}
+
+impl Program {
+    /// The first empty pad from `from` on, going round, so new sounds never replace one.
+    pub fn empty_pad(&self, from: usize) -> Option<usize> {
+        (0..PADS)
+            .map(|step| (from + step) % PADS)
+            .find(|&pad| self.pads[pad].layers.is_empty())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PadMode {
+    #[default]
+    OneShot,
+    Hold,
+    Loop,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayerPick {
+    /// Every layer whose velocity range holds the hit.
+    #[default]
+    Velocity,
+    /// One after the other.
+    Cycle,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pad {
+    pub layers: Vec<Layer>,
+    pub pick: LayerPick,
+    pub mode: PadMode,
+    /// Waits for the next beat instead of playing at once.
+    pub snap: bool,
+    pub mute: bool,
+    pub choke: Option<u8>,
+    pub color: u8,
+    pub level: f32,
+    pub pan: f32,
+    pub inserts: Vec<Effect>,
+}
+
+impl Default for Pad {
+    fn default() -> Self {
+        Self {
+            layers: Vec::new(),
+            pick: LayerPick::default(),
+            mode: PadMode::default(),
+            snap: false,
+            mute: false,
+            choke: None,
+            color: 0,
+            level: 0.9,
+            pan: 0.0,
+            inserts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stretch {
+    /// Speed and pitch move on their own.
+    #[default]
+    Warp,
+    /// Faster is higher, like a record.
+    Vinyl,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layer {
+    pub sound: SoundId,
+    /// Frames of the sound that play.
+    pub start: u64,
+    pub end: u64,
+    pub velocity: (u8, u8),
+    pub gain: f32,
+    pub normalize: bool,
+    /// Seconds.
+    pub fade_in: f32,
+    pub fade_out: f32,
+    pub speed: f64,
+    pub semitones: i8,
+    pub cents: i8,
+    pub stretch: Stretch,
+    pub reverse: bool,
+}
+
+impl Layer {
+    pub fn whole(id: SoundId, sound: &Sound) -> Self {
+        Self {
+            sound: id,
+            start: 0,
+            end: sound.frames,
+            velocity: (1, 127),
+            gain: 1.0,
+            normalize: true,
+            fade_in: 0.004,
+            fade_out: 0.012,
+            speed: 1.0,
+            semitones: 0,
+            cents: 0,
+            stretch: Stretch::Warp,
+            reverse: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EffectKind {
+    Space,
+    Echo,
+    Filter,
+    Crunch,
+    Punch,
+    Eq,
+    Chorus,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Effect {
+    pub kind: EffectKind,
+    pub on: bool,
+    pub amount: f32,
+    pub mix: f32,
+    pub params: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Length {
+    Bars(u32),
+    /// A take as long as it was played, in seconds.
+    Free(f64),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sequence {
+    pub id: SequenceId,
+    pub name: String,
+    pub tempo: f64,
+    pub meter: (u8, u8),
+    pub length: Length,
+    /// Where the off-beat sixteenth falls: 0.5 is straight, 0.75 the most swing.
+    pub swing: f64,
+    pub tracks: Vec<Track>,
+}
+
+impl Sequence {
+    pub fn ticks(&self) -> u32 {
+        match self.length {
+            Length::Bars(bars) => {
+                bars * u32::from(self.meter.0) * PPQ * 4 / u32::from(self.meter.1)
+            }
+            Length::Free(seconds) => (seconds * self.tempo / 60.0 * f64::from(PPQ))
+                .round()
+                .max(1.0) as u32,
+        }
+    }
+
+    pub fn seconds(&self) -> f64 {
+        match self.length {
+            Length::Bars(_) => f64::from(self.ticks()) / f64::from(PPQ) * 60.0 / self.tempo,
+            Length::Free(seconds) => seconds,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrackKind {
+    Drum(ProgramId),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: TrackId,
+    pub name: String,
+    pub kind: TrackKind,
+    pub events: Vec<Event>,
+    pub level: f32,
+    pub pan: f32,
+    pub mute: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub tick: u32,
+    pub pad: u8,
+    pub velocity: u8,
+    /// Semitones away from the pad's own pitch.
+    #[serde(default)]
+    pub tune: i8,
+    pub length: u32,
+    /// Percent.
+    pub chance: u8,
+    /// Hits played within the step.
+    pub ratchet: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SongStep {
+    pub sequence: SequenceId,
+    pub repeats: u32,
+}
+
+/// The only selection there is. The sound on screen always follows from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub sequence: usize,
+    pub track: usize,
+    pub pad: usize,
+    pub layer: usize,
+}
+
+impl Selection {
+    pub fn pad_of<'a>(&self, project: &'a Project) -> Option<&'a Pad> {
+        let track = project
+            .sequences
+            .get(self.sequence)?
+            .tracks
+            .get(self.track)?;
+        let TrackKind::Drum(program) = track.kind;
+        project.programs.get(&program)?.pads.get(self.pad)
+    }
+
+    pub fn pad_mut<'a>(&self, project: &'a mut Project) -> Option<&'a mut Pad> {
+        let track = project
+            .sequences
+            .get(self.sequence)?
+            .tracks
+            .get(self.track)?;
+        let TrackKind::Drum(program) = track.kind;
+        project.programs.get_mut(&program)?.pads.get_mut(self.pad)
+    }
+
+    pub fn layer_of<'a>(&self, project: &'a Project) -> Option<&'a Layer> {
+        self.pad_of(project)?.layers.get(self.layer)
+    }
+
+    pub fn sound_of<'a>(&self, project: &'a Project) -> Option<&'a Sound> {
+        project.sounds.get(&self.layer_of(project)?.sound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sound(name: &str) -> Sound {
+        Sound {
+            name: name.into(),
+            file: format!("audio/{name}.wav"),
+            frames: 48_000,
+            rate: 48_000,
+            bpm: None,
+            key: None,
+            origin: Origin::File,
+        }
+    }
+
+    fn put(project: &mut Project, pad: usize, name: &str) {
+        let id = project.add_sound(sound(name));
+        let layer = Layer::whole(id, &project.sounds[&id]);
+        project.programs.get_mut(&ProgramId(1)).unwrap().pads[pad].layers = vec![layer];
+    }
+
+    #[test]
+    fn the_shown_sound_is_always_the_selected_pads() {
+        let mut project = Project::new("Test");
+        put(&mut project, 0, "kick");
+        put(&mut project, 5, "vocals");
+        let mut selection = Selection::default();
+        assert_eq!(selection.sound_of(&project).unwrap().name, "kick");
+        selection.pad = 5;
+        assert_eq!(selection.sound_of(&project).unwrap().name, "vocals");
+        selection.pad = 6;
+        assert!(selection.sound_of(&project).is_none());
+    }
+
+    #[test]
+    fn four_stems_land_on_four_pads() {
+        let mut project = Project::new("Test");
+        put(&mut project, 1, "kick");
+        let mut pads = Vec::new();
+        for name in ["vocals", "drums", "bass", "other"] {
+            let pad = project.programs[&ProgramId(1)].empty_pad(0).unwrap();
+            put(&mut project, pad, name);
+            pads.push(pad);
+        }
+        assert_eq!(pads, [0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn sequences_last_whole_bars_or_as_long_as_played() {
+        let mut sequence = Project::new("Test").sequences.remove(0);
+        assert_eq!(sequence.ticks(), 8 * PPQ);
+        assert!((sequence.seconds() - 4.0).abs() < 1e-9);
+        sequence.meter = (6, 8);
+        assert_eq!(sequence.ticks(), 6 * PPQ);
+        sequence.length = Length::Free(3.37);
+        assert_eq!(sequence.seconds(), 3.37);
+    }
+
+    #[test]
+    fn a_project_survives_saving() {
+        let mut project = Project::new("Test");
+        put(&mut project, 127, "kick");
+        let json = serde_json::to_string(&project).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), project);
+    }
+}

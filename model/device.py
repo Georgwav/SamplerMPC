@@ -1,0 +1,1138 @@
+"""Builds the device in Blender and exports it for the app, or renders it.
+
+    blender -b --factory-startup -P model/device.py -- export assets/device/device.glb
+    blender -b --factory-startup -P model/device.py -- render out.png [samples]
+
+Every control is one named node, so the app can find it:
+``key-<id>``, ``pad-<pad id>``, ``knob-<id>``, ``fader-cap``, ``led-<id>`` (a child of
+its key or pad), ``led-meter-<row>-<i>`` and ``screen``. ``controls.json`` says what each does.
+"""
+
+import math
+import random
+import os
+import sys
+
+import bmesh
+import bpy
+import mathutils
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ARGS = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+MODE = ARGS[0] if ARGS else "export"
+OUT = ARGS[1] if len(ARGS) > 1 else os.path.join(HERE, "../assets/device/device.glb")
+SAMPLES = int(ARGS[2]) if len(ARGS) > 2 else 128
+RENDER = MODE == "render"
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+M = 0.01  # centimetres to metres
+
+G = 1.025  # grid step, cm
+GAP = 0.09  # gap between caps, cm
+COLS, ROWS = 22, 22
+FRAME = 0.9
+FRAME_BOTTOM = 1.7
+W = COLS * G + 2 * FRAME
+H = ROWS * G + FRAME + FRAME_BOTTOM
+LEFT = -W / 2 + FRAME
+TOPY = H / 2 - FRAME
+FLOOR_Z, RIM_Z, CAP_Z = 1.15, 1.8, 1.86
+
+with open(os.path.join(HERE, "design.json"), encoding="utf-8") as file:
+    DESIGN = __import__("json").load(file)
+BODY_COLORS = DESIGN["color"]["body"]
+NAVY, GREEN, RED = (DESIGN["color"]["accent"][name] for name in ("navy", "green", "red"))
+groups: dict[str, list] = {}
+children: dict[str, str] = {}
+cutters: list = []
+
+
+def remember(name, obj):
+    groups.setdefault(name, []).append(obj)
+    return obj
+
+
+# ---------- materials ----------
+def lin(hex_color):
+    c = [int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    return [((v + 0.055) / 1.055) ** 2.4 if v > 0.04045 else v / 12.92 for v in c] + [1]
+
+
+def mat(name, color, rough=0.5, metal=0.0, emit=None, strength=0.0, coat=0.0, bump=0.0):
+    existing = bpy.data.materials.get(name)
+    if existing:
+        return existing
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    p = nt.nodes["Principled BSDF"]
+    p.inputs["Base Color"].default_value = lin(color)
+    p.inputs["Roughness"].default_value = rough
+    p.inputs["Metallic"].default_value = metal
+    if coat:
+        p.inputs["Coat Weight"].default_value = coat
+        p.inputs["Coat Roughness"].default_value = 0.06
+    if emit:
+        p.inputs["Emission Color"].default_value = lin(emit)
+        p.inputs["Emission Strength"].default_value = strength
+    if bump and RENDER:
+        tex = nt.nodes.new("ShaderNodeTexNoise")
+        tex.inputs["Scale"].default_value = 2500
+        tex.inputs["Detail"].default_value = 6
+        b = nt.nodes.new("ShaderNodeBump")
+        b.inputs["Strength"].default_value = bump
+        b.inputs["Distance"].default_value = 0.00004
+        nt.links.new(tex.outputs["Fac"], b.inputs["Height"])
+        nt.links.new(b.outputs["Normal"], p.inputs["Normal"])
+    return m
+
+
+SHAPE, MATERIAL = DESIGN["shape"], DESIGN["material"]
+ALU = mat("aluminium", BODY_COLORS["frame"], rough=MATERIAL["frame"]["roughness"], metal=MATERIAL["frame"]["metalness"], bump=0.15)
+POCKET = mat("pocket", BODY_COLORS["pocket"], rough=0.8)
+SATIN = mat("satin", BODY_COLORS["frame"], rough=MATERIAL["satin"]["roughness"], metal=MATERIAL["satin"]["metalness"], bump=0.4)
+CAP = mat("cap", BODY_COLORS["cap"], rough=MATERIAL["cap"]["roughness"], bump=0.06)  # pads: the brightest parts
+KEY = mat("key", BODY_COLORS["key"], rough=MATERIAL["cap"]["roughness"], bump=0.06)  # every other cap, a touch greyer
+KEY_ACCENT = mat("key_accent", BODY_COLORS["keyAccent"], rough=MATERIAL["cap"]["roughness"], bump=0.06)  # the one key that matters most
+GLASS = mat("glass", BODY_COLORS["glass"], rough=0.35, coat=0.15)
+PRINT = mat("print", BODY_COLORS["print"], rough=0.6)
+PRINT_DARK = mat("print_dark", BODY_COLORS["printDark"], rough=0.6)
+PRINT_SOFT = mat("print_soft", BODY_COLORS["printSoft"], rough=0.6)
+PRINT_ON_ACCENT = mat("print_on_accent", BODY_COLORS["printOnAccent"], rough=0.6)
+PRINT_ON_METAL = mat("print_on_metal", BODY_COLORS["printOnMetal"], rough=0.6)
+ENGRAVE = SHAPE["engrave"]
+DISC = mat("knob", BODY_COLORS["knob"], rough=MATERIAL["knob"]["roughness"], coat=MATERIAL["knob"]["coat"])
+SLOT = mat("slot", "#fafafa", rough=0.35)
+GRILLE = mat("grille", BODY_COLORS["grille"], rough=0.9)
+LED = mat("led", DESIGN["color"]["light"]["off"], rough=0.4)  # lit by the app
+SCREEN = mat("screen", "#000000", rough=0.55)  # drawn by the app
+
+
+# ---------- geometry ----------
+def rounded_outline(x0, y0, x1, y1, r, seg=10):
+    pts = []
+    for cx, cy, start in ((x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180), (x1 - r, y0 + r, 270)):
+        for i in range(seg + 1):
+            a = math.radians(start + 90 * i / seg)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return pts
+
+
+def prism(name, x0, y0, x1, y1, z0, z1, material, corner=0.25, edge=0.12, edge_segments=6):
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    outline = rounded_outline(x0, y0, x1, y1, corner)
+    bottom = [bm.verts.new((x * M, y * M, z0 * M)) for x, y in outline]
+    top = [bm.verts.new((x * M, y * M, z1 * M)) for x, y in outline]
+    n = len(outline)
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((bottom[i], bottom[j], top[j], top[i]))
+    bm.faces.new(list(reversed(bottom)))
+    bm.faces.new(top)
+    bm.to_mesh(mesh)
+    bm.free()
+    o = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(material)
+    if edge:
+        mod = o.modifiers.new("edge", "BEVEL")
+        mod.width = edge * M
+        mod.segments = edge_segments
+        mod.limit_method = "ANGLE"
+        mod.angle_limit = math.radians(50)
+        mod.harden_normals = True
+    for poly in o.data.polygons:
+        poly.use_smooth = True
+    return o
+
+
+def cylinder(name, x, y, r, z0, z1, material, edge=0.05, segments=4, verts=96):
+    bpy.ops.mesh.primitive_cylinder_add(vertices=verts, radius=r * M, depth=(z1 - z0) * M, location=(x * M, y * M, (z0 + z1) / 2 * M))
+    o = bpy.context.object
+    o.name = name
+    o.data.materials.append(material)
+    if edge:
+        mod = o.modifiers.new("edge", "BEVEL")
+        mod.width = edge * M
+        mod.segments = segments
+        mod.limit_method = "ANGLE"
+        mod.angle_limit = math.radians(50)
+        mod.harden_normals = True
+    for poly in o.data.polygons:
+        poly.use_smooth = True
+    return o
+
+
+def subtract(target, cutter, overlapping=False, finish=False):
+    """Cuts `cutter` out of `target`; with `finish`, the cut's faces take the cutter's own material."""
+    mod = target.modifiers.new("cut", "BOOLEAN")
+    mod.operation = "DIFFERENCE"
+    mod.object = cutter
+    if finish:
+        mod.material_mode = "TRANSFER"
+    # Cutters whose parts touch, like letters, need the slower self-intersecting cut.
+    mod.use_self = overlapping
+    mod.use_hole_tolerant = overlapping
+    cutter.hide_render = True
+    cutter.hide_viewport = True
+    if cutter not in cutters:
+        cutters.append(cutter)
+    wn = target.modifiers.new("normals", "WEIGHTED_NORMAL")
+    wn.keep_sharp = True
+    wn.weight = 100
+
+
+FONTS: dict = {}
+
+
+def font(path):
+    if path not in FONTS:
+        FONTS[path] = bpy.data.fonts.load(path)
+    return FONTS[path]
+
+
+def text(body, x, y, size, z, material=PRINT, align="CENTER", typeface=None):
+    cu = bpy.data.curves.new("t", "FONT")
+    if typeface:
+        cu.font = font(typeface)
+    cu.body = body
+    cu.size = size * M
+    cu.align_x = align
+    cu.align_y = "CENTER"
+    cu.extrude = 0.0003
+    # Small print needs few points along its curves; the model stays light.
+    cu.resolution_u = 4 if size < 0.35 else 8
+    o = bpy.data.objects.new("t_" + body, cu)
+    bpy.context.collection.objects.link(o)
+    o.location = (x * M, y * M, z * M)
+    o.data.materials.append(material)
+    return o
+
+
+def solid_text(body, x, y, size, z0, z1, align="CENTER", bold=True, typeface=None):
+    """Text as a solid mesh from z0 to z1, for carving."""
+    o = text(body, x, y, size, (z0 + z1) / 2, PRINT, align, typeface)
+    o.data.extrude = (z1 - z0) / 2 * M
+    if bold:  # carved letters read a touch bolder than print
+        o.data.offset = size * SHAPE["engraveBold"] * M
+    bpy.ops.object.select_all(action="DESELECT")
+    o.select_set(True)
+    bpy.context.view_layer.objects.active = o
+    bpy.ops.object.convert(target="MESH")
+    # Font meshes come out as loose faces; weld them into a closed solid so the cut is clean.
+    o = bpy.context.object
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-7)
+    bm.to_mesh(o.data)
+    bm.free()
+    return o
+
+
+def engrave(target, group, shape, fill, top=CAP_Z, depth=ENGRAVE, overlapping=True):
+    """Carves shape(z0, z1) into the surface at top and fills the groove with paint up to a thin lip,
+    so the cut edge catches the light while the legend stays legible."""
+    cutter = shape(top - depth, top + 1)
+    paint = shape(top - depth - 0.003, top - SHAPE["engraveLip"])
+    for o in (cutter, paint):
+        for poly in o.data.polygons:
+            poly.use_smooth = False
+    subtract(target, cutter, overlapping=overlapping)
+    paint.data.materials.clear()
+    paint.data.materials.append(fill)
+    return remember(group, paint)
+
+
+def cell(c, r, w, h):
+    x0 = LEFT + c * G + GAP / 2
+    x1 = LEFT + (c + w) * G - GAP / 2
+    y1 = TOPY - r * G - GAP / 2
+    y0 = TOPY - (r + h) * G + GAP / 2
+    return x0, y0, x1, y1, (x0 + x1) / 2, (y0 + y1) / 2
+
+
+def cap(c, r, w, h, material=KEY, name="static"):
+    x0, y0, x1, y1, cx, cy = cell(c, r, w, h)
+    corner = min(SHAPE["capCorner"], (x1 - x0) / 4, (y1 - y0) / 4)
+    obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, CAP_Z, material, corner=corner, edge=min(SHAPE["capEdge"], corner * 0.9), edge_segments=8)
+    return remember(name, obj), (x0, y0, x1, y1, cx, cy)
+
+
+def led(owner, name, x, y, r=0.09):
+    """A status light that moves with its key and is lit by the app."""
+    o = cylinder(name, x, y, r, CAP_Z - 0.02, CAP_Z + 0.012, LED, edge=0.01, segments=2, verts=32)
+    remember(name, o)
+    children[name] = owner
+    return o
+
+
+# ---------- frame ----------
+# A machined block like a real instrument's: hard edges broken only by a hair, a tall flat wall,
+# and a recessed foot that leaves a shadow line where it meets the table.
+BOTTOM = RIM_Z - SHAPE["frameHeight"]
+WALL_MID = (BOTTOM + SHAPE["basePlate"]["height"] + RIM_Z) / 2  # the middle of the wall's flat face, between the step and the top round
+FEET = SHAPE["foot"]
+
+
+PLATE = SHAPE["basePlate"]
+BODY_LOW = BOTTOM + PLATE["height"]
+
+
+def body(name):
+    """The machined body: generous corners, a soft rounded top edge and a small round at the bottom."""
+    corner, top, low = SHAPE["frameCorner"], SHAPE["topFillet"], SHAPE["bottomFillet"]
+
+    def ring(inset, z):
+        return (rounded_outline(-W / 2 + inset, -H / 2 + inset, W / 2 - inset, H / 2 - inset, max(corner - inset, 0.02), 10), z)
+
+    step = SHAPE["step"]
+    s = step["inset"]
+    rings = [ring(s + low - low * math.sin(math.radians(a)), BODY_LOW + low - low * math.cos(math.radians(a))) for a in (0, 30, 60, 90)]
+    # The machined step: the lower band sits in by a touch, joined to the wall by a 45° chamfer.
+    rings += [ring(s, BODY_LOW + step["height"]), ring(0, BODY_LOW + step["height"] + s)]
+    rings += [ring(top - top * math.cos(math.radians(a)), RIM_Z - top + top * math.sin(math.radians(a))) for a in range(0, 91, 10)]
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    loops = [[bm.verts.new((x * M, y * M, z * M)) for x, y in outline] for outline, z in rings]
+    n = len(loops[0])
+    for ring, (low, high) in enumerate(zip(loops, loops[1:])):
+        for i in range(n):
+            j = (i + 1) % n
+            face = bm.faces.new((low[i], low[j], high[j], high[i]))
+    bm.faces.new(list(reversed(loops[0])))
+    bm.faces.new(loops[-1])
+    bm.to_mesh(mesh)
+    bm.free()
+    o = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(ALU)
+    for poly in o.data.polygons:
+        poly.use_smooth = True
+    return o
+
+
+FOOT = mat("foot", BODY_COLORS["pocket"], rough=0.92)
+BASE = mat("base", BODY_COLORS["keyAccent"], rough=0.45)
+NUT = mat("nut", BODY_COLORS["nut"], rough=0.35, metal=1.0)
+PRINT_RED = mat("print_red", BODY_COLORS["keyAccent"], rough=0.55)
+frame = body("frame")
+# The red base plate under the body, a touch inside its outline.
+remember("frame", prism("base", -W / 2 + PLATE["inset"], -H / 2 + PLATE["front"], W / 2 - PLATE["inset"], H / 2 - PLATE["inset"], BOTTOM, BODY_LOW + 0.02, BASE, corner=SHAPE["frameCorner"] - PLATE["front"], edge=0.03, edge_segments=3))
+
+
+def foot(x, y):
+    """A rubber foot shaped like a keycap: a soft rounded square, a touch narrower where it meets the table."""
+    half = FEET["size"] / 2
+    o = prism("foot", x - half, y - half, x + half, y + half, BOTTOM - FEET["height"], BOTTOM + 0.01, FOOT, corner=FEET["corner"], edge=0.07, edge_segments=6)
+    low = (BOTTOM - FEET["height"]) * M
+    for v in o.data.vertices:
+        if abs(v.co.z - low) < 1e-9:
+            v.co.x = x * M + (v.co.x - x * M) * FEET["taper"]
+            v.co.y = y * M + (v.co.y - y * M) * FEET["taper"]
+    return remember("frame", o)
+
+
+# ---------- finish: apply modifiers, join each control, parent lights ----------
+def finalize():
+    for c in cutters:
+        c.hide_viewport = False
+    bpy.ops.object.select_all(action="DESELECT")
+    for objs in groups.values():
+        for o in objs:
+            o.select_set(True)
+    bpy.context.view_layer.objects.active = groups["frame"][0]
+    bpy.ops.object.convert(target="MESH")
+    for c in cutters:
+        bpy.data.objects.remove(c, do_unlink=True)
+    for name, objs in groups.items():
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in objs:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = objs[0]
+        if len(objs) > 1:
+            bpy.ops.object.join()
+        joined = bpy.context.view_layer.objects.active
+        joined.name = name
+        joined.data.name = name
+    # The cut-up frame shades by its true faces: flat where flat, so long slivers from the cuts never streak.
+    for metal in ("frame", "fader_plate"):
+        body = bpy.data.objects.get(metal)
+        if body is None:
+            continue
+        bpy.ops.object.select_all(action="DESELECT")
+        body.select_set(True)
+        bpy.context.view_layer.objects.active = body
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        body.data.set_sharp_from_angle(angle=math.radians(35))
+    # Only the screen and the signature need texture coordinates; the rest stays light without them.
+    for o in bpy.context.scene.objects:
+        if o.type == "MESH" and o.name not in ("screen", "signature"):
+            while o.data.uv_layers:
+                o.data.uv_layers.remove(o.data.uv_layers[0])
+    for child, owner in children.items():
+        c, p = bpy.data.objects[child], bpy.data.objects[owner]
+        c.parent = p
+        c.matrix_parent_inverse = p.matrix_world.inverted()
+
+
+# ---------- underside: a machined cover under the red plate, in one of the design's styles ----------
+UNDER = SHAPE["underside"]
+TRIM = UNDER["deep"]["redTrim"]
+CX0, CY0 = -W / 2 + PLATE["inset"], -H / 2 + PLATE["front"] + TRIM
+CX1, CY1 = W / 2 - PLATE["inset"], H / 2 - PLATE["inset"]
+CMID = (CY0 + CY1) / 2
+COVER_LOW = BOTTOM - UNDER["coverDrop"]
+RUBBER = mat("rubber", BODY_COLORS["pocket"], rough=0.95)
+SCREW = mat("screw", BODY_COLORS["nut"], rough=0.3, metal=1.0)
+LABEL_FONT = SHAPE["back"]["labelFont"]
+LOGO_FONT = SHAPE["back"]["logoFont"]
+MILLED = mat("milled", BODY_COLORS["panel"], rough=0.55, metal=1.0)
+cover = prism("cover", CX0, CY0, CX1, CY1, COVER_LOW, BODY_LOW + 0.02, SATIN, corner=SHAPE["frameCorner"] - PLATE["front"], edge=0.03, edge_segments=3)
+remember("frame", cover)
+under_cuts = []
+
+
+def under_text(words, x, y, size, z0, z1, typeface, turn=0.0, bold=False):
+    """Text facing down, reading the right way round once the device is turned over onto its back."""
+    o = solid_text(words, 0, 0, size, -(z1 - z0) / 2, (z1 - z0) / 2, bold=bold, typeface=typeface)
+    o.location = (x * M, y * M, (z0 + z1) / 2 * M)
+    o.rotation_euler = (math.pi, 0, math.radians(turn))
+    return o
+
+
+def groove(x0, y0, x1, y1, width, depth):
+    """A machined line cut up into the cover from below, round at both ends like an end mill leaves it."""
+    w = width / 2
+    under_cuts.append(prism("groove", min(x0, x1) - w, min(y0, y1) - w, max(x0, x1) + w, max(y0, y1) + w, COVER_LOW - 1, COVER_LOW + depth, SATIN, corner=w * 0.99, edge=0))
+
+
+def drill(x, y, r, depth):
+    under_cuts.append(cylinder("drill", x, y, r, COVER_LOW - 1, COVER_LOW + depth, SATIN, edge=0, verts=24))
+
+
+def screw(x, y, floor=COVER_LOW):
+    """A flat socket-head screw sunk flush into a countersink."""
+    under_cuts.append(cylinder("sink", x, y, 0.2, floor - 1, floor + 0.012, SATIN, edge=0, verts=48))
+    head = cylinder("screw", x, y, 0.17, floor + 0.004, floor + 0.05, SCREW, edge=0.015, segments=2, verts=48)
+    socket = cylinder("socket", x, y, 0.065, floor - 1, floor + 0.035, SCREW, edge=0, verts=6)
+    subtract(head, socket)
+    remember("frame", head)
+
+
+# 5 by 7 dots per letter, like the screen's dot type.
+GLYPHS = {
+    "B": ("11110", "10001", "10001", "11110", "10001", "10001", "11110"),
+    "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+    "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+    "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
+    "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+    "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+}
+
+
+def extrude(name, outline, z0, z1, material, edge=0.0, edge_segments=4):
+    """A solid from a closed plan outline (cm), from z0 to z1."""
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    low = [bm.verts.new((x * M, y * M, z0 * M)) for x, y in outline]
+    high = [bm.verts.new((x * M, y * M, z1 * M)) for x, y in outline]
+    n = len(outline)
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((low[i], low[j], high[j], high[i]))
+    bm.faces.new(list(reversed(low)))
+    bm.faces.new(high)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(mesh)
+    bm.free()
+    o = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(material)
+    if edge:
+        mod = o.modifiers.new("edge", "BEVEL")
+        mod.width = edge * M
+        mod.segments = edge_segments
+        mod.limit_method = "ANGLE"
+        mod.angle_limit = math.radians(50)
+    return o
+
+
+def pocket(outline, depth):
+    """A milled pocket: its walls bare milled metal; its floor dark like the pockets the keys sit in on top, or bare too."""
+    cut = extrude("pocket", outline, COVER_LOW - 1, COVER_LOW + depth, MILLED, edge=UNDER["deep"]["fillet"], edge_segments=4)
+    under_cuts.append(cut)
+
+
+def corner_feet():
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            foot(sx * (W / 2 - FEET["inset"]), sy * (H / 2 - FEET["inset"]))
+
+
+# A unibody chassis milled out from below: an even grid of deep filleted pockets, like the pads, between straight ribs.
+# The middle is a solid island for the name; the corners stay solid under the feet.
+dp = UNDER["deep"]
+rib, wall = dp["rib"], dp["wall"]
+cols, rows = dp["grid"]
+x0, x1, y0, y1 = CX0 + wall, CX1 - wall, CY0 + wall, CY1 - wall
+cw, ch = (x1 - x0 - (cols - 1) * rib) / cols, (y1 - y0 - (rows - 1) * rib) / rows
+boss = dp["boss"]
+for c in range(cols):
+    for r in range(rows):
+        if c in boss["cols"] and r in boss["rows"]:
+            continue
+        if c in (0, cols - 1) and r in (0, rows - 1):
+            continue
+        px, py = x0 + c * (cw + rib), y0 + r * (ch + rib)
+        pocket(rounded_outline(px, py, px + cw, py + ch, dp["corner"], 10), dp["depth"])
+        lip = dp["lip"]
+        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + cw + lip, py + ch + lip, dp["corner"] + lip, 10), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
+bx0, by0 = x0 + min(boss["cols"]) * (cw + rib), y0 + min(boss["rows"]) * (ch + rib)
+bx1, by1 = x0 + (max(boss["cols"]) + 1) * (cw + rib) - rib, y0 + (max(boss["rows"]) + 1) * (ch + rib) - rib
+mx, my = (bx0 + bx1) / 2, (by0 + by1) / 2
+lip = dp["lip"]
+# The pad grid again, small: four by four little pockets in the middle.
+n, small_rib = 4, rib * 0.7
+sw, sh = (bx1 - bx0 - (n - 1) * small_rib) / n, (by1 - by0 - (n - 1) * small_rib) / n
+for c in range(n):
+    for r in range(n):
+        px, py = bx0 + c * (sw + small_rib), by0 + r * (sh + small_rib)
+        pocket(rounded_outline(px, py, px + sw, py + sh, dp["corner"] * 0.5, 8), dp["depth"] * 0.7)
+        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + sw + lip, py + sh + lip, dp["corner"] * 0.5 + lip, 8), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
+# A screw in each solid corner, inside the foot.
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        screw(sx * (W / 2 - FEET["inset"] - 1.55), sy * (H / 2 - FEET["inset"] - 1.55))
+# The name, small, along the front edge.
+under_cuts.append(under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, 0.2, COVER_LOW - 1, COVER_LOW + 0.025, LABEL_FONT))
+corner_feet()
+GROUND = BOTTOM - FEET["height"]
+
+if under_cuts:
+    for o in under_cuts:
+        for poly in o.data.polygons:
+            poly.use_smooth = False
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in under_cuts:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = under_cuts[0]
+    bpy.ops.object.join()
+    joined_cuts = bpy.context.object
+    subtract(cover, joined_cuts, overlapping=True, finish=True)
+    # Only a sliver of red stays, along the front, where it shows from the front too.
+    subtract(groups["frame"][0], prism("plate_hole", CX0 - 1, CY0, CX1 + 1, CY1 + 1, BOTTOM - 1, BODY_LOW + 0.03, BASE, corner=0.01, edge=0))
+remember("frame", frame)
+pocket = prism("pocket_cut", LEFT - 0.02, TOPY - ROWS * G - 0.02, LEFT + COLS * G + 0.02, TOPY + 0.02, FLOOR_Z, RIM_Z + 1, ALU, corner=0.36, edge=0)
+subtract(frame, pocket)
+remember("frame", prism("pocket", LEFT, TOPY - ROWS * G, LEFT + COLS * G, TOPY, FLOOR_Z - 0.01, FLOOR_Z + 0.01, POCKET, corner=0.3, edge=0))
+LOGO_RIGHT, LOGO_Y, LOGO_SIZE = W / 2 - FRAME - 0.1, -H / 2 + FRAME_BOTTOM / 2, 0.42
+engrave(frame, "frame", lambda z0, z1: solid_text("SAMPLER MPC", LOGO_RIGHT, LOGO_Y, LOGO_SIZE, z0, z1, align="RIGHT"), PRINT_ON_METAL, top=RIM_Z)
+
+
+def signature():
+    """The maker's signature, left of the logo and sitting on its baseline: a thin decal of the drawn engraving."""
+    spec = SHAPE["signature"]
+    probe = text("SAMPLER MPC", 0, 0, LOGO_SIZE, 0)
+    bpy.context.view_layer.update()
+    logo_w, cap = probe.dimensions.x / M, probe.dimensions.y / M
+    bpy.data.objects.remove(probe, do_unlink=True)
+    w = spec["width"]
+    h = w * spec["aspect"]
+    x1 = LOGO_RIGHT - logo_w - spec["gap"]
+    x0 = x1 - w
+    top = (LOGO_Y - cap / 2) + spec["baseline"] * h
+    z = RIM_Z + 0.004
+    mesh = bpy.data.meshes.new("signature")
+    bm = bmesh.new()
+    corners = [bm.verts.new((x * M, y * M, z * M)) for x, y in ((x0, top - h), (x1, top - h), (x1, top), (x0, top))]
+    face = bm.faces.new(corners)
+    uv = bm.loops.layers.uv.new("UVMap")
+    for loop, coords in zip(face.loops, ((0, 0), (1, 0), (1, 1), (0, 1))):
+        loop[uv].uv = coords
+    bm.to_mesh(mesh)
+    bm.free()
+    o = bpy.data.objects.new("signature", mesh)
+    bpy.context.collection.objects.link(o)
+    m = bpy.data.materials.new("signature")
+    m.use_nodes = True
+    nodes = m.node_tree.nodes
+    bsdf = nodes["Principled BSDF"]
+    image = nodes.new("ShaderNodeTexImage")
+    image.image = bpy.data.images.load(os.path.join(HERE, spec["image"]))
+    m.node_tree.links.new(image.outputs["Color"], bsdf.inputs["Base Color"])
+    m.node_tree.links.new(image.outputs["Alpha"], bsdf.inputs["Alpha"])
+    bsdf.inputs["Roughness"].default_value = 0.6
+    m.surface_render_method = "BLENDED"
+    o.data.materials.append(m)
+    return remember("signature", o)
+
+
+signature()
+
+
+def knurl(name, cx, cy, r, z0, z1, material, ridges=72, depth=0.03):
+    """A knob body with fine vertical grip ridges."""
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    n = ridges * 2
+    rings = []
+    for z in (z0, z1):
+        rings.append([bm.verts.new(((cx + r * (1 - (depth if i % 2 else 0)) * math.cos(2 * math.pi * i / n)) * M, (cy + r * (1 - (depth if i % 2 else 0)) * math.sin(2 * math.pi * i / n)) * M, z * M)) for i in range(n)])
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((rings[0][i], rings[0][j], rings[1][j], rings[1][i]))
+    bm.faces.new(list(reversed(rings[0])))
+    bm.faces.new(rings[1])
+    bm.to_mesh(mesh)
+    bm.free()
+    o = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(material)
+    mod = o.modifiers.new("b", "BEVEL")
+    mod.width = 0.04 * M
+    mod.segments = 3
+    for poly in o.data.polygons:
+        poly.use_smooth = True
+    return o
+
+
+# ---------- settings edge: a row of keys on the front wall, made and spaced exactly like the top keys ----------
+FRONT = -H / 2
+with open(os.path.join(HERE, "controls.json"), encoding="utf-8") as file:
+    SETTINGS = {k: v for k, v in __import__("json").load(file)["settings"].items() if not k.startswith("$")}
+
+
+def on_front(shape, x=0.0, z=WALL_MID, out=0.0):
+    """Stands a flat shape built around the origin on the front wall, facing out: its +Z points out of the wall."""
+
+    def placed(z0, z1):
+        o = shape(z0, z1)
+        bpy.context.view_layer.update()
+        o.matrix_world = mathutils.Matrix.Translation((x * M, (FRONT - out) * M, z * M)) @ mathutils.Matrix.Rotation(math.radians(90), 4, "X") @ o.matrix_world
+        return o
+
+    return placed
+
+
+def front_block(name, x, w, h, inward, outward, material, corner, edge=0.0):
+    """A rounded block on the front wall: w by h across its face, from `inward` behind the wall to `outward` in front."""
+    o = prism(name, -w / 2, -h / 2, w / 2, h / 2, -inward, outward, material, corner=corner, edge=edge, edge_segments=8)
+    o.rotation_euler = (math.radians(90), 0, 0)
+    o.location = (x * M, FRONT * M, WALL_MID * M)
+    return o
+
+
+# Each setting is a rocker, flush with the wall: one half lies level, the other stands out and shows its red side.
+# It is built bent at the middle, both ends out by the same angle; the app tilts it one way or the other.
+ROCKER = SHAPE["rocker"]
+SWITCH_FONT = SHAPE["back"]["labelFont"]
+BEND = math.radians(ROCKER["bend"])
+cuts = []
+
+
+def wall_print(words, x, z, size, ink, align="CENTER"):
+    shape = on_front(lambda z0, z1: solid_text(words, 0, 0, size, z0, z1, align=align, bold=False, typeface=SWITCH_FONT), x=x, z=z)
+    cuts.append(shape(-ENGRAVE * 0.6, 1))
+    paint = shape(-ENGRAVE * 0.6 - 0.003, -SHAPE["engraveLip"] * 0.6)
+    paint.data.materials.clear()
+    paint.data.materials.append(ink)
+    remember("frame", paint)
+
+
+def stand(o, x):
+    """Puts something built flat around the origin on the front wall, facing out."""
+    o.matrix_world = mathutils.Matrix.Translation((x * M, FRONT * M, WALL_MID * M)) @ mathutils.Matrix.Rotation(math.radians(90), 4, "X") @ o.matrix_world
+    return o
+
+
+def rocker(name, x):
+    w, h, low = ROCKER["width"], ROCKER["height"], ROCKER["deep"]
+    r, seg = h / 2, 24
+    right = [(w / 2 - r + r * math.cos(a), r * math.sin(a)) for a in (math.radians(-90 + 180 * i / seg) for i in range(seg + 1))]
+    outline = [(0, -r)] + right + [(0, r)] + [(-px, -py) for px, py in right]
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    top = [bm.verts.new((px * M, py * M, abs(px) * math.tan(BEND) * M)) for px, py in outline]
+    foot_ring = [bm.verts.new((px * M, py * M, -low * M)) for px, py in outline]
+    n, half = len(outline), len(right) + 1
+    bm.faces.new(top[: half + 1])
+    bm.faces.new(top[half:] + top[:1])
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((foot_ring[i], foot_ring[j], top[j], top[i])).material_index = 1
+    bm.faces.new(list(reversed(foot_ring))).material_index = 1
+    bm.to_mesh(mesh)
+    bm.free()
+    o = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(KEY)
+    o.data.materials.append(PRINT_RED)
+    for poly in o.data.polygons:
+        poly.use_smooth = True
+    edge = o.modifiers.new("b", "BEVEL")
+    edge.width, edge.segments, edge.limit_method, edge.angle_limit, edge.material = 0.025 * M, 4, "ANGLE", math.radians(40), 0
+    return stand(o, x)
+
+
+for ident, spec in SETTINGS.items():
+    name = f"setting-{ident}"
+    x, w, h, gap = spec["x"], ROCKER["width"], ROCKER["height"], ROCKER["gap"]
+    subtract(frame, front_block("well", x, w + 2 * gap, h + 2 * gap, ROCKER["well"], 1, ALU, corner=(h / 2 + gap) * 0.99))
+    remember("frame", front_block("well_floor", x, w + 2 * gap, h + 2 * gap, ROCKER["well"] + 0.02, -ROCKER["well"] + 0.01, POCKET, corner=(h / 2 + gap) * 0.99))
+    remember(name, rocker(name, x))
+    for side, mark in zip((-1, 1), spec["marks"]):
+        # Printed on each half, lying in its slope.
+        words = solid_text(mark, 0, 0, ROCKER["markSize"], 0.001, 0.005, bold=False, typeface=SWITCH_FONT)
+        words.data.materials.clear()
+        words.data.materials.append(PRINT)
+        bpy.context.view_layer.update()
+        at = w * 0.27
+        words.matrix_world = mathutils.Matrix.Translation((side * at * M, 0, at * math.tan(BEND) * M)) @ mathutils.Matrix.Rotation(-side * BEND, 4, "Y") @ words.matrix_world
+        remember(name, stand(words, x))
+    wall_print(spec["label"], x - w / 2 - gap - 0.25, WALL_MID, ROCKER["nameSize"], PRINT_ON_METAL, align="RIGHT")
+
+for o in cuts:
+    for poly in o.data.polygons:
+        poly.use_smooth = False
+bpy.ops.object.select_all(action="DESELECT")
+for o in cuts:
+    o.select_set(True)
+bpy.context.view_layer.objects.active = cuts[0]
+bpy.ops.object.join()
+subtract(frame, bpy.context.object, overlapping=True)
+
+
+# ---------- back panel: jacks, USB-C and power on the wall, named in red on the top edge ----------
+BACK = H / 2
+BACK_SPEC = SHAPE["back"]
+FLAT_LOW, FLAT_HIGH = BODY_LOW + SHAPE["bottomFillet"], RIM_Z - SHAPE["topFillet"]
+PORT_Z = WALL_MID
+LABEL_FONT, LOGO_FONT = BACK_SPEC["labelFont"], BACK_SPEC["logoFont"]
+
+
+def on_back(shape, x, z, out=0.0):
+    """Stands a flat shape built around the origin on the back wall, reading the right way round from behind."""
+
+    def placed(z0, z1):
+        o = shape(z0, z1)
+        bpy.context.view_layer.update()
+        o.matrix_world = mathutils.Matrix.Translation((x * M, (BACK + out) * M, z * M)) @ mathutils.Matrix.Rotation(math.pi, 4, "Z") @ mathutils.Matrix.Rotation(math.radians(90), 4, "X") @ o.matrix_world
+        return o
+
+    return placed
+
+
+def back_disc(name, x, r, inward, outward, material, edge=0.0, verts=64):
+    """A disc whose axis points out of the back wall, from `inward` inside it to `outward` beyond it."""
+    o = cylinder(name, 0, 0, r, -inward, outward, material, edge=edge, segments=3, verts=verts)
+    o.rotation_euler = (math.radians(-90), 0, 0)
+    # The cylinder is built centred on its own middle; set that middle where it belongs along the wall's normal.
+    o.location = (x * M, (BACK + (outward - inward) / 2) * M, PORT_Z * M)
+    return o
+
+
+def back_slot(name, x, w, h, inward, outward, material, edge=0.0):
+    o = prism(name, -w / 2, -h / 2, w / 2, h / 2, -inward, outward, material, corner=h / 2 * 0.96, edge=edge, edge_segments=3)
+    o.rotation_euler = (math.radians(-90), 0, 0)
+    o.location = (x * M, BACK * M, PORT_Z * M)
+    return o
+
+
+FLAT_H = FLAT_HIGH - (BODY_LOW + SHAPE["step"]["height"] + SHAPE["step"]["inset"])
+FLAT_MID = FLAT_HIGH - FLAT_H / 2
+panel = BACK_SPEC["panel"]
+depth = panel["depth"]
+LABEL_Z, PORT_Z = FLAT_MID + BACK_SPEC["labelUp"], FLAT_MID - BACK_SPEC["portDown"]
+
+
+def back_print(words, x, z, size, typeface, align="CENTER"):
+    shape = on_back(lambda z0, z1: solid_text(words, 0, 0, size, z0, z1, align=align, bold=False, typeface=typeface), x, z, out=-depth)
+    back_cuts.append(shape(-ENGRAVE * 0.6, 1))
+    paint = shape(-ENGRAVE * 0.6 - 0.003, -SHAPE["engraveLip"] * 0.3)
+    paint.data.materials.clear()
+    paint.data.materials.append(PRINT_RED)
+    remember("frame", paint)
+
+
+back_cuts = []
+# One long white plate set into the metal, like the keys on top, that holds every connection and its name in red.
+half_w, half_h = panel["width"] / 2, (FLAT_H - panel["margin"]) / 2
+recess = prism("panel_cut", -half_w, -half_h, half_w, half_h, -depth, 1, KEY, corner=panel["corner"], edge=0)
+recess.rotation_euler = (math.radians(-90), 0, 0)
+recess.location = (0, BACK * M, FLAT_MID * M)
+subtract(frame, recess, finish=True)
+BLACK = mat("port", BODY_COLORS["pocket"], rough=0.32, coat=0.3)
+
+
+def port_disc(name, x, r, inward, outward, material, edge=0.0, verts=64):
+    """A disc on the plate, at the ports' row."""
+    o = back_disc(name, x, r, inward + depth, outward - depth, material, edge=edge, verts=verts)
+    o.location.z = PORT_Z * M
+    return o
+
+
+for port in BACK_SPEC["ports"]:
+    x = -port["x"]  # seen from behind, left is +x
+    r = port.get("r", 0)
+    group = "port-" + port["label"].lower().replace(" ", "-")
+    if port["kind"] == "jack":
+        # A metal collar round a black bushing, its socket deep and dark.
+        collar = remember(group, port_disc("collar", x, r, 0.02, 0.07, NUT, edge=0.025))
+        subtract(collar, port_disc("collar_hole", x, r * 0.8, 0.5, 0.5, NUT))
+        bushing = remember(group, port_disc("bushing", x, r * 0.8, 0.02, 0.045, BLACK, edge=0.012))
+        subtract(bushing, port_disc("bushing_hole", x, r * 0.48, 0.6, 0.5, BLACK))
+        back_cuts.append(port_disc("socket", x, r * 0.48, 0.6, 0.3, POCKET, verts=48))
+        remember(group, port_disc("socket_floor", x, r * 0.5, 0.56, -0.53, POCKET, verts=32))
+    elif port["kind"] == "knob":
+        # A black knurled knob with a white line, built on the axis it turns round.
+        knob_part = port_disc("port-gain", x, r * 0.9, 0.0, 0.62, BLACK, edge=0.05)
+        remember("port-gain", knob_part)
+        grip = knurl("gain_grip", 0, 0, r, 0.06, 0.4, BLACK, ridges=36, depth=0.05)
+        grip.rotation_euler = (math.radians(-90), 0, 0)
+        grip.location = (x * M, (BACK - depth) * M, PORT_Z * M)
+        remember("port-gain", grip)
+        line = prism("gain_line", -0.022, r * 0.2, 0.022, r * 0.8, 0.619, 0.626, PRINT_ON_ACCENT, corner=0.01, edge=0)
+        line.rotation_euler = (math.radians(90), 0, math.pi)
+        line.location = (x * M, (BACK - depth) * M, PORT_Z * M)
+        remember("port-gain", line)
+    elif port["kind"] == "usb":
+        rim = back_slot("usb_rim", x, 1.06, 0.46, 0.02 + depth, 0.05 - depth, NUT, edge=0.015)
+        hole = back_slot("usb_hole", x, 0.9, 0.31, 0.6, 0.5, NUT)
+        rim.location.z = hole.location.z = PORT_Z * M
+        subtract(rim, hole)
+        remember("port-usb", rim)
+        slot = back_slot("usb", x, 0.9, 0.31, 0.6, 0.2, POCKET)
+        slot.location.z = PORT_Z * M
+        back_cuts.append(slot)
+        for part, (w, h, inward, outward, material) in {"usb_floor": (0.92, 0.33, 0.56, -0.53, POCKET), "usb_tongue": (0.64, 0.08, 0.56, -0.12, NUT)}.items():
+            o = back_slot(part, x, w, h, inward, outward, material)
+            o.location.z = PORT_Z * M
+            remember("port-usb", o)
+    else:
+        # The power button: a soft black cap standing in a metal ring.
+        ring = remember("port-power", port_disc("power_ring", x, r, 0.02, 0.06, NUT, edge=0.02))
+        subtract(ring, port_disc("power_hole", x, r * 0.82, 0.5, 0.5, NUT))
+        remember("port-power", port_disc("port-power", x, r * 0.78, 0.0, 0.2, BLACK, edge=0.07))
+    back_print(port["label"], x, LABEL_Z, BACK_SPEC["labelSize"], LABEL_FONT)
+# The name at the left and what it is at the right, large and red.
+logo, model = BACK_SPEC["logo"], BACK_SPEC["model"]
+back_print(logo["words"], -logo["x"], FLAT_MID, logo["size"], LOGO_FONT, align="LEFT")
+back_print(model["words"], -model["x"], FLAT_MID, model["size"], LOGO_FONT, align="RIGHT")
+
+
+# ---------- sides: a beat drawn in drilled dots, like the screen's dot matrix ----------
+DOTS = SHAPE["sideDots"]
+rng = __import__("random").Random(DOTS["seed"])
+
+
+def beat(columns):
+    """A short beat's loudness per column, 0 to 1: kicks and snares that ring out, hats between."""
+    level = []
+    for c in range(columns):
+        step = c % 16
+        hit = 1.0 if step == 0 else 0.8 if step == 8 else 0.45 if step % 4 == 2 else 0.0
+        level.append(hit)
+    out, ring = [], 0.0
+    for hit in level:
+        ring = max(hit, ring * 0.72)
+        out.append(min(1.0, ring * (0.85 + 0.3 * rng.random())))
+    return out
+
+
+dot_cuts = []
+for side in (-1, 1):
+    wall_x = side * W / 2
+    span = DOTS["columns"] * DOTS["pitch"]
+    half_rows = DOTS["rows"] // 2
+    for c, loud in enumerate(beat(DOTS["columns"])):
+        y = -span / 2 + c * DOTS["pitch"]
+        reach = round(loud * half_rows)
+        for r in range(-reach, reach + 1):
+            # The middle row runs the whole way: a quiet line of dots between the hits.
+            z = FLAT_MID + r * DOTS["pitch"]
+            dot = cylinder("dot", 0, 0, DOTS["radius"], -DOTS["depth"], 0.3, POCKET, edge=0, verts=12)
+            dot.rotation_euler = (0, math.radians(90 * side), 0)
+            dot.location = ((wall_x + side * (0.3 - DOTS["depth"]) / 2) * M, y * M, z * M)
+            dot_cuts.append(dot)
+
+for o in back_cuts:
+    for poly in o.data.polygons:
+        poly.use_smooth = False
+bpy.ops.object.select_all(action="DESELECT")
+for o in back_cuts:
+    o.select_set(True)
+bpy.context.view_layer.objects.active = back_cuts[0]
+bpy.ops.object.join()
+subtract(frame, bpy.context.object, overlapping=True)
+
+# The dots are drilled dark inside, so the beat reads from across the room and not only up close.
+bpy.ops.object.select_all(action="DESELECT")
+for o in dot_cuts:
+    o.select_set(True)
+bpy.context.view_layer.objects.active = dot_cuts[0]
+bpy.ops.object.join()
+subtract(frame, bpy.context.object, finish=True)
+
+
+# ---------- keys ----------
+PRINT_RED_SMALL = mat("print_red", RED, rough=0.55)
+
+
+def key(ident, c, r, w, h, words, dot=None, light=False, glyph=None, accent=False, second=None):
+    """A key: legends and symbols carved into the cap and filled with paint, never printed on top."""
+    name = f"key-{ident}"
+    obj, info = cap(c, r, w, h, material=KEY_ACCENT if accent else KEY, name=name)
+    x0, y0, x1, y1, cx, cy = info
+    ink = PRINT_ON_ACCENT if accent else PRINT
+    if glyph:
+        glyph(obj, name, cx, cy + (0.26 if second else 0.15), ink)
+        engrave(obj, name, lambda z0, z1: solid_text(words, cx, y0 + (0.56 if second else 0.4), 0.22, z0, z1), ink)
+    elif h == 1 and second:
+        engrave(obj, name, lambda z0, z1: solid_text(words, cx - 0.42, cy, 0.27, z0, z1), ink)
+        engrave(obj, name, lambda z0, z1: solid_text(second, cx + 0.58, cy, 0.17, z0, z1), PRINT_RED_SMALL)
+    else:
+        size = 0.3 if h > 1 else 0.27
+        engrave(obj, name, lambda z0, z1: solid_text(words, cx, cy - (0.15 if dot or light else 0), size, z0, z1), ink)
+    if second and h > 1:
+        # What it does with Shift held.
+        engrave(obj, name, lambda z0, z1: solid_text(second, cx, y0 + (0.3 if glyph else 0.42), 0.17, z0, z1), PRINT_ON_ACCENT if accent else PRINT_RED_SMALL)
+    if dot:
+        engrave(obj, name, lambda z0, z1: cylinder("dot", cx, cy + 0.3, 0.1, z0, z1, PRINT, edge=0, verts=48), mat("dot" + dot, dot, rough=0.55))
+    if light:
+        led(name, f"led-{ident}", x0 + 0.32, y1 - 0.32, r=0.08)
+    return info
+
+
+def rec_glyph(target, name, cx, cy, ink):
+    engrave(target, name, lambda z0, z1: annulus("ring", cx, cy, 0.19, 0.36, z0, z1, PRINT, verts=96), ink)
+
+
+def dub_glyph(target, name, cx, cy, ink):
+    for k, dy in enumerate((0.16, 0.0, -0.16)):
+        engrave(target, name, lambda z0, z1, dy=dy: prism("l", cx - 0.32, cy + dy - 0.04, cx + 0.32, cy + dy + 0.04, z0, z1, PRINT, corner=0.035, edge=0), mat("dub", RED) if k == 0 else ink)
+
+
+def play_glyph(target, name, cx, cy, ink):
+    def triangle(z0, z1):
+        o = cylinder("tri", cx, cy, 0.3, z0, z1, PRINT, edge=0, verts=3)
+        o.rotation_euler = (0, 0, math.radians(-90))
+        return o
+
+    engrave(target, name, triangle, PRINT_DARK)
+
+
+def stop_glyph(target, name, cx, cy, ink):
+    engrave(target, name, lambda z0, z1: prism("sq", cx - 0.2, cy - 0.2, cx + 0.2, cy + 0.2, z0, z1, PRINT, corner=0.04, edge=0), PRINT_DARK)
+
+
+# ---------- knobs ----------
+with open(os.path.join(HERE, "controls.json"), encoding="utf-8") as file:
+    KNOB_SPECS = __import__("json").load(file)["knobs"]
+RING = mat("ring", BODY_COLORS["ring"], rough=0.55)  # frosted light pipe, lit by the app
+
+
+def annulus(name, cx, cy, r_in, r_out, z0, z1, material, verts=128):
+    """A flat ring: the light pipe around a knob."""
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    rings = []
+    for r, z in ((r_in, z0), (r_out, z0), (r_out, z1), (r_in, z1)):
+        rings.append([bm.verts.new(((cx + r * math.cos(2 * math.pi * i / verts)) * M, (cy + r * math.sin(2 * math.pi * i / verts)) * M, z * M)) for i in range(verts)])
+    for k in range(4):
+        a, b = rings[k], rings[(k + 1) % 4]
+        for i in range(verts):
+            j = (i + 1) % verts
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    bm.to_mesh(mesh)
+    bm.free()
+    o = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(material)
+    for poly in o.data.polygons:
+        poly.use_smooth = True
+    return o
+
+
+def knob(ident, c, r, size, words, small=False, push=False):
+    """A solid knob in a well, a light pipe ring round it, a notch to show where it points."""
+    plate, info = cap(c, r, size, size, name=f"plate-{ident}")
+    x0, y0, x1, y1, cx, cy = info
+    side = x1 - x0
+    well_r = side * (0.27 if small else 0.36)
+    kcy = cy + (0.12 if words else 0)
+    subtract(plate, cylinder("well", cx, kcy, well_r, CAP_Z - 0.32, CAP_Z + 1, CAP, edge=0))
+    body_r = well_r * (0.74 if small else 0.78)
+    remember(f"ring-{ident}", annulus(f"ring-{ident}", cx, kcy, body_r + 0.05, well_r - 0.01, CAP_Z - 0.3, CAP_Z - 0.06, RING))
+    name = f"knob-{ident}"
+    # The top is created first so the joined knob turns around its centre.
+    top = cylinder(name, cx, kcy, body_r * 0.985, CAP_Z + 1.0, CAP_Z + 1.25, DISC, edge=0.22, segments=10)
+    # The notch: a groove from near the middle to the rim, pointing up at rest.
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(cx * M, (kcy + body_r * 0.62) * M, (CAP_Z + 1.25) * M))
+    groove = bpy.context.object
+    groove.scale = (0.09 * M, body_r * 0.85 * M, 0.16 * M)
+    bpy.ops.object.transform_apply(scale=True)
+    subtract(top, groove)
+    if push:
+        # A shallow dish in the middle says it can be pushed.
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=64, ring_count=32, radius=1.0, location=(cx * M, kcy * M, (CAP_Z + 1.25 + 1.2 - 0.07) * M))
+        dish = bpy.context.object
+        dish.scale = (body_r * 0.55 * 3.2 * M, body_r * 0.55 * 3.2 * M, 1.2 * M)
+        subtract(top, dish)
+    remember(name, top)
+    # A smooth tall body, with a fine grip band just under the top.
+    remember(name, cylinder("body", cx, kcy, body_r, CAP_Z - 0.28, CAP_Z + 0.62, DISC, edge=0.03, segments=3))
+    remember(name, knurl("grip", cx, kcy, body_r * 1.004, CAP_Z + 0.6, CAP_Z + 1.04, DISC, ridges=90, depth=0.018))
+    spec = KNOB_SPECS[ident]
+    if "default" in spec:
+        share = (spec["default"] - spec["min"]) / (spec["max"] - spec["min"])
+        a = math.radians(-150 + 300 * share)
+        reach = well_r + 0.24
+        engrave(plate, f"plate-{ident}", lambda z0, z1: cylinder("default", cx + math.sin(a) * reach, kcy + math.cos(a) * reach, 0.07, z0, z1, PRINT, edge=0, verts=32), PRINT)
+    if words:
+        engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(words, cx, y0 + 0.36, 0.27, z0, z1), PRINT)
+
+
+# ---------- layout (grid columns 0-21, rows 0-21) ----------
+knob("volume", 0, 0, 5, "VOLUME", small=True)
+key("undo", 0, 5, 2.5, 1, "UNDO", second="REDO")
+key("tap", 2.5, 5, 2.5, 1, "TAP", second="MATCH")
+
+_, scr = cap(5, 0, 12, 6, material=GLASS, name="screen_cap")
+sx0, sy0, sx1, sy1, scx, scy = scr
+bpy.ops.mesh.primitive_plane_add(size=1, location=(scx * M, scy * M, (CAP_Z + 0.003) * M))
+plane = bpy.context.object
+plane.name = "screen"
+plane.scale = ((sx1 - sx0 - 0.7) * M, (sy1 - sy0 - 0.62) * M, 1)
+bpy.ops.object.transform_apply(scale=True)
+plane.data.materials.append(SCREEN)
+remember("screen", plane)
+
+spk, info = cap(17, 0, 5, 4, name="speaker")
+hx0, hy0, hx1, hy1, hcx, hcy = info
+holes = []
+for i in range(15):
+    for j in range(11):
+        holes.append(cylinder("h", hcx - 7 * 0.27 + i * 0.27, hcy - 5 * 0.27 + j * 0.27, 0.075, CAP_Z - 0.4, CAP_Z + 1, CAP, edge=0, verts=16))
+bpy.ops.object.select_all(action="DESELECT")
+for h in holes:
+    h.select_set(True)
+bpy.context.view_layer.objects.active = holes[0]
+bpy.ops.object.join()
+subtract(spk, bpy.context.object)
+remember("speaker", prism("grille_back", hx0 + 0.3, hy0 + 0.3, hx1 - 0.3, hy1 - 0.3, FLOOR_Z + 0.1, FLOOR_Z + 0.2, GRILLE, corner=0.2, edge=0))
+
+meter_cap, meter = cap(17, 4, 5, 2, name="meter")
+mx0, my0, mx1, my1, mcx, mcy = meter
+for row, dy in enumerate((0.2, -0.2)):
+    for i in range(9):
+        lx = mx0 + 0.55 + i * ((mx1 - mx0 - 1.1) / 8)
+        name = f"led-meter-{row}-{i}"
+        remember(name, prism(name, lx - 0.15, mcy + dy - 0.09, lx + 0.15, mcy + dy + 0.09, CAP_Z - 0.02, CAP_Z + 0.015, LED, corner=0.04, edge=0))
+engrave(meter_cap, "meter", lambda z0, z1: solid_text("OUT", mx0 + 0.3, my0 + 0.22, 0.2, z0, z1, align="LEFT"), PRINT)
+
+knob("speed", 5, 6, 4, "SPEED")
+knob("pitch", 9, 6, 4, "PITCH")
+knob("space", 13, 6, 4, "SPACE")
+
+key("sounds", 0, 6, 2.5, 2, "SOUNDS", dot=NAVY, second="PROJECTS")
+key("sample", 2.5, 6, 2.5, 2, "SAMPLE", dot=RED)
+key("chop", 0, 8, 2.5, 2, "CHOP", dot=GREEN)
+key("pad", 2.5, 8, 2.5, 2, "PAD", light=True, second="LOOP")
+key("steps", 0, 10, 2.5, 2, "STEPS")
+key("mix", 2.5, 10, 2.5, 2, "MIX", second="MASTER")
+
+# A metal module: a thin slot, a metal cap, three lights that show the level.
+fad, fad_info = cap(0, 12, 5, 8, material=SATIN, name="fader_plate")
+fx0, fy0, fx1, fy1, fcx, fcy = fad_info
+SLOT_BOTTOM, SLOT_TOP = fy0 + 1.4, fy1 - 0.6
+subtract(fad, prism("slot_cut", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, CAP_Z - 0.3, CAP_Z + 1, CAP, corner=0.075, edge=0))
+remember("fader_plate", prism("slot_floor", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, CAP_Z - 0.31, CAP_Z - 0.29, POCKET, corner=0.075, edge=0))
+engrave(fad, "fader_plate", lambda z0, z1: solid_text("PAD VOLUME", fcx, fy0 + 0.4, 0.25, z0, z1), PRINT_ON_METAL)
+for i, dx in enumerate((-0.38, 0.0, 0.38)):
+    led("fader_plate", f"led-level-{i}", fcx + dx, fy0 + 0.95, r=0.1)
+# The cap sits at the bottom of its travel; the app moves it up by the pad's volume.
+travel_bottom = SLOT_BOTTOM + 0.35
+remember("fader-cap", prism("fader-cap", fcx - 1.0, travel_bottom - 0.35, fcx + 1.0, travel_bottom + 0.35, CAP_Z + 0.05, CAP_Z + 0.55, SATIN, corner=0.34, edge=0.16, edge_segments=8))
+
+key("shift", 0, 20, 2.5, 2, "SHIFT", light=True)
+key("song", 2.5, 20, 2.5, 2, "SONG", second="EXPORT")
+
+key("bank", 17, 6, 2.5, 2, "BANK", light=True)
+key("repeat", 19.5, 6, 2.5, 2, "REPEAT", light=True, second="SNAP")
+key("levels", 17, 8, 2.5, 2, "LEVELS", light=True)
+key("notes", 19.5, 8, 2.5, 2, "NOTES", light=True, second="CHORDS")
+knob("select", 17, 10, 5, "SELECT · PUSH", small=True, push=True)
+key("mute", 17, 15, 2.5, 2, "MUTE", light=True, second="SOLO")
+key("erase", 19.5, 15, 2.5, 2, "ERASE", light=True, second="COPY")
+key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True, second="CLICK")
+key("overdub", 19.5, 17, 2.5, 2.5, "OVERDUB", light=True, glyph=dub_glyph)
+key("stop", 17, 19.5, 2.5, 2.5, "STOP", glyph=stop_glyph)
+key("play", 19.5, 19.5, 2.5, 2.5, "PLAY", light=True, glyph=play_glyph, second="PREVIEW")
+
+# pads, top row first: 1 2 3 4 / Q W E R / A S D F / Z X C V (pad ids 12-15, 8-11, 4-7, 0-3)
+for ri in range(4):
+    for ci in range(4):
+        pad_id = (3 - ri) * 4 + ci
+        name = f"pad-{pad_id}"
+        obj, info = cap(5 + ci * 3, 10 + ri * 3, 3, 3, material=CAP, name=name)
+        x0, y0, x1, y1, cx, cy = info
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=128, ring_count=64, radius=1.0, location=(cx * M, (cy + 0.1) * M, (CAP_Z + 3.0 - 0.1) * M))
+        scoop = bpy.context.object
+        # Smooth, so the dish takes the sphere's true normals and shows no rings.
+        for poly in scoop.data.polygons:
+            poly.use_smooth = True
+        scoop.scale = (3.4 * M, 3.4 * M, 3.0 * M)
+        subtract(obj, scoop)
+        led(name, f"led-pad-{pad_id}", x1 - 0.36, y1 - 0.36, r=0.13)
+
+
+# Move it all so the feet stand on the table.
+for o in list(bpy.context.scene.objects):
+    if o.parent is None:
+        o.location.z -= GROUND * M
+
+if not RENDER:
+    finalize()
+    bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_apply=True, export_yup=True, export_extras=True, export_cameras=False, export_lights=False)
+    sys.exit(0)
+
+# ---------- render (design previews only) ----------
+bpy.ops.mesh.primitive_plane_add(size=6, location=(0, 0, 0))
+bpy.context.object.data.materials.append(mat("studio", "#f2f2f2", rough=0.95))
+world = bpy.data.worlds.new("w")
+scene.world = world
+world.use_nodes = True
+world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.3
+
+
+def light(name, loc, rot, size, energy):
+    data = bpy.data.lights.new(name, "AREA")
+    data.size = size
+    data.energy = energy
+    o = bpy.data.objects.new(name, data)
+    scene.collection.objects.link(o)
+    o.location = loc
+    o.rotation_euler = [math.radians(a) for a in rot]
+
+
+light("top", (0, 0.5, 0.9), (-29, 0, 0), 1.4, 26)
+light("key", (-0.6, 0.3, 0.45), (-30, -50, 0), 0.8, 16)
+light("fill", (0.0, -0.9, 0.6), (55, 0, 0), 1.0, 5)
+cam_data = bpy.data.cameras.new("cam")
+cam_data.lens = 190
+cam = bpy.data.objects.new("cam", cam_data)
+scene.collection.objects.link(cam)
+tilt = math.radians(9)
+cam.location = (0, -1.6 * math.sin(tilt), 1.6 * math.cos(tilt))
+cam.rotation_euler = (tilt, 0, 0)
+scene.camera = cam
+scene.render.engine = "CYCLES"
+scene.cycles.samples = SAMPLES
+scene.cycles.use_denoising = True
+scene.render.resolution_x = scene.render.resolution_y = 1600
+scene.render.filepath = OUT
+scene.view_settings.view_transform = "Khronos PBR Neutral"
+scene.view_settings.exposure = -1.25
+bpy.ops.render.render(write_still=True)

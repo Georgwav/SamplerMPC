@@ -1,0 +1,115 @@
+//! Finding hits and cutting a sound at them without clicks.
+
+const ZERO_RADIUS: usize = 480;
+const WINDOW: f64 = 0.01;
+const MIN_GAP: usize = 9;
+pub const MIN_SLICE: f64 = 0.05;
+
+/// The nearest quiet upward zero crossing, so a cut there does not click.
+pub fn snap_to_zero(data: &[f32], frame: usize) -> usize {
+    if data.is_empty() {
+        return frame;
+    }
+    let center = frame.min(data.len() - 1);
+    let from = center.saturating_sub(ZERO_RADIUS).max(1);
+    let to = (center + ZERO_RADIUS).min(data.len() - 1);
+    let score = |index: usize| {
+        let crossing = data[index - 1] <= 0.0 && data[index] >= 0.0;
+        data[index].abs()
+            + if crossing { 0.0 } else { 1.0 }
+            + index.abs_diff(center) as f32 / (ZERO_RADIUS as f32 * 1000.0)
+    };
+    (from..=to)
+        .min_by(|&a, &b| score(a).total_cmp(&score(b)))
+        .unwrap_or(center)
+}
+
+/// Frames where hits start: windows that jump well above the recent average.
+pub fn hits(data: &[f32], rate: u32) -> Vec<usize> {
+    let window = ((f64::from(rate) * WINDOW).round() as usize).max(32);
+    let energies: Vec<f32> = data
+        .chunks(window)
+        .map(|part| part.iter().map(|x| x * x).sum::<f32>() / part.len() as f32)
+        .collect();
+    let loudest = energies.iter().copied().fold(0.0, f32::max);
+    if loudest == 0.0 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut average = 0.0;
+    let mut last: Option<usize> = None;
+    for (index, &energy) in energies.iter().enumerate() {
+        let rested = last.is_none_or(|hit| index - hit >= MIN_GAP);
+        if rested && energy > average * 1.8 && energy > loudest * 0.04 {
+            found.push(index * window);
+            last = Some(index);
+        }
+        average = average * 0.85 + energy * 0.15;
+    }
+    found
+}
+
+/// Back-to-back slices of `start..end`, cut at the markers. Too short ones join the one before.
+pub fn slices(markers: &[usize], start: usize, end: usize, rate: u32) -> Vec<(usize, usize)> {
+    let shortest = (MIN_SLICE * f64::from(rate)) as usize;
+    let mut cuts = vec![start];
+    let mut sorted = markers.to_vec();
+    sorted.sort_unstable();
+    for marker in sorted {
+        if marker >= cuts[cuts.len() - 1] + shortest && marker + shortest <= end {
+            cuts.push(marker);
+        }
+    }
+    cuts.push(end);
+    cuts.windows(2).map(|pair| (pair[0], pair[1])).collect()
+}
+
+/// Equal parts, for chopping by bars or by count.
+pub fn equal(start: usize, end: usize, parts: usize) -> Vec<(usize, usize)> {
+    let at = |part: usize| start + (end - start) * part / parts.max(1);
+    (0..parts).map(|part| (at(part), at(part + 1))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 48_000;
+
+    fn beat(times: &[f64]) -> Vec<f32> {
+        let mut data = vec![0.0; RATE as usize * 2];
+        for time in times {
+            let at = (time * f64::from(RATE)) as usize;
+            for step in 0..4000.min(data.len() - at) {
+                let t = step as f32 / RATE as f32;
+                data[at + step] += (t * 200.0 * std::f32::consts::TAU).sin() * (-t * 40.0).exp();
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn finds_every_hit() {
+        let times = [0.1, 0.5, 0.9, 1.45];
+        let found = hits(&beat(&times), RATE);
+        assert_eq!(found.len(), 4);
+        for (frame, time) in found.iter().zip(times) {
+            assert!((*frame as f64 / f64::from(RATE) - time).abs() < 0.02);
+        }
+        assert!(hits(&[0.0; 4800], RATE).is_empty());
+    }
+
+    #[test]
+    fn cuts_on_a_zero_crossing() {
+        let data: Vec<f32> = (0..4800).map(|n| (n as f32 * 0.05).sin()).collect();
+        assert!(data[snap_to_zero(&data, 1000)].abs() < 0.06);
+        assert_eq!(snap_to_zero(&[], 7), 7);
+    }
+
+    #[test]
+    fn slices_cover_everything_once() {
+        let cut = slices(&[30_000, 10_000, 10_100, 47_900], 0, 48_000, RATE);
+        assert_eq!(cut, [(0, 10_000), (10_000, 30_000), (30_000, 48_000)]);
+        assert_eq!(equal(10, 110, 4), [(10, 35), (35, 60), (60, 85), (85, 110)]);
+    }
+}

@@ -17,6 +17,8 @@ const BARS: usize = 220;
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 /// Ways to cut a sound: at its hits, or into equal parts.
 const PARTS: [usize; 6] = [0, 2, 4, 8, 16, 32];
+/// Time signatures, the common ones first. None has more than sixteen steps a bar.
+const METERS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (2, 4)];
 const PAD_PAGES: [(&str, [&str; 3]); 6] = [
     ("Play", ["Mode", "Group", "Warp"]),
     ("Shape", ["Fade in", "Fade out", "Gain"]),
@@ -128,17 +130,13 @@ impl App {
                 )
             }
             Screen::Steps => {
-                let bar = self.row / PADS_PER_BANK;
+                let per = self.bar_steps();
+                let bar = self.row / per;
                 let steps = self.step_levels();
                 let now = self.playing().then(|| self.step_now());
-                let from = bar * PADS_PER_BANK;
+                let from = bar * per;
                 let body = Body::Steps {
-                    steps: steps
-                        .iter()
-                        .skip(from)
-                        .take(PADS_PER_BANK)
-                        .copied()
-                        .collect(),
+                    steps: steps.iter().skip(from).take(per).copied().collect(),
                     at: self.row - from,
                     now: now.and_then(|now| now.checked_sub(from)),
                 };
@@ -611,14 +609,11 @@ impl App {
                 ],
                 None => ["Loud", "Chance", "Roll"].map(|name| dial(name, "-", 0.0)),
             },
-            Screen::Mix => {
-                let (space, echo) = (amount(&pad, EffectKind::Space), pad.pan);
-                [
-                    dial("Level", percent(pad.level), pad.level.into()),
-                    dial("Pan", pan(echo), f64::from(echo + 1.0) / 2.0),
-                    dial("Space", percent(space), space.into()),
-                ]
-            }
+            Screen::Mix => [
+                dial("Level", percent(pad.level), pad.level.into()),
+                dial("Pan", pan(pad.pan), f64::from(pad.pan + 1.0) / 2.0),
+                dial("Echo", percent(pad.send), pad.send.into()),
+            ],
             Screen::Song => {
                 let times = self.times(sequence.id);
                 [
@@ -627,7 +622,17 @@ impl App {
                         format!("{:.0}", sequence.tempo),
                         (sequence.tempo - 40.0) / 200.0,
                     ),
-                    bars_dial,
+                    dial(
+                        "Meter",
+                        format!("{}/{}", sequence.meter.0, sequence.meter.1),
+                        share_of(
+                            METERS
+                                .iter()
+                                .position(|meter| *meter == sequence.meter)
+                                .unwrap_or(0),
+                            METERS.len(),
+                        ),
+                    ),
                     dial("In song", format!("{times}x"), f64::from(times) / 16.0),
                 ]
             }
@@ -775,6 +780,8 @@ impl App {
                 let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
                 self.master.delay = (beat * 0.75) as usize;
                 self.send(Command::Master(self.master));
+                let value = [self.master.filter, self.master.echo, self.master.crunch];
+                self.turned_master(index.min(2), value[index.min(2)]);
                 self.changed = true;
             }
             (Screen::Home | Screen::Sounds | Screen::Projects, 0) => {
@@ -787,7 +794,7 @@ impl App {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
                 self.edit_layer("pitch", |layer| layer.semitones = semitones);
             }
-            (Screen::Home | Screen::Sounds | Screen::Projects, _) | (Screen::Mix, 2) => {
+            (Screen::Home | Screen::Sounds | Screen::Projects, _) => {
                 self.set_effect(EffectKind::Space, share);
             }
             (Screen::Chop, 0 | 1) => {
@@ -824,9 +831,16 @@ impl App {
             }
             (Screen::Steps, _) => self.edit_step(|step| step.ratchet = choice(share, 8) as u8 + 1),
             (Screen::Mix, 0) => self.set_level(share as f32),
-            (Screen::Mix, _) => self.set_pan(share),
+            (Screen::Mix, 1) => self.set_pan(share),
+            (Screen::Mix, _) => {
+                let send = if share < 0.015 { 0.0 } else { share as f32 };
+                self.edit_pad("echo", |pad| pad.send = send);
+            }
             (Screen::Song, 0) => self.edit_sequence("tempo", |one| one.tempo = tempo),
-            (Screen::Song, 1) => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
+            (Screen::Song, 1) => {
+                let meter = METERS[choice(share, METERS.len())];
+                self.edit_sequence("meter", |one| one.meter = meter);
+            }
             (Screen::Song, _) => {
                 let (id, repeats) = (self.sequence().id, (share * 16.0).round() as u32);
                 self.edit("song", |project, _| {

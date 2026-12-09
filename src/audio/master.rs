@@ -131,6 +131,45 @@ impl Chain {
     }
 }
 
+/// The echo every pad can send to. One line for all of them, so a tail rings on
+/// when its pad is hit again; each repeat crosses sides and comes back darker.
+pub struct Echo {
+    line: Vec<Frame>,
+    at: usize,
+    delay: usize,
+    tone: Frame,
+}
+
+impl Echo {
+    pub fn new(rate: f32) -> Self {
+        Self {
+            line: vec![[0.0; 2]; (rate * 2.0) as usize],
+            at: 0,
+            delay: (rate * 0.375) as usize,
+            tone: [0.0; 2],
+        }
+    }
+
+    pub fn set_delay(&mut self, frames: usize) {
+        self.delay = frames.clamp(1, self.line.len() - 1);
+    }
+
+    /// Adds the echo of `sent` to `output`.
+    pub fn process(&mut self, sent: &[Frame], output: &mut [Frame]) {
+        let size = self.line.len();
+        for (send, out) in sent.iter().zip(output) {
+            let old = self.line[(self.at + size - self.delay) % size];
+            for side in 0..2 {
+                self.tone[side] += (old[side] - self.tone[side]) * 0.35;
+            }
+            self.line[self.at] = [send[0] + self.tone[1] * 0.45, send[1] + self.tone[0] * 0.45];
+            self.at = (self.at + 1) % size;
+            out[0] += old[0] * 0.7;
+            out[1] += old[1] * 0.7;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

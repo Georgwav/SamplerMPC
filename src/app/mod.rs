@@ -19,8 +19,8 @@ use crate::audio::touch::{Touch, Touches};
 use crate::media::files::{self, Audio};
 use crate::media::kit;
 use crate::project::model::{
-    Event, Layer, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode, Project, Selection, Sequence,
-    Sound, SoundId, TrackKind,
+    Event, Layer, Move, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode, Project, Selection,
+    Sequence, Sound, SoundId, TrackKind,
 };
 use crate::project::{pattern, store};
 
@@ -29,6 +29,9 @@ const ONE_EDIT: Duration = Duration::from_millis(900);
 const SAVE_AFTER: Duration = Duration::from_millis(700);
 const MOST_UNDO: usize = 200;
 const MESSAGE: Duration = Duration::from_secs(4);
+/// How long a knob you let go of stays yours before recorded moves take it back.
+const HOLD: Duration = Duration::from_millis(400);
+const KNOBS: [&str; 3] = ["Filter", "Echo", "Crunch"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Screen {
@@ -145,6 +148,8 @@ pub struct App {
     threshold: f32,
     take_bars: u32,
     master: Master,
+    /// Per master knob: the tick it last wrote and when it was last turned by hand.
+    turned: [Option<(u32, Instant)>; 3],
     solo: Option<usize>,
     soloing: bool,
     copy: bool,
@@ -233,6 +238,7 @@ impl App {
             threshold: -40.0,
             take_bars: 0,
             master: Master::default(),
+            turned: [None; 3],
             solo: None,
             soloing: false,
             copy: false,
@@ -545,6 +551,7 @@ impl App {
                     pad.level
                 },
                 pan: pad.pan,
+                send: pad.send,
             }));
         }
         kit.extend([false, true].map(|accent| {
@@ -596,6 +603,9 @@ impl App {
         });
         self.send(Command::Repeat(repeat.round() as u64));
         self.send(Command::Arp(self.arpeggio()));
+        // A dotted eighth, the echo that sits best in a groove.
+        let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
+        self.send(Command::EchoTime((beat * 0.75) as usize));
     }
 
     /// With Notes and Repeat both on, held notes play one after another.
@@ -647,6 +657,7 @@ impl App {
         }
         self.follow_split();
         self.follow_take();
+        self.follow_moves();
         let mut recorded = false;
         while let Some(report) = self.remote.as_mut().and_then(Remote::report) {
             recorded |= self.played(report);
@@ -732,6 +743,90 @@ impl App {
         }
     }
 
+    /// Where the sequence is, in ticks.
+    fn now_tick(&self) -> u32 {
+        let per_tick = pattern::frames_per_tick(self.sequence(), self.rate);
+        (self.position() as f64 / per_tick) as u32 % self.sequence().ticks().max(1)
+    }
+
+    /// A master knob was turned: while recording it is written down, with Erase on
+    /// its moves are cleared.
+    fn turned_master(&mut self, knob: usize, value: f32) {
+        let recent = self.turned[knob].filter(|(_, at)| at.elapsed() < HOLD);
+        let writing =
+            (self.recording == Recording::On || self.overdub) && self.playing() && !self.song;
+        if self.erase {
+            self.edit_sequence("moves", |one| {
+                one.moves.retain(|old| usize::from(old.knob) != knob)
+            });
+            self.say(format!("{} moves erased", KNOBS[knob]));
+        } else if writing {
+            let now = self.now_tick();
+            let from = recent.map_or(now, |(tick, _)| tick);
+            // Everything the knob passed over is replaced.
+            let passed = |tick: u32| {
+                tick == now
+                    || if from <= now {
+                        tick > from && tick <= now
+                    } else {
+                        tick > from || tick <= now
+                    }
+            };
+            let moves = &mut self.project.sequences[self.selection.sequence].moves;
+            moves.retain(|old| usize::from(old.knob) != knob || !passed(old.tick));
+            moves.push(Move {
+                tick: now,
+                knob: knob as u8,
+                value,
+            });
+            moves.sort_by_key(|one| (one.tick, one.knob));
+            self.unsaved = Some(Instant::now());
+            if recent.is_none() {
+                self.say(format!("Recording {} moves", KNOBS[knob]));
+            }
+        }
+        self.turned[knob] = Some((self.now_tick(), Instant::now()));
+    }
+
+    /// Plays recorded knob moves back, unless a hand is on the knob.
+    fn follow_moves(&mut self) {
+        if !self.playing() || self.song || self.sequence().moves.is_empty() {
+            return;
+        }
+        let now = self.now_tick();
+        let mut master = self.master;
+        for knob in 0..KNOBS.len() {
+            if self.turned[knob].is_some_and(|(_, at)| at.elapsed() < HOLD) {
+                continue;
+            }
+            let mine = || {
+                self.sequence()
+                    .moves
+                    .iter()
+                    .filter(move |one| usize::from(one.knob) == knob)
+            };
+            // Before the first move of the loop, the last one still holds.
+            let Some(value) = mine()
+                .take_while(|one| one.tick <= now)
+                .last()
+                .or_else(|| mine().next_back())
+                .map(|one| one.value)
+            else {
+                continue;
+            };
+            match knob {
+                0 => master.filter = value,
+                1 => master.echo = value,
+                _ => master.crunch = value,
+            }
+        }
+        if master != self.master {
+            self.master = master;
+            self.send(Command::Master(master));
+            self.changed = true;
+        }
+    }
+
     // ---------- sounds ----------
 
     pub fn add_file(&mut self, path: PathBuf) {
@@ -772,8 +867,11 @@ impl App {
             self.select(index);
             self.edit_pad("mute", |pad| pad.mute = !pad.mute);
         } else if self.screen == Screen::Steps && !self.shift {
-            self.row = self.row / PADS_PER_BANK * PADS_PER_BANK + pad;
-            self.toggle_step(velocity);
+            let per = self.bar_steps();
+            if pad < per {
+                self.row = self.row / per * per + pad;
+                self.toggle_step(velocity);
+            }
         } else {
             self.play_pad(pad, index, velocity);
         }
@@ -860,6 +958,12 @@ impl App {
             });
             self.say("Its hits are gone from this sequence");
         }
+    }
+
+    /// Sixteenths in one bar: the pads show one bar at a time.
+    pub fn bar_steps(&self) -> usize {
+        let (beats, unit) = self.sequence().meter;
+        (usize::from(beats) * 16 / usize::from(unit).max(1)).clamp(1, PADS_PER_BANK)
     }
 
     fn step_ticks(&self) -> u32 {
@@ -1184,7 +1288,11 @@ impl App {
     /// The light of one of the sixteen pads: colour and brightness at rest.
     pub fn pad_light(&self, pad: usize) -> (u8, f32) {
         if self.screen == Screen::Steps && !self.shift {
-            let step = self.row / PADS_PER_BANK * PADS_PER_BANK + pad;
+            let per = self.bar_steps();
+            if pad >= per {
+                return (0, 0.0);
+            }
+            let step = self.row / per * per + pad;
             return (
                 0,
                 self.step_levels()

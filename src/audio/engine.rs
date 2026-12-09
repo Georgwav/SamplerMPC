@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use super::master::{Chain, Master};
+use super::master::{Chain, Echo, Master};
 use crate::project::model::{LayerPick, PADS, PadMode};
 
 pub type Frame = [f32; 2];
@@ -22,6 +22,8 @@ const COMMANDS: usize = 1024;
 /// Notes held at once that the arpeggio walks through.
 const NOTES: usize = 32;
 const TOUCHES: usize = 12;
+/// Frames rendered at a time, so the echo's input needs no growing.
+const BUS: usize = 2048;
 /// The kit holds two more pads than you can reach: the metronome's.
 pub const CLICK: u8 = PADS as u8;
 pub const CLICK_ACCENT: u8 = CLICK + 1;
@@ -47,6 +49,7 @@ pub struct KitPad {
     pub choke: Option<u8>,
     pub level: f32,
     pub pan: f32,
+    pub send: f32,
 }
 
 impl Default for KitPad {
@@ -58,6 +61,7 @@ impl Default for KitPad {
             choke: None,
             level: 1.0,
             pan: 0.0,
+            send: 0.0,
         }
     }
 }
@@ -116,6 +120,8 @@ pub enum Command {
     Master(Master),
     /// Passes everything played on to the app.
     Listen(bool),
+    /// Frames between the shared echo's repeats.
+    EchoTime(usize),
 }
 
 /// A hit as it was really played, for recording and for the lights.
@@ -169,6 +175,7 @@ struct Voice {
     /// Frames of the clip per frame of output.
     step: f64,
     gain: Frame,
+    send: f32,
     looped: bool,
     held: bool,
     /// Frames until it lets go by itself.
@@ -197,6 +204,9 @@ pub struct Engine {
     luck: u32,
     touches: Vec<(Arc<Clip>, usize)>,
     master: Chain,
+    /// What the pads send to the echo, and the echo itself.
+    bus: Vec<Frame>,
+    echo: Echo,
     listening: bool,
     heard: Producer<Frame>,
     /// Velocity and tuning of every pad held down; velocity 0 is up.
@@ -270,6 +280,8 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         luck: 1,
         touches: Vec::with_capacity(TOUCHES),
         master: Chain::new(rate as f32),
+        bus: vec![[0.0; 2]; BUS],
+        echo: Echo::new(rate as f32),
         listening: false,
         heard,
         held: [(0, 0); PADS],
@@ -481,6 +493,7 @@ impl Engine {
             }
             Command::Master(master) => self.master.set(master),
             Command::Listen(on) => self.listening = on,
+            Command::EchoTime(frames) => self.echo.set_delay(frames),
             Command::Repeat(frames) => self.repeat = frames,
             Command::Arp(on) => self.arp = on,
             Command::Preview(clip) => {
@@ -495,6 +508,7 @@ impl Engine {
                     position: 0.0,
                     step: 1.0,
                     gain: [0.9; 2],
+                    send: 0.0,
                     looped: false,
                     held: false,
                     release_in: None,
@@ -572,6 +586,7 @@ impl Engine {
                 position: 0.0,
                 step: (f64::from(tune) / 12.0).exp2(),
                 gain: [side(angle.cos()), side(angle.sin())],
+                send: sound.send,
                 looped: sound.mode == PadMode::Loop,
                 held: sound.mode == PadMode::Hold,
                 release_in: length.filter(|_| sound.mode == PadMode::Hold),
@@ -598,14 +613,19 @@ impl Engine {
 
     fn render(&mut self, output: &mut [Frame]) {
         let fall = 1.0 / (RELEASE * self.rate);
-        let mut index = 0;
-        while index < self.voices.len() {
-            if self.voices[index].render(output, fall) {
-                index += 1;
-            } else {
-                let voice = self.voices.remove(index);
-                self.discard(Trash::Clip(voice.clip));
+        for chunk in output.chunks_mut(BUS) {
+            let bus = &mut self.bus[..chunk.len()];
+            bus.fill([0.0; 2]);
+            let mut index = 0;
+            while index < self.voices.len() {
+                if self.voices[index].render(chunk, &mut self.bus[..chunk.len()], fall) {
+                    index += 1;
+                } else {
+                    let voice = self.voices.remove(index);
+                    self.discard(Trash::Clip(voice.clip));
+                }
             }
+            self.echo.process(&self.bus[..chunk.len()], chunk);
         }
     }
 
@@ -619,8 +639,8 @@ impl Engine {
 
 impl Voice {
     /// False once it has nothing left to play.
-    fn render(&mut self, output: &mut [Frame], fall: f32) -> bool {
-        for frame in output {
+    fn render(&mut self, output: &mut [Frame], bus: &mut [Frame], fall: f32) -> bool {
+        for (frame, send) in output.iter_mut().zip(bus) {
             let length = self.clip.0.len() as f64;
             if self.position >= length {
                 if !self.looped {
@@ -639,8 +659,11 @@ impl Voice {
                 }
             }
             let source = self.source();
-            frame[0] += source[0] * self.gain[0] * self.fade;
-            frame[1] += source[1] * self.gain[1] * self.fade;
+            for side in 0..2 {
+                let sound = source[side] * self.gain[side] * self.fade;
+                frame[side] += sound;
+                send[side] += sound * self.send;
+            }
             self.position += self.step;
         }
         true
@@ -703,6 +726,7 @@ mod tests {
             choke,
             level: 1.0,
             pan: 0.0,
+            send: 0.0,
         })
     }
 
@@ -718,6 +742,24 @@ mod tests {
             .chunks_mut(block)
             .for_each(|part| engine.process(part));
         output.iter().map(|frame| frame[0]).collect()
+    }
+
+    #[test]
+    fn a_sent_pad_echoes_after_the_echo_time_and_a_dry_one_does_not() {
+        for (send, echoes) in [(1.0, true), (0.0, false)] {
+            let sent = pad(100, PadMode::OneShot, None).map(|pad| KitPad { send, ..pad });
+            let (mut remote, mut engine) = with(vec![sent]);
+            remote.send(Command::EchoTime(1000));
+            remote.send(Command::Hit {
+                pad: 0,
+                velocity: 127,
+                tune: 0,
+            });
+            let sound = run(&mut engine, 1200, 128);
+            assert!(sound[300..1000].iter().all(|x| x.abs() < 1e-6));
+            let late = sound[1000..1100].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+            assert_eq!(late > 0.05, echoes, "send {send}: {late}");
+        }
     }
 
     #[test]

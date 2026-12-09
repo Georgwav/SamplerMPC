@@ -60,6 +60,7 @@ impl Project {
                     pan: 0.0,
                     mute: false,
                 }],
+                moves: Vec::new(),
             }],
             song: Vec::new(),
         }
@@ -169,6 +170,8 @@ pub struct Pad {
     pub color: u8,
     pub level: f32,
     pub pan: f32,
+    /// How much goes on to the echo every pad shares.
+    pub send: f32,
     pub inserts: Vec<Effect>,
 }
 
@@ -184,6 +187,7 @@ impl Default for Pad {
             color: 0,
             level: 0.9,
             pan: 0.0,
+            send: 0.0,
             inserts: Vec::new(),
         }
     }
@@ -277,6 +281,18 @@ pub struct Sequence {
     /// Where the off-beat sixteenth falls: 0.5 is straight, 0.75 the most swing.
     pub swing: f64,
     pub tracks: Vec<Track>,
+    /// Master knobs turned while recording, played back every time round.
+    #[serde(default)]
+    pub moves: Vec<Move>,
+}
+
+/// Where a master knob was, from this tick on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Move {
+    pub tick: u32,
+    /// Filter, echo or crunch.
+    pub knob: u8,
+    pub value: f32,
 }
 
 impl Sequence {

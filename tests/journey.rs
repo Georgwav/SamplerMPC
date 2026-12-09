@@ -119,6 +119,34 @@ fn record_a_beat_undo_it_and_find_it_again() {
 }
 
 #[test]
+fn master_knob_moves_are_recorded_played_back_and_erased() {
+    let mut player = Player::new("moves");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Mix));
+    assert_eq!(player.app.page().dials[0].name, "Filter");
+    player.app.press(Key::Record);
+    player.tap(0);
+    player.app.set_dial(0, 0.1);
+    player.run(1.0);
+    player.app.set_dial(0, 0.9);
+    player.run(0.2);
+    player.app.press(Key::Record);
+    let moves = player.app.sequence().moves.clone();
+    assert!(moves.len() >= 2, "{moves:?}");
+    // A hand on the knob wins for a moment, then the recording takes it back.
+    player.app.set_dial(0, 0.5);
+    assert_eq!(player.app.page().dials[0].value, "Off");
+    std::thread::sleep(Duration::from_millis(450));
+    player.run(0.1);
+    assert_ne!(player.app.page().dials[0].value, "Off");
+    player.app.press(Key::Erase);
+    player.app.set_dial(0, 0.5);
+    player.app.press(Key::Erase);
+    assert!(player.app.sequence().moves.is_empty());
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn add_a_loop_and_chop_it_onto_pads() {
     let mut player = Player::new("chop");
     let file = player.home.join("My loop.wav");
@@ -219,6 +247,28 @@ fn steps_are_drawn_with_the_pads() {
         panic!()
     };
     assert!(steps[4] > 0.5 && steps[12] > 0.5 && steps[5] == 0.0);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_bar_of_three_four_has_twelve_steps() {
+    let mut player = Player::new("meter");
+    player.tap(1);
+    player.app.press(Key::Open(Screen::Song));
+    player.app.set_dial(1, 0.25);
+    assert_eq!(player.app.page().dials[1].value, "3/4");
+    assert_eq!(player.app.sequence().ticks(), 2 * 3 * 960);
+    player.app.press(Key::Open(Screen::Steps));
+    // The thirteenth pad is past the end of the bar and writes nothing.
+    for pad in [11, 12] {
+        player.app.press_pad(pad, 100);
+        player.app.release_pad(pad);
+    }
+    assert_eq!(player.events(), [(2640, 1)]);
+    let Body::Steps { steps, .. } = player.app.page().body else {
+        panic!()
+    };
+    assert_eq!(steps.len(), 12);
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 

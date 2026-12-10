@@ -50,7 +50,7 @@ const TAP: f64 = 0.045;
 /// How far the fader slides, in metres.
 const SLIDE: f32 = 0.0541;
 /// Clicks this far outside a control still count as on it.
-const MARGIN: f32 = 0.0006;
+const MARGIN: f32 = 0.001;
 const SWEEP: f32 = PI * 5.0 / 3.0;
 const FLASH_DECAY: f32 = 9.0;
 
@@ -163,6 +163,55 @@ fn key(name: &str) -> Option<Key> {
         "click" => Key::Click,
         _ => return None,
     })
+}
+
+/// One line on what a control does, for the screen while the pointer rests on it.
+pub fn help(control: Control) -> &'static str {
+    match control {
+        Control::Key(key) => match key {
+            Key::Open(Screen::Sounds) => "SOUNDS: everything you added. Drop a song to split it",
+            Key::Open(Screen::Sample) => "SAMPLE: record from your input or the device itself",
+            Key::Open(Screen::Chop) => "CHOP: cut the sound into pieces for the pads",
+            Key::Open(Screen::Pad) => "PAD: how this pad plays. SHIFT: loop it",
+            Key::Open(Screen::Steps) => "STEPS: the pads become steps of the bar",
+            Key::Open(Screen::Mix) => "MIX: level, pan and echo per pad. SHIFT: master effects",
+            Key::Open(Screen::Song) => "SONG: the sequences, in the order they play",
+            Key::Open(_) => "Opens a screen",
+            Key::Undo => "UNDO: takes the last change back. SHIFT: redo",
+            Key::Tap => "TAP: tap the tempo. SHIFT: match the sound's tempo",
+            Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: back",
+            Key::Repeat => "REPEAT: hold a pad and it repeats in time",
+            Key::Levels => "16 LEVELS: the pads play this sound from soft to hard",
+            Key::Notes => "NOTES: the pads play this sound as a scale. SHIFT: chords",
+            Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
+            Key::Erase => "ERASE: press a pad to erase its hits. SHIFT + pad: clear it",
+            Key::Record => "RECORD: records from the first pad you play",
+            Key::Overdub => "OVERDUB: records on top of what is there",
+            Key::Stop => "STOP: stops. Press twice to silence everything",
+            Key::Play => "PLAY: plays the sequence. SHIFT: hear the selected sound",
+            Key::Shift => "SHIFT: the red names on the keys",
+            Key::Back => "Back",
+            Key::Fx => "XY FX: hold pads to sweep the filter and echo",
+            Key::Auto => "AUTO: record knob moves too. SHIFT: clear them",
+            Key::Full => "FULL LEVEL: every hit at full strength",
+            Key::Tc => "TC: what recorded hits snap to. SHIFT: swing",
+            Key::Seq => "SEQ: the next sequence. SHIFT: a copy of this one",
+            Key::Copy => "COPY: press a pad to copy the selected pad to it",
+            Key::Click => "CLICK: a metronome while you record",
+        },
+        Control::Pad(_) => "A pad. Higher up plays harder",
+        Control::Knob(VOLUME) => "VOLUME: how loud everything is",
+        Control::Knob(SELECT) => "SELECT: turn to move, push to choose",
+        Control::Knob(GAIN) => "REC GAIN: how loud the input records",
+        Control::Knob(_) => "Drag up or down. The screen names what it changes",
+        Control::Fader => "PAD LEVEL: how loud the selected pad is",
+        Control::Screen => "Click a row to choose it",
+        Control::Setting(0) => "SOUNDS: clicks when you touch the device",
+        Control::Setting(1) => "FEEL: the trackpad answers the knobs",
+        Control::Setting(2) => "LIGHTS: full or dim",
+        Control::Setting(_) => "SCREEN: light or dark",
+        Control::Port(_) => "Shows what is connected",
+    }
 }
 
 fn control(name: &str) -> Option<Control> {
@@ -647,7 +696,7 @@ mod tests {
         for step in 0..=40 {
             let touch = stage
                 .touch(&pose, 1.0, a.lerp(b, step as f32 / 40.0))
-                .unwrap();
+                .unwrap_or_else(|| panic!("{step} {a} {b}"));
             assert!(matches!(touch.control, Control::Pad(5 | 6)), "{step}");
         }
     }

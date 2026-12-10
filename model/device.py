@@ -118,12 +118,14 @@ def rounded_outline(x0, y0, x1, y1, r, seg=10):
     return pts
 
 
-def prism(name, x0, y0, x1, y1, z0, z1, material, corner=0.25, edge=0.12, edge_segments=6):
+def prism(name, x0, y0, x1, y1, z0, z1, material, corner=0.25, edge=0.12, edge_segments=6, draft=0.0):
+    """A rounded block; with `draft` its top is that much smaller all round, like a moulded cap."""
     mesh = bpy.data.meshes.new(name)
     bm = bmesh.new()
     outline = rounded_outline(x0, y0, x1, y1, corner)
+    narrow = rounded_outline(x0 + draft, y0 + draft, x1 - draft, y1 - draft, corner - draft)
     bottom = [bm.verts.new((x * M, y * M, z0 * M)) for x, y in outline]
-    top = [bm.verts.new((x * M, y * M, z1 * M)) for x, y in outline]
+    top = [bm.verts.new((x * M, y * M, z1 * M)) for x, y in narrow]
     n = len(outline)
     for i in range(n):
         j = (i + 1) % n
@@ -255,7 +257,7 @@ def cell(c, r, w, h):
 def cap(c, r, w, h, material=KEY, name="static"):
     x0, y0, x1, y1, cx, cy = cell(c, r, w, h)
     corner = min(SHAPE["capCorner"], (x1 - x0) / 4, (y1 - y0) / 4)
-    obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, CAP_Z, material, corner=corner, edge=min(SHAPE["capEdge"], corner * 0.9), edge_segments=8)
+    obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, CAP_Z, material, corner=corner, edge=min(SHAPE["capEdge"], corner * 0.9), edge_segments=8, draft=SHAPE["capDraft"])
     return remember(name, obj), (x0, y0, x1, y1, cx, cy)
 
 
@@ -619,23 +621,41 @@ def wall_block(name, x, w, h, inward, outward, material, corner, edge=0.0):
     return on_wall(o, x)
 
 
-# The well spans the right key block's five columns exactly.
+# The well spans the right key block's five columns exactly. Each key is low and flat, a light
+# window over its name, so the row reads like the keys on top turned to face you.
 WELL_A, WELL_B = LEFT + 17 * G, LEFT + 22 * G
 KEY_H, WELL_DEEP = SETTING["height"], SETTING["well"]
 KEY_W = (WELL_B - WELL_A - 5 * GAP) / 4
 WELL_CORNER = SETTING["corner"] + GAP
 subtract(frame, wall_block("well", (WELL_A + WELL_B) / 2, WELL_B - WELL_A, KEY_H + 2 * GAP, WELL_DEEP, 1, ALU, WELL_CORNER))
 remember("frame", wall_block("well_floor", (WELL_A + WELL_B) / 2, WELL_B - WELL_A, KEY_H + 2 * GAP, WELL_DEEP + 0.02, -WELL_DEEP + 0.01, POCKET, WELL_CORNER))
+
+
+def face_cut(target, group, shape, fill, x, top, depth):
+    """Carves shape(z0, z1), built flat around the origin, into a key's face on the wall and fills it."""
+    cutter = on_wall(shape(top - depth, top + 1), x)
+    paint = on_wall(shape(top - depth - 0.003, top - SHAPE["engraveLip"] * 0.5), x)
+    for o in (cutter, paint):
+        for poly in o.data.polygons:
+            poly.use_smooth = False
+    subtract(target, cutter, overlapping=True)
+    paint.data.materials.clear()
+    paint.data.materials.append(fill)
+    return remember(group, paint)
+
+
+FACE = SETTING["out"]
+LW, LH = SETTING["lightWidth"], SETTING["lightHeight"]
 for i, (ident, spec) in enumerate(SETTINGS.items()):
     name = f"setting-{ident}"
     x = WELL_A + GAP + KEY_W / 2 + i * (KEY_W + GAP)
-    remember(name, wall_block(name, x, KEY_W, KEY_H, WELL_DEEP - 0.05, SETTING["out"], KEY, corner=SETTING["corner"], edge=SETTING["edge"]))
-    words = solid_text(spec["label"], 0, 0, SETTING["nameSize"], SETTING["out"] - 0.004, SETTING["out"] + 0.004, bold=True, typeface=SWITCH_FONT)
-    words.data.materials.clear()
-    words.data.materials.append(LED)
+    body = prism(name, -KEY_W / 2, -KEY_H / 2, KEY_W / 2, KEY_H / 2, -(WELL_DEEP - 0.05), FACE, KEY, corner=SETTING["corner"], edge=SETTING["edge"], edge_segments=6, draft=SETTING["draft"])
+    remember(name, on_wall(body, x))
+    face_cut(body, name, lambda z0, z1, spec=spec: solid_text(spec["label"], 0, -0.08, SETTING["nameSize"], z0, z1, typeface=SWITCH_FONT), PRINT, x, FACE, ENGRAVE * 0.6)
+    face_cut(body, name, lambda z0, z1: prism("slot", -LW / 2 - 0.02, KEY_H / 2 - 0.2 - LH / 2 - 0.02, LW / 2 + 0.02, KEY_H / 2 - 0.2 + LH / 2 + 0.02, z0, z1, KEY, corner=LH / 2 + 0.02, edge=0), POCKET, x, FACE, 0.05)
     light = f"led-setting-{ident}"
-    words.name = light
-    remember(light, on_wall(words, x))
+    bar = prism(light, -LW / 2, KEY_H / 2 - 0.2 - LH / 2, LW / 2, KEY_H / 2 - 0.2 + LH / 2, FACE - 0.045, FACE - 0.01, LED, corner=LH / 2 * 0.98, edge=0.006, edge_segments=2)
+    remember(light, on_wall(bar, x))
     children[light] = name
 
 
@@ -813,53 +833,96 @@ subtract(frame, bpy.context.object, finish=True)
 
 # ---------- keys ----------
 PRINT_RED_SMALL = mat("print_red", RED, rough=0.55)
+KEY_SHAPE = SHAPE["key"]
 
 
 def key(ident, c, r, w, h, words, dot=None, light=False, glyph=None, accent=False, second=None):
-    """A key: legends and symbols carved into the cap and filled with paint, never printed on top."""
+    """A key: a moulded cap with a shallow dish, legends carved in and filled with paint,
+    and a light window above the name."""
     name = f"key-{ident}"
     obj, info = cap(c, r, w, h, material=KEY_ACCENT if accent else KEY, name=name)
     x0, y0, x1, y1, cx, cy = info
+    # The dish is the bottom of a large, flattened ball: it runs out into the top with no edge.
+    dish, deep = KEY_SHAPE["dish"], KEY_SHAPE["dishRadius"]
+    rim_x, rim_y = (x1 - x0) / 2 - KEY_SHAPE["dishInset"], (y1 - y0) / 2 - KEY_SHAPE["dishInset"]
+    spread = deep / math.sqrt(2 * dish * deep - dish * dish)
+    ax, ay, middle = rim_x * spread, rim_y * spread, CAP_Z - dish + deep
+
+    dished = h > 1  # the slim keys stay flat
+
+    def surface(x, y):
+        """How high the dished top is here."""
+        inside = 1 - ((x - cx) / ax) ** 2 - ((y - cy) / ay) ** 2
+        return min(CAP_Z, middle - deep * math.sqrt(max(0.0, inside))) if dished else CAP_Z
+
+    if dished:
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=6, radius=1.0, location=(cx * M, cy * M, middle * M))
+        scoop = bpy.context.object
+        for poly in scoop.data.polygons:
+            poly.use_smooth = True
+        scoop.scale = (ax * M, ay * M, deep * M)
+        subtract(obj, scoop)
+
+    def carve(shape, fill, x, y):
+        engrave(obj, name, shape, fill, top=surface(x, y))
+
     ink = PRINT_ON_ACCENT if accent else PRINT
     if glyph:
-        glyph(obj, name, cx, cy + (0.26 if second else 0.15), ink)
-        engrave(obj, name, lambda z0, z1: solid_text(words, cx, y0 + (0.56 if second else 0.4), 0.22, z0, z1), ink)
+        gy = cy + (0.26 if second else 0.15) - (0.1 if light else 0)
+        glyph(lambda shape, fill: carve(shape, fill, cx, gy), cx, gy, ink)
+        ty = y0 + (0.56 if second else 0.4)
+        carve(lambda z0, z1: solid_text(words, cx, ty, 0.22, z0, z1), ink, cx, ty)
     elif h == 1 and second:
-        engrave(obj, name, lambda z0, z1: solid_text(words, cx - 0.42, cy, 0.27, z0, z1), ink)
-        engrave(obj, name, lambda z0, z1: solid_text(second, cx + 0.58, cy, 0.17, z0, z1), PRINT_RED_SMALL)
+        carve(lambda z0, z1: solid_text(words, cx - 0.42, cy, 0.27, z0, z1), ink, cx - 0.42, cy)
+        carve(lambda z0, z1: solid_text(second, cx + 0.58, cy, 0.17, z0, z1), PRINT_RED_SMALL, cx + 0.58, cy)
     else:
         size = 0.3 if h > 1 else 0.27
-        engrave(obj, name, lambda z0, z1: solid_text(words, cx, cy - (0.15 if dot or light else 0), size, z0, z1), ink)
+        ty = cy - (0.15 if dot or light else 0)
+        carve(lambda z0, z1: solid_text(words, cx, ty, size, z0, z1), ink, cx, ty)
     if second and h > 1:
         # What it does with Shift held.
-        engrave(obj, name, lambda z0, z1: solid_text(second, cx, y0 + (0.3 if glyph else 0.42), 0.17, z0, z1), PRINT_ON_ACCENT if accent else PRINT_RED_SMALL)
+        sy = y0 + (0.3 if glyph else 0.42)
+        carve(lambda z0, z1: solid_text(second, cx, sy, 0.17, z0, z1), PRINT_ON_ACCENT if accent else PRINT_RED_SMALL, cx, sy)
     if dot:
-        engrave(obj, name, lambda z0, z1: cylinder("dot", cx, cy + 0.3, 0.1, z0, z1, PRINT, edge=0, verts=48), mat("dot" + dot, dot, rough=0.55))
+        carve(lambda z0, z1: cylinder("dot", cx, cy + 0.3, 0.1, z0, z1, PRINT, edge=0, verts=48), mat("dot" + dot, dot, rough=0.55), cx, cy + 0.3)
     if light:
-        led(name, f"led-{ident}", x0 + 0.32, y1 - 0.32, r=0.08)
+        window(obj, name, f"led-{ident}", cx, y1 - KEY_SHAPE["lightFromTop"], surface)
     return info
 
 
-def rec_glyph(target, name, cx, cy, ink):
-    engrave(target, name, lambda z0, z1: annulus("ring", cx, cy, 0.19, 0.36, z0, z1, PRINT, verts=96), ink)
+def window(obj, owner, light, x, y, surface):
+    """A slim frosted light set into the cap, a hair below its face."""
+    lw, lh = KEY_SHAPE["lightWidth"], KEY_SHAPE["lightHeight"]
+    top = surface(x, y)
+    slot = prism("slot", x - lw / 2 - 0.02, y - lh / 2 - 0.02, x + lw / 2 + 0.02, y + lh / 2 + 0.02, top - 0.05, top + 1, KEY, corner=lh / 2 + 0.02, edge=0)
+    for poly in slot.data.polygons:
+        poly.use_smooth = False
+    subtract(obj, slot)
+    bar = prism(light, x - lw / 2, y - lh / 2, x + lw / 2, y + lh / 2, top - 0.06, top - 0.012, LED, corner=lh / 2 * 0.98, edge=0.008, edge_segments=2)
+    remember(light, bar)
+    children[light] = owner
 
 
-def dub_glyph(target, name, cx, cy, ink):
+def rec_glyph(carve, cx, cy, ink):
+    carve(lambda z0, z1: annulus("ring", cx, cy, 0.19, 0.36, z0, z1, PRINT, verts=96), ink)
+
+
+def dub_glyph(carve, cx, cy, ink):
     for k, dy in enumerate((0.16, 0.0, -0.16)):
-        engrave(target, name, lambda z0, z1, dy=dy: prism("l", cx - 0.32, cy + dy - 0.04, cx + 0.32, cy + dy + 0.04, z0, z1, PRINT, corner=0.035, edge=0), mat("dub", RED) if k == 0 else ink)
+        carve(lambda z0, z1, dy=dy: prism("l", cx - 0.32, cy + dy - 0.04, cx + 0.32, cy + dy + 0.04, z0, z1, PRINT, corner=0.035, edge=0), mat("dub", RED) if k == 0 else ink)
 
 
-def play_glyph(target, name, cx, cy, ink):
+def play_glyph(carve, cx, cy, ink):
     def triangle(z0, z1):
         o = cylinder("tri", cx, cy, 0.3, z0, z1, PRINT, edge=0, verts=3)
         o.rotation_euler = (0, 0, math.radians(-90))
         return o
 
-    engrave(target, name, triangle, PRINT_DARK)
+    carve(triangle, PRINT_DARK)
 
 
-def stop_glyph(target, name, cx, cy, ink):
-    engrave(target, name, lambda z0, z1: prism("sq", cx - 0.2, cy - 0.2, cx + 0.2, cy + 0.2, z0, z1, PRINT, corner=0.04, edge=0), PRINT_DARK)
+def stop_glyph(carve, cx, cy, ink):
+    carve(lambda z0, z1: prism("sq", cx - 0.2, cy - 0.2, cx + 0.2, cy + 0.2, z0, z1, PRINT, corner=0.04, edge=0), PRINT_DARK)
 
 
 # ---------- knobs ----------

@@ -168,12 +168,13 @@ impl App {
                 (
                     "Song".into(),
                     Body::List { rows, at: self.row },
-                    "PLAY plays the song. SHIFT + SONG exports it",
+                    "PLAY plays the song. Export it from the File menu",
                 )
             }
         };
         let hint = match (&self.message, self.recording) {
             (Some((message, _)), _) => message.clone(),
+            _ if let Some(help) = self.help => help.into(),
             (_, Recording::Armed) => "Play a pad to start recording".into(),
             (_, Recording::On) => "Recording. Press RECORD to stop, UNDO to take it back".into(),
             _ if self.copy => format!("Press a pad to copy {} to it", self.name()),

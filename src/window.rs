@@ -19,7 +19,7 @@ use crate::audio::touch::Touch as Sound;
 use crate::device::camera::Pose;
 use crate::device::model::Model;
 use crate::device::render::{PartState, Placement, Renderer, gpu};
-use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME};
+use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help};
 use crate::menu::{Action, Bar};
 use crate::project::store;
 use crate::screen;
@@ -302,6 +302,7 @@ impl ApplicationHandler<Event> for Desk {
                 self.dirty = true;
             }
             WindowEvent::DroppedFile(path) => self.app.add_file(path),
+            WindowEvent::CursorLeft { .. } => self.app.set_help(None),
             WindowEvent::CursorMoved { position, .. } => {
                 let scale = self
                     .shown
@@ -588,7 +589,9 @@ impl Desk {
         }
         let Some(mut grip) = self.grip.take() else {
             if let Some(shown) = &self.shown {
-                let icon = match self.under().map(|touch| touch.control) {
+                let under = self.under().map(|touch| touch.control);
+                self.app.set_help(under.map(help));
+                let icon = match under {
                     Some(Control::Knob(_) | Control::Fader) => CursorIcon::Grab,
                     Some(_) => CursorIcon::Pointer,
                     None => CursorIcon::Grab,

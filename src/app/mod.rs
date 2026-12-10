@@ -190,6 +190,8 @@ pub struct App {
     mute: bool,
     erase: bool,
     levels: bool,
+    /// What the control under the pointer does, shown on the screen.
+    help: Option<&'static str>,
     /// Every hit at full strength.
     full: bool,
     /// The pads are an XY pad for the master filter and echo.
@@ -286,6 +288,7 @@ impl App {
             mute: false,
             erase: false,
             levels: false,
+            help: None,
             full: false,
             xy: false,
             xy_held: Vec::new(),
@@ -366,6 +369,14 @@ impl App {
             .into_iter()
             .chain(message)
             .min()
+    }
+
+    /// Names what the control under the pointer does, or nothing when it leaves.
+    pub fn set_help(&mut self, help: Option<&'static str>) {
+        if self.help != help {
+            self.help = help;
+            self.changed = true;
+        }
     }
 
     pub fn say(&mut self, words: impl Into<String>) {

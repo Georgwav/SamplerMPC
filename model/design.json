@@ -84,6 +84,16 @@
     "gap": 0.09,
     "capCorner": 0.42,
     "capEdge": 0.26,
+    "capDraft": 0.05,
+    "key": {
+      "$comment": "Detail on every key: a shallow dish in the top and a light window above the name. cm.",
+      "dish": 0.03,
+      "dishRadius": 3.0,
+      "dishInset": 0.16,
+      "lightWidth": 0.56,
+      "lightHeight": 0.085,
+      "lightFromTop": 0.32
+    },
     "frameCorner": 0.9,
     "frameHeight": 1.9,
     "topFillet": 0.18,
@@ -247,13 +257,16 @@
       }
     },
     "settings": {
-      "$comment": "The settings on the front wall: four keys in one dark well under STOP and PLAY. cm.",
-      "height": 0.8,
-      "corner": 0.3,
-      "edge": 0.11,
+      "$comment": "The settings on the front wall: four low keys in one dark well under STOP and PLAY. cm.",
+      "height": 0.72,
+      "corner": 0.16,
+      "edge": 0.05,
+      "draft": 0.02,
       "well": 0.45,
-      "out": 0.15,
-      "nameSize": 0.148
+      "out": 0.06,
+      "nameSize": 0.15,
+      "lightWidth": 0.42,
+      "lightHeight": 0.06
     }
   },
   "material": {

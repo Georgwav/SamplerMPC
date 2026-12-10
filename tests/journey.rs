@@ -124,6 +124,7 @@ fn master_knob_moves_are_recorded_played_back_and_erased() {
     player.app.press(Key::Shift);
     player.app.press(Key::Open(Screen::Mix));
     assert_eq!(player.app.page().dials[0].name, "Filter");
+    player.app.press(Key::Auto);
     player.app.press(Key::Record);
     player.tap(0);
     player.app.set_dial(0, 0.1);
@@ -310,8 +311,7 @@ fn export_writes_the_mix_and_every_pad() {
     player.tap(0);
     player.app.press(Key::Open(Screen::Steps));
     (0..3).for_each(|beat| player.app.press_pad(beat * 4, 120));
-    player.app.press(Key::Shift);
-    player.app.press(Key::Open(Screen::Song));
+    player.app.export();
     let folder = player.home.join("Beat/exports/Beat");
     player.until(|player| {
         player.run(0.01);
@@ -330,17 +330,13 @@ fn projects_stay_apart() {
     let mut player = Player::new("projects");
     player.app.press(Key::Open(Screen::Steps));
     player.app.press_pad(3, 100);
-    player.app.press(Key::Shift);
-    player.app.press(Key::Open(Screen::Sounds));
-    assert_eq!(player.app.page().title, "Projects");
-    player.app.push_select();
+    assert_eq!(player.app.projects()[0].0, "New project");
+    player.app.choose_project(0);
     assert_eq!(player.app.project.name, "Beat 2");
     assert!(player.events().is_empty());
     player.until(|player| player.tap(0) > 0.1);
-    player.app.press(Key::Shift);
-    player.app.press(Key::Open(Screen::Sounds));
-    player.app.turn_select(2);
-    player.app.push_select();
+    let beat = player.app.projects().iter().position(|row| row.0 == "Beat");
+    player.app.choose_project(beat.unwrap());
     assert_eq!(
         (player.app.project.name.as_str(), player.events().len()),
         ("Beat", 1)
@@ -352,8 +348,7 @@ fn projects_stay_apart() {
 fn copy_solo_layers_and_chords() {
     let mut player = Player::new("more");
     player.tap(0);
-    player.app.press(Key::Shift);
-    player.app.press(Key::Erase);
+    player.app.press(Key::Copy);
     player.app.press_pad(5, 100);
     assert_eq!(
         (player.app.selection.pad, player.app.page().title.as_str()),
@@ -415,5 +410,58 @@ fn split_a_song_play_its_parts() {
         });
     }
     player.until(see("cleaner"));
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn the_extra_keys_do_their_jobs() {
+    let mut player = Player::new("extra");
+    let lit = |player: &Player, name: &str| {
+        player
+            .app
+            .lights()
+            .iter()
+            .any(|(light, _, level)| *light == name && *level > 0.5)
+    };
+    // TC goes round the timings and back to as played.
+    assert!(lit(&player, "led-tc"));
+    for _ in 0..4 {
+        player.app.press(Key::Tc);
+    }
+    assert!(!lit(&player, "led-tc"));
+    player.app.press(Key::Shift);
+    player.app.press(Key::Tc);
+    assert!((player.app.sequence().swing - 0.54).abs() < 1e-9);
+    // Full level and 16 levels take turns.
+    player.app.press(Key::Full);
+    player.app.press(Key::Levels);
+    assert!(!lit(&player, "led-full") && lit(&player, "led-levels"));
+    // SEQ makes a copy with Shift and goes round without.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    assert_eq!(player.app.selection.sequence, 1);
+    player.app.press(Key::Seq);
+    assert_eq!(player.app.selection.sequence, 0);
+    // Click and copy light while on.
+    player.app.press(Key::Click);
+    player.app.press(Key::Copy);
+    assert!(lit(&player, "led-click") && lit(&player, "led-copy"));
+    player.app.press(Key::Copy);
+    // The XY pad moves the master filter and echo while held, then lets them go.
+    player.app.press(Key::Fx);
+    player.app.press_pad(15, 100);
+    assert!(player.events().is_empty());
+    let page = |player: &mut Player| {
+        player.app.press(Key::Shift);
+        player.app.press(Key::Open(Screen::Mix));
+        let dials = player.app.page().dials.clone();
+        player.app.press(Key::Back);
+        (dials[0].share, dials[1].share)
+    };
+    let held = page(&mut player);
+    player.app.release_pad(15);
+    let free = page(&mut player);
+    assert!(held.0 > 0.8 && held.1 > 0.7, "{held:?}");
+    assert!((free.0 - 0.5).abs() < 0.01 && free.1 < 0.01, "{free:?}");
     std::fs::remove_dir_all(&player.home).unwrap();
 }

@@ -26,6 +26,7 @@ pub struct Material {
     pub kind: f32,
 }
 
+#[derive(Clone)]
 pub struct Part {
     pub name: String,
     pub parent: Option<usize>,
@@ -56,7 +57,12 @@ pub struct Model {
 
 impl Model {
     pub fn load() -> Result<Self, gltf::Error> {
-        let gltf = gltf::Gltf::from_slice(GLB)?;
+        Self::from_glb(GLB)
+    }
+
+    /// A device from any exported model file, for trying designs out.
+    pub fn from_glb(glb: &[u8]) -> Result<Self, gltf::Error> {
+        let gltf = gltf::Gltf::from_slice(glb)?;
         let blob = gltf.blob.as_deref().unwrap_or_default();
         let mut model = Self {
             vertices: Vec::new(),

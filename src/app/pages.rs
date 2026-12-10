@@ -79,21 +79,6 @@ impl App {
                 "Push SELECT for a pad, SHIFT + SELECT to add a layer",
             ),
             Screen::Sample => self.sample_page(),
-            Screen::Projects => {
-                let rows = self
-                    .projects()
-                    .into_iter()
-                    .map(|(name, note, _)| (name, note));
-                let body = Body::List {
-                    rows: rows.collect(),
-                    at: self.row,
-                };
-                (
-                    "Projects".into(),
-                    body,
-                    "Push SELECT to open it. Everything saves itself",
-                )
-            }
             Screen::Master => (
                 "Everything".into(),
                 Body::Words {
@@ -535,7 +520,7 @@ impl App {
                     dial("Crunch", percent(crunch), crunch.into()),
                 ]
             }
-            Screen::Home | Screen::Sounds | Screen::Projects => {
+            Screen::Home | Screen::Sounds => {
                 let space = amount(&pad, EffectKind::Space);
                 let Some(layer) = layer else {
                     return ["Speed", "Pitch", "Space"].map(|name| dial(name, "-", 0.0));
@@ -784,17 +769,17 @@ impl App {
                 self.turned_master(index.min(2), value[index.min(2)]);
                 self.changed = true;
             }
-            (Screen::Home | Screen::Sounds | Screen::Projects, 0) => {
+            (Screen::Home | Screen::Sounds, 0) => {
                 // Catches on normal speed, so it is easy to get back to.
                 let turn = share * 4.0 - 2.0;
                 let speed = if turn.abs() < 0.04 { 1.0 } else { turn.exp2() };
                 self.edit_layer("speed", |layer| layer.speed = speed);
             }
-            (Screen::Home | Screen::Sounds | Screen::Projects, 1) => {
+            (Screen::Home | Screen::Sounds, 1) => {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
                 self.edit_layer("pitch", |layer| layer.semitones = semitones);
             }
-            (Screen::Home | Screen::Sounds | Screen::Projects, _) => {
+            (Screen::Home | Screen::Sounds, _) => {
                 self.set_effect(EffectKind::Space, share);
             }
             (Screen::Chop, 0 | 1) => {
@@ -1001,7 +986,6 @@ impl App {
     fn count(&self) -> usize {
         match self.screen {
             Screen::Sounds => self.project.sounds.len() + 1,
-            Screen::Projects => self.projects().len(),
             Screen::Pad => PAD_PAGES.len(),
             Screen::Steps => self.step_levels().len(),
             Screen::Song => self.project.sequences.len() + 2,
@@ -1041,7 +1025,6 @@ impl App {
                 None => self.preview(),
             },
             Screen::Pad => self.preview(),
-            Screen::Projects => self.choose_project(self.row),
             Screen::Master => {}
             Screen::Sample => self.toggle_take(),
             Screen::Sounds if self.row == 0 => return true,
@@ -1071,7 +1054,7 @@ impl App {
         false
     }
 
-    fn new_sequence(&mut self, copy: bool) {
+    pub(super) fn new_sequence(&mut self, copy: bool) {
         let place = self.project.sequences.len();
         self.edit("sequence", |project, selection| {
             let mut sequence = project.sequences[selection.sequence].clone();

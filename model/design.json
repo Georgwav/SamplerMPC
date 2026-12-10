@@ -246,16 +246,14 @@
         "redTrim": 0.14
       }
     },
-    "rocker": {
-      "$comment": "The settings on the front wall: flush rockers, one half level, the other standing out to show its red side. cm, degrees.",
-      "width": 2.7,
-      "height": 0.64,
-      "deep": 0.16,
-      "gap": 0.035,
-      "well": 0.5,
-      "bend": 5.5,
-      "markSize": 0.2,
-      "nameSize": 0.27
+    "settings": {
+      "$comment": "The settings on the front wall: four keys in one dark well under STOP and PLAY. cm.",
+      "height": 0.8,
+      "corner": 0.3,
+      "edge": 0.11,
+      "well": 0.45,
+      "out": 0.15,
+      "nameSize": 0.148
     }
   },
   "material": {

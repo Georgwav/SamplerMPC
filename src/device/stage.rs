@@ -69,15 +69,9 @@ pub const SELECT: usize = 4;
 /// REC GAIN on the back.
 pub const GAIN: usize = 5;
 pub const SETTINGS: [&str; 4] = ["sounds", "feel", "lights", "screen"];
-/// How far a rocker tips either way, as built in the model.
-const ROCK: f32 = 5.5 * PI / 180.0;
 const VIEW: Feel = Feel {
     stiffness: 38.0,
     damping: 12.5,
-};
-const ROCKER: Feel = Feel {
-    stiffness: 1600.0,
-    damping: 66.0,
 };
 /// The connections on the back that answer a press.
 pub const PORTS: [&str; 10] = [
@@ -91,7 +85,7 @@ pub enum Control {
     Knob(usize),
     Fader,
     Screen,
-    /// One of the four rockers on the front.
+    /// One of the four setting keys on the front.
     Setting(usize),
     /// A connection on the back.
     Port(usize),
@@ -123,9 +117,6 @@ pub struct Stage {
     targets: Vec<Target>,
     presses: HashMap<usize, Press>,
     turns: [Spring; 6],
-    rockers: [Spring; 4],
-    /// Where the front wall stands, for the rockers to tip about.
-    wall: f32,
     bright: bool,
     pub hand: Hand,
     view: View,
@@ -163,6 +154,13 @@ fn key(name: &str) -> Option<Key> {
         "stop" => Key::Stop,
         "play" => Key::Play,
         "shift" => Key::Shift,
+        "fx" => Key::Fx,
+        "auto" => Key::Auto,
+        "full" => Key::Full,
+        "tc" => Key::Tc,
+        "seq" => Key::Seq,
+        "copy" => Key::Copy,
+        "click" => Key::Click,
         _ => return None,
     })
 }
@@ -200,12 +198,9 @@ fn control(name: &str) -> Option<Control> {
 }
 
 impl Stage {
-    pub fn new(model: &mut Model) -> Self {
-        let parts = std::mem::take(&mut model.parts);
-        let wall = parts
-            .iter()
-            .find(|part| part.name == "frame")
-            .map_or(model.max.z, |part| part.max.z);
+    pub fn new(model: &Model) -> Self {
+        // A copy: the renderer needs them too.
+        let parts = model.parts.clone();
         let targets: Vec<Target> = parts
             .iter()
             .enumerate()
@@ -224,10 +219,10 @@ impl Stage {
             .filter(|target| !parts[target.part].name.starts_with("plate-"))
             .filter_map(|target| {
                 let (feel, depth, kick) = match target.control {
-                    Control::Key(_) => KEY,
+                    Control::Key(_) | Control::Setting(_) => KEY,
                     Control::Pad(_) => PAD,
                     Control::Knob(_) => KNOB,
-                    Control::Fader | Control::Screen | Control::Setting(_) | Control::Port(_) => {
+                    Control::Fader | Control::Screen | Control::Port(_) => {
                         return None;
                     }
                 };
@@ -257,8 +252,6 @@ impl Stage {
             targets,
             presses,
             turns: [Spring::default(); 6],
-            rockers: [Spring::at(1.0); 4],
-            wall,
             bright: true,
             hand: Hand::default(),
             view: View::Top,
@@ -441,9 +434,6 @@ impl Stage {
         self.turns[VOLUME].target = app.volume.into();
         self.turns[SELECT].target = f64::from(self.selected) / 20.0;
         self.turns[GAIN].target = app.gain.into();
-        for (which, rocker) in self.rockers.iter_mut().enumerate() {
-            rocker.target = if app.setting(which) { 1.0 } else { -1.0 };
-        }
         self.bright = app.bright;
         self.slide.target = app.level().into();
         for (name, color, level) in app.lights() {
@@ -481,9 +471,6 @@ impl Stage {
     pub fn step(&mut self, now: f64, dt: f64) -> bool {
         let mut moving = self.hand.step(dt);
         moving |= self.blend.step(VIEW, dt, 1e-4);
-        for rocker in &mut self.rockers {
-            moving |= rocker.step(ROCKER, dt, 1e-4);
-        }
         for press in self.presses.values_mut() {
             moving |= press.step(now, dt);
         }
@@ -526,27 +513,20 @@ impl Stage {
             let above = part.parent.map_or(held, |parent| states[parent].world);
             let mut world = above * part.rest;
             if let Some(press) = self.presses.get(&index) {
-                world *= Mat4::from_translation(Vec3::Y * press.spring.value as f32);
+                let travel = press.spring.value as f32;
+                world = if part.name.starts_with("setting-") {
+                    // Into the front wall.
+                    above * Mat4::from_translation(Vec3::Z * travel) * part.rest
+                } else {
+                    world * Mat4::from_translation(Vec3::Y * travel)
+                };
             }
             let mut state = PartState {
                 world,
                 glow: Vec4::ZERO,
                 ring: Vec4::ZERO,
             };
-            if let Some(which) = part
-                .name
-                .strip_prefix("setting-")
-                .and_then(|id| SETTINGS.iter().position(|it| *it == id))
-            {
-                let centre = (part.min + part.max) / 2.0;
-                let pivot = Vec3::new(centre.x, centre.y, self.wall);
-                let tip = ROCK * self.rockers[which].value as f32;
-                state.world = held
-                    * Mat4::from_translation(pivot)
-                    * Mat4::from_rotation_y(tip)
-                    * Mat4::from_translation(-pivot)
-                    * part.rest;
-            } else if part.name == "port-gain" {
+            if part.name == "port-gain" {
                 let centre = (part.min + part.max) / 2.0;
                 let angle = (self.turns[GAIN].value as f32 - 0.5) * SWEEP;
                 state.world = held
@@ -605,7 +585,7 @@ mod tests {
 
     #[test]
     fn every_control_answers_where_it_shows_at_any_window_shape() {
-        let stage = Stage::new(&mut Model::load().unwrap());
+        let stage = Stage::new(&Model::load().unwrap());
         for aspect in [0.8, 1.0, 1.6, 2.4] {
             let pose = stage.pose(View::Top, aspect);
             for target in &stage.targets {
@@ -626,8 +606,8 @@ mod tests {
     }
 
     #[test]
-    fn the_rockers_and_the_back_answer_from_their_walls() {
-        let stage = Stage::new(&mut Model::load().unwrap());
+    fn the_settings_and_the_back_answer_from_their_walls() {
+        let stage = Stage::new(&Model::load().unwrap());
         for (view, names) in [
             (
                 View::Front,
@@ -660,7 +640,7 @@ mod tests {
 
     #[test]
     fn the_gaps_between_pads_still_play_a_pad() {
-        let stage = Stage::new(&mut Model::load().unwrap());
+        let stage = Stage::new(&Model::load().unwrap());
         let pose = stage.pose(View::Top, 1.0);
         let at = |name| stage.find(name, &pose, 1.0).unwrap();
         let (a, b) = (at("pad-5"), at("pad-6"));
@@ -674,7 +654,7 @@ mod tests {
 
     #[test]
     fn a_device_at_rest_needs_no_frames() {
-        let mut stage = Stage::new(&mut Model::load().unwrap());
+        let mut stage = Stage::new(&Model::load().unwrap());
         stage.press(Control::Pad(3), true, 0.0);
         stage.press(Control::Pad(3), false, 0.01);
         let frames = (1..600)

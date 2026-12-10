@@ -44,7 +44,6 @@ pub enum Screen {
     Steps,
     Mix,
     Song,
-    Projects,
     Master,
 }
 
@@ -65,6 +64,13 @@ pub enum Key {
     Play,
     Shift,
     Back,
+    Fx,
+    Auto,
+    Full,
+    Tc,
+    Seq,
+    Copy,
+    Click,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,6 +95,15 @@ const REPEATS: [(&str, u32); 4] = [
     ("1/32", PPQ / 8),
     ("1/16 triplet", PPQ / 6),
 ];
+/// What recorded hits snap to; the first one means as played.
+const TIMINGS: [(&str, u32); 5] = [
+    ("as played", 0),
+    ("1/16", PPQ / 4),
+    ("1/8", PPQ / 2),
+    ("1/32", PPQ / 8),
+    ("1/16 triplet", PPQ / 6),
+];
+const SWINGS: [f64; 5] = [0.5, 0.54, 0.58, 0.62, 0.66];
 
 /// The waveform last drawn: of which sound, from where to where.
 type Outline = ((SoundId, u64, u64), Arc<Vec<f32>>);
@@ -175,6 +190,15 @@ pub struct App {
     mute: bool,
     erase: bool,
     levels: bool,
+    /// Every hit at full strength.
+    full: bool,
+    /// The pads are an XY pad for the master filter and echo.
+    xy: bool,
+    /// XY pads held down, and the master as it was before the first.
+    xy_held: Vec<usize>,
+    xy_from: Option<Master>,
+    /// Master knob moves are written while recording.
+    auto: bool,
     click: bool,
     bank: usize,
     repeat: Option<usize>,
@@ -262,6 +286,11 @@ impl App {
             mute: false,
             erase: false,
             levels: false,
+            full: false,
+            xy: false,
+            xy_held: Vec::new(),
+            xy_from: None,
+            auto: false,
             click: false,
             bank: 0,
             repeat: None,
@@ -339,7 +368,7 @@ impl App {
             .min()
     }
 
-    fn say(&mut self, words: impl Into<String>) {
+    pub fn say(&mut self, words: impl Into<String>) {
         self.message = Some((words.into(), Instant::now()));
         self.changed = true;
     }
@@ -459,7 +488,7 @@ impl App {
         });
     }
 
-    fn undo(&mut self, back: bool) {
+    pub fn undo(&mut self, back: bool) {
         let (from, to) = if back {
             (&mut self.past, &mut self.future)
         } else {
@@ -753,8 +782,10 @@ impl App {
     /// its moves are cleared.
     fn turned_master(&mut self, knob: usize, value: f32) {
         let recent = self.turned[knob].filter(|(_, at)| at.elapsed() < HOLD);
-        let writing =
-            (self.recording == Recording::On || self.overdub) && self.playing() && !self.song;
+        let writing = self.auto
+            && (self.recording == Recording::On || self.overdub)
+            && self.playing()
+            && !self.song;
         if self.erase {
             self.edit_sequence("moves", |one| {
                 one.moves.retain(|old| usize::from(old.knob) != knob)
@@ -866,6 +897,8 @@ impl App {
         } else if self.mute {
             self.select(index);
             self.edit_pad("mute", |pad| pad.mute = !pad.mute);
+        } else if self.xy {
+            self.hold_xy(pad);
         } else if self.screen == Screen::Steps && !self.shift {
             let per = self.bar_steps();
             if pad < per {
@@ -890,6 +923,7 @@ impl App {
                 (index, velocity, 0)
             }
         };
+        let velocity = if self.full { 127 } else { velocity };
         if self.recording == Recording::Armed {
             self.recording = Recording::On;
             self.past_record();
@@ -923,6 +957,14 @@ impl App {
     }
 
     pub fn release_pad(&mut self, pad: usize) {
+        if let Some(at) = self.xy_held.iter().position(|held| *held == pad) {
+            self.xy_held.remove(at);
+            match self.xy_held.last() {
+                Some(&last) => self.apply_xy(last),
+                None => self.end_xy(),
+            }
+            return;
+        }
         if let Some((index, tunes)) = self.held.remove(&pad) {
             for tune in tunes {
                 self.send(Command::Release {
@@ -931,6 +973,55 @@ impl App {
                 });
             }
         }
+    }
+
+    /// A pad held as an XY pad: across sets the filter, from dark to thin; up sets the echo.
+    fn hold_xy(&mut self, pad: usize) {
+        if self.xy_held.is_empty() {
+            self.xy_from = Some(self.master);
+        }
+        self.xy_held.retain(|held| *held != pad);
+        self.xy_held.push(pad);
+        self.apply_xy(pad);
+    }
+
+    fn apply_xy(&mut self, pad: usize) {
+        const FILTER: [f32; 4] = [0.12, 0.32, 0.68, 0.88];
+        const ECHO: [f32; 4] = [0.15, 0.35, 0.55, 0.75];
+        self.set_master(FILTER[pad % 4], ECHO[pad / 4]);
+    }
+
+    /// Lets go of the XY pad: the filter and echo go back to where they were.
+    fn end_xy(&mut self) {
+        self.xy_held.clear();
+        if let Some(from) = self.xy_from.take() {
+            self.set_master(from.filter, from.echo);
+        }
+    }
+
+    fn set_master(&mut self, filter: f32, echo: f32) {
+        (self.master.filter, self.master.echo) = (filter, echo);
+        self.send(Command::Master(self.master));
+        self.turned_master(0, filter);
+        self.turned_master(1, echo);
+        self.changed = true;
+    }
+
+    /// Makes another sequence the one that plays and is edited.
+    fn pick_sequence(&mut self, index: usize) {
+        self.selection.sequence = index;
+        self.selection.track = 0;
+        if self.screen == Screen::Song {
+            self.row = index;
+        }
+        self.sync();
+        self.send_pattern();
+        self.say(format!(
+            "{} of {}: {}",
+            index + 1,
+            self.project.sequences.len(),
+            self.sequence().name
+        ));
     }
 
     /// Puts everything about the selected pad on another one.
@@ -1030,10 +1121,8 @@ impl App {
                     };
                 });
             }
-            (Key::Open(Screen::Song), true) => self.export(),
             (Key::Open(screen), shift) => {
                 let screen = match screen {
-                    Screen::Sounds if shift => Screen::Projects,
                     Screen::Mix if shift => Screen::Master,
                     screen => screen,
                 };
@@ -1056,16 +1145,74 @@ impl App {
                 self.selection.pad = self.bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK;
                 self.selection.layer = 0;
             }
-            (Key::Repeat, true) => {
-                self.grid = if self.grid == 0 { PPQ / 4 } else { 0 };
-                let on = self.grid > 0;
-                self.say(if on {
-                    "Recording snaps to 1/16"
+            (Key::Tc, false) => {
+                let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
+                let (name, grid) = TIMINGS[(now.unwrap_or(0) + 1) % TIMINGS.len()];
+                self.grid = grid;
+                self.say(format!("Recording snaps to {name}"));
+            }
+            (Key::Tc, true) => {
+                let now = self.sequence().swing;
+                let swing = SWINGS
+                    .iter()
+                    .copied()
+                    .find(|swing| *swing > now + 0.001)
+                    .unwrap_or(SWINGS[0]);
+                self.edit_sequence("swing", |one| one.swing = swing);
+                self.say(format!("Swing {:.0}%", swing * 100.0));
+            }
+            (Key::Seq, false) => {
+                let next = (self.selection.sequence + 1) % self.project.sequences.len();
+                self.pick_sequence(next);
+            }
+            (Key::Seq, true) => {
+                self.new_sequence(true);
+                self.pick_sequence(self.project.sequences.len() - 1);
+            }
+            (Key::Copy, _) => {
+                self.copy = !self.copy;
+                (self.erase, self.mute) = (false, false);
+            }
+            (Key::Click, _) => {
+                self.click = !self.click;
+                self.say(if self.click {
+                    "The click is on while you record"
                 } else {
-                    "Recording keeps your timing"
+                    "The click is off"
+                });
+                self.send_pattern();
+            }
+            (Key::Full, _) => {
+                self.full = !self.full;
+                self.levels &= !self.full;
+                self.say(if self.full {
+                    "Every hit at full strength"
+                } else {
+                    "Hits follow how hard you play"
                 });
             }
-            (Key::Repeat, false) => {
+            (Key::Auto, false) => {
+                self.auto = !self.auto;
+                self.say(if self.auto {
+                    "Knob moves are written while you record"
+                } else {
+                    "Knob moves only play back"
+                });
+            }
+            (Key::Auto, true) => {
+                self.edit_sequence("moves", |one| one.moves.clear());
+                self.say("Knob moves cleared");
+            }
+            (Key::Fx, _) => {
+                self.xy = !self.xy;
+                self.end_xy();
+                self.say(if self.xy {
+                    "Hold pads: across is the filter, up is the echo"
+                } else {
+                    "The pads play again"
+                });
+            }
+            (Key::Repeat, _) => {
                 self.repeat = next(self.repeat, REPEATS.len());
                 self.say(match self.repeat {
                     Some(repeat) if self.scale.is_some() => {
@@ -1078,6 +1225,7 @@ impl App {
             }
             (Key::Levels, _) => {
                 self.levels = !self.levels;
+                self.full &= !self.levels;
                 self.scale = None;
                 self.send(Command::Arp(false));
                 self.say(if self.levels {
@@ -1110,23 +1258,13 @@ impl App {
                 self.solo = None;
                 self.sync();
             }
-            (Key::Erase, true) => self.copy = !self.copy,
-            (Key::Record, true) => {
-                self.click = !self.click;
-                self.say(if self.click {
-                    "The click is on while you record"
-                } else {
-                    "The click is off"
-                });
-                self.send_pattern();
-            }
             (Key::Mute, _) => {
                 self.mute = !self.mute;
                 self.erase = false;
             }
             (Key::Erase, _) => {
                 self.erase = !self.erase;
-                self.mute = false;
+                (self.mute, self.copy) = (false, false);
             }
             (Key::Record, _) => {
                 self.recording = match self.recording {
@@ -1278,15 +1416,35 @@ impl App {
             ("led-levels", 1, on(self.levels)),
             ("led-notes", 2, on(self.scale.is_some())),
             ("led-mute", 0, on(self.mute || self.soloing)),
-            ("led-erase", 0, on(self.erase || self.copy)),
+            ("led-erase", 0, on(self.erase)),
+            ("led-copy", 0, on(self.copy)),
+            ("led-click", 3, on(self.click)),
+            ("led-full", 3, on(self.full)),
+            ("led-tc", 1, on(self.grid > 0)),
+            ("led-fx", 2, on(self.xy)),
+            ("led-auto", 0, on(self.auto)),
             ("led-record", 3, record),
             ("led-overdub", 0, on(self.overdub)),
             ("led-play", 1, on(self.playing())),
+            ("led-setting-sounds", 0, on(self.setting(0))),
+            ("led-setting-feel", 0, on(self.setting(1))),
+            ("led-setting-lights", 0, on(self.setting(2))),
+            ("led-setting-screen", 0, on(self.setting(3))),
         ]
     }
 
     /// The light of one of the sixteen pads: colour and brightness at rest.
     pub fn pad_light(&self, pad: usize) -> (u8, f32) {
+        if self.xy {
+            return (
+                2,
+                if self.xy_held.contains(&pad) {
+                    0.9
+                } else {
+                    0.25
+                },
+            );
+        }
         if self.screen == Screen::Steps && !self.shift {
             let per = self.bar_steps();
             if pad >= per {

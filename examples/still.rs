@@ -32,7 +32,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let size: (u32, u32) = (width.parse()?, height.parse()?);
     let aspect = size.0 as f32 / size.1 as f32;
     let start = std::time::Instant::now();
-    let mut model = Model::load()?;
+    // MODEL=<file.glb> renders another export of the device.
+    let model = match std::env::var("MODEL") {
+        Ok(file) => Model::from_glb(&std::fs::read(file)?)?,
+        Err(_) => Model::load()?,
+    };
     println!("model {:?}", start.elapsed());
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let (_, device, queue) = gpu(&instance, None)?;
@@ -43,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let home = std::env::temp_dir().join(format!("samplermpc-still-{}", std::process::id()));
     let (remote, mut engine) = engine(48_000);
     let mut app = App::new(&home, Some(remote), 48_000, &(Arc::new(|| {}) as Arc<_>));
-    let mut stage = Stage::new(&mut model);
+    let mut stage = Stage::new(&model);
     let mut time = 0.0;
     let mut run = |app: &mut App, stage: &mut Stage, frames: usize| {
         for _ in 0..frames {

@@ -104,7 +104,6 @@ PRINT_ON_METAL = mat("print_on_metal", BODY_COLORS["printOnMetal"], rough=0.6)
 ENGRAVE = SHAPE["engrave"]
 DISC = mat("knob", BODY_COLORS["knob"], rough=MATERIAL["knob"]["roughness"], coat=MATERIAL["knob"]["coat"])
 SLOT = mat("slot", "#fafafa", rough=0.35)
-GRILLE = mat("grille", BODY_COLORS["grille"], rough=0.9)
 LED = mat("led", DESIGN["color"]["light"]["off"], rough=0.4)  # lit by the app
 SCREEN = mat("screen", "#000000", rough=0.55)  # drawn by the app
 
@@ -598,110 +597,46 @@ def knurl(name, cx, cy, r, z0, z1, material, ridges=72, depth=0.03):
     return o
 
 
-# ---------- settings edge: a row of keys on the front wall, made and spaced exactly like the top keys ----------
+# ---------- settings edge: four keys side by side in one dark well, under STOP and PLAY ----------
+# Made like the top keys and spaced by the same gap; the name is lit when the setting is on.
 FRONT = -H / 2
 with open(os.path.join(HERE, "controls.json"), encoding="utf-8") as file:
     SETTINGS = {k: v for k, v in __import__("json").load(file)["settings"].items() if not k.startswith("$")}
+SETTING = SHAPE["settings"]
+SWITCH_FONT = SHAPE["back"]["labelFont"]
 
 
-def on_front(shape, x=0.0, z=WALL_MID, out=0.0):
-    """Stands a flat shape built around the origin on the front wall, facing out: its +Z points out of the wall."""
-
-    def placed(z0, z1):
-        o = shape(z0, z1)
-        bpy.context.view_layer.update()
-        o.matrix_world = mathutils.Matrix.Translation((x * M, (FRONT - out) * M, z * M)) @ mathutils.Matrix.Rotation(math.radians(90), 4, "X") @ o.matrix_world
-        return o
-
-    return placed
+def on_wall(o, x, z=WALL_MID):
+    """Stands something built flat around the origin on the front wall; its +Z points out of the wall."""
+    bpy.context.view_layer.update()
+    o.matrix_world = mathutils.Matrix.Translation((x * M, FRONT * M, z * M)) @ mathutils.Matrix.Rotation(math.radians(90), 4, "X") @ o.matrix_world
+    return o
 
 
-def front_block(name, x, w, h, inward, outward, material, corner, edge=0.0):
+def wall_block(name, x, w, h, inward, outward, material, corner, edge=0.0):
     """A rounded block on the front wall: w by h across its face, from `inward` behind the wall to `outward` in front."""
     o = prism(name, -w / 2, -h / 2, w / 2, h / 2, -inward, outward, material, corner=corner, edge=edge, edge_segments=8)
-    o.rotation_euler = (math.radians(90), 0, 0)
-    o.location = (x * M, FRONT * M, WALL_MID * M)
-    return o
+    return on_wall(o, x)
 
 
-# Each setting is a rocker, flush with the wall: one half lies level, the other stands out and shows its red side.
-# It is built bent at the middle, both ends out by the same angle; the app tilts it one way or the other.
-ROCKER = SHAPE["rocker"]
-SWITCH_FONT = SHAPE["back"]["labelFont"]
-BEND = math.radians(ROCKER["bend"])
-cuts = []
-
-
-def wall_print(words, x, z, size, ink, align="CENTER"):
-    shape = on_front(lambda z0, z1: solid_text(words, 0, 0, size, z0, z1, align=align, bold=False, typeface=SWITCH_FONT), x=x, z=z)
-    cuts.append(shape(-ENGRAVE * 0.6, 1))
-    paint = shape(-ENGRAVE * 0.6 - 0.003, -SHAPE["engraveLip"] * 0.6)
-    paint.data.materials.clear()
-    paint.data.materials.append(ink)
-    remember("frame", paint)
-
-
-def stand(o, x):
-    """Puts something built flat around the origin on the front wall, facing out."""
-    o.matrix_world = mathutils.Matrix.Translation((x * M, FRONT * M, WALL_MID * M)) @ mathutils.Matrix.Rotation(math.radians(90), 4, "X") @ o.matrix_world
-    return o
-
-
-def rocker(name, x):
-    w, h, low = ROCKER["width"], ROCKER["height"], ROCKER["deep"]
-    r, seg = h / 2, 24
-    right = [(w / 2 - r + r * math.cos(a), r * math.sin(a)) for a in (math.radians(-90 + 180 * i / seg) for i in range(seg + 1))]
-    outline = [(0, -r)] + right + [(0, r)] + [(-px, -py) for px, py in right]
-    mesh = bpy.data.meshes.new(name)
-    bm = bmesh.new()
-    top = [bm.verts.new((px * M, py * M, abs(px) * math.tan(BEND) * M)) for px, py in outline]
-    foot_ring = [bm.verts.new((px * M, py * M, -low * M)) for px, py in outline]
-    n, half = len(outline), len(right) + 1
-    bm.faces.new(top[: half + 1])
-    bm.faces.new(top[half:] + top[:1])
-    for i in range(n):
-        j = (i + 1) % n
-        bm.faces.new((foot_ring[i], foot_ring[j], top[j], top[i])).material_index = 1
-    bm.faces.new(list(reversed(foot_ring))).material_index = 1
-    bm.to_mesh(mesh)
-    bm.free()
-    o = bpy.data.objects.new(name, mesh)
-    bpy.context.collection.objects.link(o)
-    o.data.materials.append(KEY)
-    o.data.materials.append(PRINT_RED)
-    for poly in o.data.polygons:
-        poly.use_smooth = True
-    edge = o.modifiers.new("b", "BEVEL")
-    edge.width, edge.segments, edge.limit_method, edge.angle_limit, edge.material = 0.025 * M, 4, "ANGLE", math.radians(40), 0
-    return stand(o, x)
-
-
-for ident, spec in SETTINGS.items():
+# The well spans the right key block's five columns exactly.
+WELL_A, WELL_B = LEFT + 17 * G, LEFT + 22 * G
+KEY_H, WELL_DEEP = SETTING["height"], SETTING["well"]
+KEY_W = (WELL_B - WELL_A - 5 * GAP) / 4
+WELL_CORNER = SETTING["corner"] + GAP
+subtract(frame, wall_block("well", (WELL_A + WELL_B) / 2, WELL_B - WELL_A, KEY_H + 2 * GAP, WELL_DEEP, 1, ALU, WELL_CORNER))
+remember("frame", wall_block("well_floor", (WELL_A + WELL_B) / 2, WELL_B - WELL_A, KEY_H + 2 * GAP, WELL_DEEP + 0.02, -WELL_DEEP + 0.01, POCKET, WELL_CORNER))
+for i, (ident, spec) in enumerate(SETTINGS.items()):
     name = f"setting-{ident}"
-    x, w, h, gap = spec["x"], ROCKER["width"], ROCKER["height"], ROCKER["gap"]
-    subtract(frame, front_block("well", x, w + 2 * gap, h + 2 * gap, ROCKER["well"], 1, ALU, corner=(h / 2 + gap) * 0.99))
-    remember("frame", front_block("well_floor", x, w + 2 * gap, h + 2 * gap, ROCKER["well"] + 0.02, -ROCKER["well"] + 0.01, POCKET, corner=(h / 2 + gap) * 0.99))
-    remember(name, rocker(name, x))
-    for side, mark in zip((-1, 1), spec["marks"]):
-        # Printed on each half, lying in its slope.
-        words = solid_text(mark, 0, 0, ROCKER["markSize"], 0.001, 0.005, bold=False, typeface=SWITCH_FONT)
-        words.data.materials.clear()
-        words.data.materials.append(PRINT)
-        bpy.context.view_layer.update()
-        at = w * 0.27
-        words.matrix_world = mathutils.Matrix.Translation((side * at * M, 0, at * math.tan(BEND) * M)) @ mathutils.Matrix.Rotation(-side * BEND, 4, "Y") @ words.matrix_world
-        remember(name, stand(words, x))
-    wall_print(spec["label"], x - w / 2 - gap - 0.25, WALL_MID, ROCKER["nameSize"], PRINT_ON_METAL, align="RIGHT")
-
-for o in cuts:
-    for poly in o.data.polygons:
-        poly.use_smooth = False
-bpy.ops.object.select_all(action="DESELECT")
-for o in cuts:
-    o.select_set(True)
-bpy.context.view_layer.objects.active = cuts[0]
-bpy.ops.object.join()
-subtract(frame, bpy.context.object, overlapping=True)
+    x = WELL_A + GAP + KEY_W / 2 + i * (KEY_W + GAP)
+    remember(name, wall_block(name, x, KEY_W, KEY_H, WELL_DEEP - 0.05, SETTING["out"], KEY, corner=SETTING["corner"], edge=SETTING["edge"]))
+    words = solid_text(spec["label"], 0, 0, SETTING["nameSize"], SETTING["out"] - 0.004, SETTING["out"] + 0.004, bold=True, typeface=SWITCH_FONT)
+    words.data.materials.clear()
+    words.data.materials.append(LED)
+    light = f"led-setting-{ident}"
+    words.name = light
+    remember(light, on_wall(words, x))
+    children[light] = name
 
 
 # ---------- back panel: jacks, USB-C and power on the wall, named in red on the top edge ----------
@@ -1009,21 +944,7 @@ bpy.ops.object.transform_apply(scale=True)
 plane.data.materials.append(SCREEN)
 remember("screen", plane)
 
-spk, info = cap(17, 0, 5, 4, name="speaker")
-hx0, hy0, hx1, hy1, hcx, hcy = info
-holes = []
-for i in range(15):
-    for j in range(11):
-        holes.append(cylinder("h", hcx - 7 * 0.27 + i * 0.27, hcy - 5 * 0.27 + j * 0.27, 0.075, CAP_Z - 0.4, CAP_Z + 1, CAP, edge=0, verts=16))
-bpy.ops.object.select_all(action="DESELECT")
-for h in holes:
-    h.select_set(True)
-bpy.context.view_layer.objects.active = holes[0]
-bpy.ops.object.join()
-subtract(spk, bpy.context.object)
-remember("speaker", prism("grille_back", hx0 + 0.3, hy0 + 0.3, hx1 - 0.3, hy1 - 0.3, FLOOR_Z + 0.1, FLOOR_Z + 0.2, GRILLE, corner=0.2, edge=0))
-
-meter_cap, meter = cap(17, 4, 5, 2, name="meter")
+meter_cap, meter = cap(17, 0, 5, 2, name="meter")
 mx0, my0, mx1, my1, mcx, mcy = meter
 for row, dy in enumerate((0.2, -0.2)):
     for i in range(9):
@@ -1036,37 +957,46 @@ knob("speed", 5, 6, 4, "SPEED")
 knob("pitch", 9, 6, 4, "PITCH")
 knob("space", 13, 6, 4, "SPACE")
 
-key("sounds", 0, 6, 2.5, 2, "SOUNDS", dot=NAVY, second="PROJECTS")
+key("sounds", 0, 6, 2.5, 2, "SOUNDS", dot=NAVY)
 key("sample", 2.5, 6, 2.5, 2, "SAMPLE", dot=RED)
 key("chop", 0, 8, 2.5, 2, "CHOP", dot=GREEN)
 key("pad", 2.5, 8, 2.5, 2, "PAD", light=True, second="LOOP")
 key("steps", 0, 10, 2.5, 2, "STEPS")
 key("mix", 2.5, 10, 2.5, 2, "MIX", second="MASTER")
 
-# A metal module: a thin slot, a metal cap, three lights that show the level.
-fad, fad_info = cap(0, 12, 5, 8, material=SATIN, name="fader_plate")
+# A slim metal module: a thin slot, a metal cap, three lights that show the level.
+fad, fad_info = cap(0, 12, 2.5, 8, material=SATIN, name="fader_plate")
 fx0, fy0, fx1, fy1, fcx, fcy = fad_info
 SLOT_BOTTOM, SLOT_TOP = fy0 + 1.4, fy1 - 0.6
 subtract(fad, prism("slot_cut", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, CAP_Z - 0.3, CAP_Z + 1, CAP, corner=0.075, edge=0))
 remember("fader_plate", prism("slot_floor", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, CAP_Z - 0.31, CAP_Z - 0.29, POCKET, corner=0.075, edge=0))
-engrave(fad, "fader_plate", lambda z0, z1: solid_text("PAD VOLUME", fcx, fy0 + 0.4, 0.25, z0, z1), PRINT_ON_METAL)
-for i, dx in enumerate((-0.38, 0.0, 0.38)):
+engrave(fad, "fader_plate", lambda z0, z1: solid_text("PAD LEVEL", fcx, fy0 + 0.4, 0.2, z0, z1), PRINT_ON_METAL)
+for i, dx in enumerate((-0.3, 0.0, 0.3)):
     led("fader_plate", f"led-level-{i}", fcx + dx, fy0 + 0.95, r=0.1)
 # The cap sits at the bottom of its travel; the app moves it up by the pad's volume.
 travel_bottom = SLOT_BOTTOM + 0.35
-remember("fader-cap", prism("fader-cap", fcx - 1.0, travel_bottom - 0.35, fcx + 1.0, travel_bottom + 0.35, CAP_Z + 0.05, CAP_Z + 0.55, SATIN, corner=0.34, edge=0.16, edge_segments=8))
+remember("fader-cap", prism("fader-cap", fcx - 0.8, travel_bottom - 0.35, fcx + 0.8, travel_bottom + 0.35, CAP_Z + 0.05, CAP_Z + 0.55, SATIN, corner=0.34, edge=0.16, edge_segments=8))
 
-key("shift", 0, 20, 2.5, 2, "SHIFT", light=True)
-key("song", 2.5, 20, 2.5, 2, "SONG", second="EXPORT")
+# Beside the fader: the song, then what works on it.
+key("song", 2.5, 12, 2.5, 2, "SONG")
+key("seq", 2.5, 14, 2.5, 2, "SEQ", second="NEW")
+key("copy", 2.5, 16, 2.5, 2, "COPY", light=True)
+key("click", 2.5, 18, 2.5, 2, "CLICK", light=True)
+key("shift", 0, 20, 5, 2, "SHIFT", light=True)
 
+# Right block, a row per job: effects, how hard, what the pads play, timing.
+key("fx", 17, 2, 2.5, 2, "XY FX", light=True)
+key("auto", 19.5, 2, 2.5, 2, "AUTO", light=True, second="CLEAR")
+key("full", 17, 4, 2.5, 2, "FULL LEVEL", light=True)
+key("levels", 19.5, 4, 2.5, 2, "16 LEVELS", light=True)
 key("bank", 17, 6, 2.5, 2, "BANK", light=True)
-key("repeat", 19.5, 6, 2.5, 2, "REPEAT", light=True, second="SNAP")
-key("levels", 17, 8, 2.5, 2, "LEVELS", light=True)
-key("notes", 19.5, 8, 2.5, 2, "NOTES", light=True, second="CHORDS")
+key("notes", 19.5, 6, 2.5, 2, "NOTES", light=True, second="CHORDS")
+key("repeat", 17, 8, 2.5, 2, "REPEAT", light=True)
+key("tc", 19.5, 8, 2.5, 2, "TC", light=True, second="SWING")
 knob("select", 17, 10, 5, "SELECT · PUSH", small=True, push=True)
 key("mute", 17, 15, 2.5, 2, "MUTE", light=True, second="SOLO")
-key("erase", 19.5, 15, 2.5, 2, "ERASE", light=True, second="COPY")
-key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True, second="CLICK")
+key("erase", 19.5, 15, 2.5, 2, "ERASE", light=True)
+key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True)
 key("overdub", 19.5, 17, 2.5, 2.5, "OVERDUB", light=True, glyph=dub_glyph)
 key("stop", 17, 19.5, 2.5, 2.5, "STOP", glyph=stop_glyph)
 key("play", 19.5, 19.5, 2.5, 2.5, "PLAY", light=True, glyph=play_glyph, second="PREVIEW")

@@ -20,6 +20,7 @@ use crate::device::camera::Pose;
 use crate::device::model::Model;
 use crate::device::render::{PartState, Placement, Renderer, gpu};
 use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME};
+use crate::menu::{Action, Bar};
 use crate::project::store;
 use crate::screen;
 
@@ -119,6 +120,7 @@ const PAD_KEYS: [KeyCode; 16] = [
 enum Event {
     Wake,
     Painted,
+    Menu(Action),
 }
 
 struct Picture {
@@ -150,6 +152,7 @@ struct Desk {
     model: Option<Model>,
     proxy: EventLoopProxy<Event>,
     shown: Option<Shown>,
+    bar: Option<Bar>,
     painting: bool,
     dirty: bool,
     seen: Option<usize>,
@@ -197,13 +200,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.feel = prefs.settings[1];
     app.bright = prefs.settings[2];
     app.light = prefs.settings[3];
-    let mut model = Model::load()?;
+    let model = Model::load()?;
     let mut desk = Desk {
         app,
-        stage: Stage::new(&mut model),
+        stage: Stage::new(&model),
         model: Some(model),
         proxy,
         shown: None,
+        bar: None,
         painting: false,
         dirty: true,
         seen: None,
@@ -242,6 +246,14 @@ impl ApplicationHandler<Event> for Desk {
                 .with_title_hidden(true)
                 .with_fullsize_content_view(true)
         };
+        let proxy = std::sync::Mutex::new(self.proxy.clone());
+        let bar = Bar::new(move |action| {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(Event::Menu(action));
+            }
+        });
+        bar.list(&self.app.projects());
+        self.bar = Some(bar);
         let opened = events.create_window(looks).map(Arc::new);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         // macOS only gives out a window's surface on the main thread.
@@ -267,14 +279,17 @@ impl ApplicationHandler<Event> for Desk {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
+    fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
+        if let Event::Menu(action) = event {
+            self.menu(events, action);
+        }
         if matches!(event, Event::Painted) {
             if let Some(shown) = self.shown.as_ref().filter(|_| self.painting) {
                 shown.window.set_visible(true);
             }
             self.painting = false;
         }
-        self.dirty |= matches!(event, Event::Wake);
+        self.dirty |= matches!(event, Event::Wake | Event::Menu(_));
         self.frame();
     }
 
@@ -321,7 +336,7 @@ impl ApplicationHandler<Event> for Desk {
                 event,
                 is_synthetic: false,
                 ..
-            } => self.key(events, &event),
+            } => self.key(&event),
             // Nothing stays held when you look away.
             WindowEvent::Focused(false) => {
                 self.mouse_up();
@@ -355,6 +370,26 @@ impl ApplicationHandler<Event> for Desk {
 }
 
 impl Desk {
+    fn menu(&mut self, events: &ActiveEventLoop, action: Action) {
+        match action {
+            Action::NewProject => self.app.choose_project(0),
+            Action::OpenProject(row) => self.app.choose_project(row),
+            Action::AddSounds => self.choose_file(),
+            Action::Save => {
+                self.app.save();
+                self.app.say("Saved");
+            }
+            Action::Export => self.app.export(),
+            Action::ShowFolder => self.app.port("usb"),
+            Action::Undo => self.app.undo(true),
+            Action::Redo => self.app.undo(false),
+            Action::Quit => events.exit(),
+        }
+        if let Some(bar) = &self.bar {
+            bar.list(&self.app.projects());
+        }
+    }
+
     fn now(&self) -> f64 {
         self.start.elapsed().as_secs_f64()
     }
@@ -470,18 +505,16 @@ impl Desk {
     }
 
     /// Something pressed on a wall of the device.
-    fn wall(&mut self, control: Control, touch: Touch, events: Option<&ActiveEventLoop>) {
+    fn wall(&mut self, control: Control, events: Option<&ActiveEventLoop>) {
         match control {
             Control::Setting(which) => {
-                let on = touch.at.x > 0.5;
-                if on != self.app.setting(which) {
-                    self.app.set_setting(which, on);
-                    self.app.touch(Sound::KeyDown);
-                    if self.app.feel {
-                        haptic();
-                    }
-                    Prefs::of(&self.app).save();
+                let on = !self.app.setting(which);
+                self.app.set_setting(which, on);
+                self.app.touch(Sound::KeyDown);
+                if self.app.feel {
+                    haptic();
                 }
+                Prefs::of(&self.app).save();
             }
             Control::Port(port) if PORTS[port] == "power" => {
                 if let Some(events) = events {
@@ -528,7 +561,7 @@ impl Desk {
                     self.choose_file();
                 }
             }
-            Control::Setting(_) | Control::Port(_) => self.wall(control, touch, Some(events)),
+            Control::Setting(_) | Control::Port(_) => self.wall(control, Some(events)),
             Control::Knob(_) | Control::Fader => {}
         }
         if matches!(control, Control::Knob(_) | Control::Fader) {
@@ -678,18 +711,13 @@ impl Desk {
 
     // ---------- keyboard ----------
 
-    fn key(&mut self, events: &ActiveEventLoop, event: &KeyEvent) {
+    fn key(&mut self, event: &KeyEvent) {
         let PhysicalKey::Code(code) = event.physical_key else {
             return;
         };
         let down = event.state == ElementState::Pressed;
+        // Command keys belong to the menu bar.
         if self.modifiers.super_key() {
-            match code {
-                KeyCode::KeyQ | KeyCode::KeyW if down => events.exit(),
-                KeyCode::KeyO if down && !event.repeat => self.choose_file(),
-                KeyCode::KeyZ | KeyCode::KeyY if down => self.app.press(Key::Undo),
-                _ => {}
-            }
             return;
         }
         if let Some(pad) = PAD_KEYS.iter().position(|key| *key == code) {
@@ -729,6 +757,13 @@ impl Desk {
             KeyCode::KeyN => Key::Notes,
             KeyCode::KeyM => Key::Mute,
             KeyCode::Backspace => Key::Erase,
+            KeyCode::BracketLeft => Key::Fx,
+            KeyCode::BracketRight => Key::Auto,
+            KeyCode::Semicolon => Key::Full,
+            KeyCode::Quote => Key::Tc,
+            KeyCode::Comma => Key::Seq,
+            KeyCode::Slash => Key::Copy,
+            KeyCode::Backquote => Key::Click,
             _ => return self.knob_key(code, down, event.repeat),
         };
         if !event.repeat {

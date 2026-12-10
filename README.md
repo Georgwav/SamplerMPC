@@ -11,7 +11,7 @@ PADS        16 × 8 banks, 8 layers each
 STEMS       any song into vocals, drums, bass, other
 SEQUENCER   960 ppq, swing, chance, rolls, knob recording
 NOTES       scales, chords, arpeggio
-EFFECTS     7 per pad, shared echo, master filter
+EFFECTS     7 per pad, shared echo, master filter, XY pad
 APP         native, 17 MB, silent when idle
 ```
 

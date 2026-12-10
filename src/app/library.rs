@@ -426,8 +426,8 @@ impl App {
         self.say(format!("{} is open", self.project.name));
     }
 
-    /// A new one, the ones you have, and old ones that can be brought over.
-    pub(super) fn projects(&self) -> Vec<(String, String, Option<PathBuf>)> {
+    /// A new one, the ones you have, and old ones that can be brought over: name, note, folder.
+    pub fn projects(&self) -> Vec<(String, String, Option<PathBuf>)> {
         let mut rows = vec![("New project".to_owned(), String::new(), None)];
         rows.extend(store::all(&self.home).into_iter().map(|path| {
             let name = path
@@ -443,7 +443,7 @@ impl App {
         rows
     }
 
-    pub(super) fn choose_project(&mut self, row: usize) {
+    pub fn choose_project(&mut self, row: usize) {
         match self.projects().into_iter().nth(row) {
             Some((_, note, Some(path))) if note == "from BeatPad" => {
                 self.say("Bringing it over. Your old project stays as it is");
@@ -483,7 +483,7 @@ impl App {
     // ---------- export ----------
 
     /// Writes the song, or this sequence if there is none, as a mix and pad by pad.
-    pub(super) fn export(&mut self) {
+    pub fn export(&mut self) {
         let pattern = pattern::song(&self.project, self.rate).unwrap_or_else(|| {
             pattern::sequence(&self.project, self.sequence(), self.rate, false, &[])
         });

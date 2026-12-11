@@ -31,10 +31,15 @@ pub struct Pose {
 impl Pose {
     /// For a device of this size, standing in the middle of the table.
     pub fn of(view: View, size: Vec3, screen: (Vec3, Vec3), aspect: f32) -> Self {
-        let wall = |side: f32| Self {
-            eye: Vec3::new(0.0, 0.15, side * (size.z / 2.0 + 0.42)),
-            target: Vec3::new(0.0, 0.0085, side * size.z / 4.0),
-            up: Vec3::Y,
+        // Straight on at a wall, standing back far enough for its whole width.
+        let wall = |side: f32| {
+            let reach =
+                (size.x * MARGIN / aspect / (2.0 * (FOV.to_radians() / 2.0).tan())).max(0.42);
+            Self {
+                eye: Vec3::new(0.0, reach * 0.36, side * (size.z / 2.0 + reach)),
+                target: Vec3::new(0.0, 0.0085, side * size.z / 4.0),
+                up: Vec3::Y,
+            }
         };
         match view {
             View::Top => over(Vec3::ZERO, size, MARGIN, aspect),

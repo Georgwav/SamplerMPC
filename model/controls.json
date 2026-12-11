@@ -42,16 +42,16 @@
   },
   "settings": {
     "sounds": {
-      "label": "SOUNDS"
+      "label": "CLICKS"
     },
     "feel": {
-      "label": "FEEL"
+      "label": "HAPTICS"
     },
     "lights": {
-      "label": "LIGHTS"
+      "label": "BRIGHT"
     },
     "screen": {
-      "label": "SCREEN"
+      "label": "DAY"
     }
   }
 }

@@ -7,6 +7,7 @@
       "keyAccent": "#AE1F2C",
       "printOnAccent": "#F3EFE6",
       "printOnMetal": "#E9E7E1",
+      "graphite": "#2A2B2E",
       "frame": "#A9ABAF",
       "pocket": "#1C1D20",
       "knob": "#F2F2F2",
@@ -257,16 +258,19 @@
       }
     },
     "settings": {
-      "$comment": "The settings on the front wall: four low keys in one dark well under STOP and PLAY. cm.",
-      "height": 0.72,
-      "corner": 0.16,
-      "edge": 0.05,
+      "$comment": "The settings on the front wall: slim graphite keys, each in its own pocket, one under each pad column. cm.",
+      "width": 2.3,
+      "height": 0.66,
+      "out": 0.14,
+      "gap": 0.06,
+      "corner": 0.12,
+      "edge": 0.045,
       "draft": 0.02,
-      "well": 0.45,
-      "out": 0.06,
-      "nameSize": 0.15,
-      "lightWidth": 0.42,
-      "lightHeight": 0.06
+      "lightWidth": 0.56,
+      "lightHeight": 0.055,
+      "lightFromTop": 0.15,
+      "nameY": -0.09,
+      "nameSize": 0.13
     }
   },
   "material": {

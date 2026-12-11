@@ -49,6 +49,9 @@ const LIGHT: Feel = Feel {
 const TAP: f64 = 0.045;
 /// How far the fader slides, in metres.
 const SLIDE: f32 = 0.0541;
+/// How deep the rims are that lead down to the front wall and round to the back (m).
+const FRONT_RIM: f32 = 0.016;
+const BACK_RIM: f32 = 0.01;
 /// Clicks this far outside a control still count as on it.
 const MARGIN: f32 = 0.001;
 const SWEEP: f32 = PI * 5.0 / 3.0;
@@ -130,6 +133,8 @@ pub struct Stage {
     screen: (Vec3, Vec3),
     /// Steps Select has been turned; it goes round for ever.
     pub selected: i32,
+    /// The body's own extent, without the knobs and jacks standing off it.
+    frame: (Vec3, Vec3),
 }
 
 fn key(name: &str) -> Option<Key> {
@@ -206,10 +211,10 @@ pub fn help(control: Control) -> &'static str {
         Control::Knob(_) => "Drag up or down. The screen names what it changes",
         Control::Fader => "PAD LEVEL: how loud the selected pad is",
         Control::Screen => "Click a row to choose it",
-        Control::Setting(0) => "SOUNDS: clicks when you touch the device",
-        Control::Setting(1) => "FEEL: the trackpad answers the knobs",
-        Control::Setting(2) => "LIGHTS: full or dim",
-        Control::Setting(_) => "SCREEN: light or dark",
+        Control::Setting(0) => "CLICKS: the device clicks when you touch it",
+        Control::Setting(1) => "HAPTICS: the trackpad ticks as knobs turn",
+        Control::Setting(2) => "BRIGHT: lights full, or dimmed when off",
+        Control::Setting(_) => "DAY: a light screen, or dark when off",
         Control::Port(_) => "Shows what is connected",
     }
 }
@@ -313,6 +318,11 @@ impl Stage {
             max: model.max,
             screen,
             selected: 0,
+            frame: model
+                .parts
+                .iter()
+                .find(|part| part.name == "frame")
+                .map_or((model.min, model.max), |part| (part.min, part.max)),
         }
     }
 
@@ -377,16 +387,41 @@ impl Stage {
     }
 
     /// What is under a point of the window, given from 0 to 1 across and down.
-    pub fn touch(&self, pose: &Pose, aspect: f32, point: Vec2) -> Option<Touch> {
+    /// The ray under a point of the window, in the device's own frame however it is held.
+    fn ray(&self, pose: &Pose, aspect: f32, point: Vec2) -> (Vec3, Vec3) {
         let back = pose.matrix(aspect).inverse();
         let place =
             |depth| back.project_point3(Vec3::new(point.x * 2.0 - 1.0, 1.0 - point.y * 2.0, depth));
-        // Into the device's own frame, however it is held.
         let into = self.world().inverse();
-        let (from, way) = (
+        (
             into.transform_point3(place(0.0)),
             into.transform_vector3(place(1.0) - place(0.0)).normalize(),
-        );
+        )
+    }
+
+    /// The wall a click on the rim leads to: the strip below the pads goes down to the
+    /// settings on the front, the strip along the back round to the connections.
+    pub fn rim(&self, pose: &Pose, aspect: f32, point: Vec2) -> Option<View> {
+        let (from, way) = self.ray(pose, aspect, point);
+        let (min, max) = self.frame;
+        let a = (min - from) / way;
+        let b = (max - from) / way;
+        let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());
+        if enter > leave || leave <= 0.0 {
+            return None;
+        }
+        let spot = from + way * enter;
+        if spot.z > max.z - FRONT_RIM {
+            Some(View::Front)
+        } else if spot.z < min.z + BACK_RIM {
+            Some(View::Back)
+        } else {
+            None
+        }
+    }
+
+    pub fn touch(&self, pose: &Pose, aspect: f32, point: Vec2) -> Option<Touch> {
+        let (from, way) = self.ray(pose, aspect, point);
         let hit = |target: &Target| {
             let margin = Vec3::new(MARGIN, 0.0, MARGIN);
             let a = (target.min - margin - from) / way;
@@ -685,6 +720,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_rims_lead_down_to_the_front_and_round_to_the_back() {
+        let stage = Stage::new(&Model::load().unwrap());
+        let pose = stage.pose(View::Top, 1.6);
+        let (min, max) = stage.frame;
+        let at = |z: f32| {
+            let shown = (pose.matrix(1.6) * stage.world()).project_point3(Vec3::new(0.0, max.y, z));
+            Vec2::new(shown.x + 1.0, 1.0 - shown.y) / 2.0
+        };
+        assert_eq!(stage.rim(&pose, 1.6, at(max.z - 0.006)), Some(View::Front));
+        assert_eq!(stage.rim(&pose, 1.6, at(min.z + 0.004)), Some(View::Back));
+        assert_eq!(stage.rim(&pose, 1.6, at(0.0)), None);
     }
 
     #[test]

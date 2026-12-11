@@ -122,10 +122,10 @@ fn note(scale: usize, step: usize) -> i8 {
 }
 
 const SETTINGS: [(&str, [&str; 2]); 4] = [
-    ("SOUNDS", ["off", "on"]),
-    ("FEEL", ["off", "on"]),
-    ("LIGHTS", ["dim", "full"]),
-    ("SCREEN", ["dark", "light"]),
+    ("CLICKS", ["off", "on"]),
+    ("HAPTICS", ["off", "on"]),
+    ("BRIGHT", ["off", "on"]),
+    ("DAY", ["off", "on"]),
 ];
 
 pub struct App {
@@ -421,7 +421,7 @@ impl App {
         self.changed = true;
     }
 
-    /// The four settings on the front: sounds, feel, lights, screen.
+    /// The four settings on the front: clicks, haptics, bright, day.
     pub fn setting(&self, which: usize) -> bool {
         match which {
             0 => self.touch_sounds,

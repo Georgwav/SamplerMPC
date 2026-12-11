@@ -16,7 +16,7 @@ use winit::window::{CursorIcon, Window, WindowId};
 use crate::app::{App, Key, Screen, worker::Wake};
 use crate::audio::output::Output;
 use crate::audio::touch::Touch as Sound;
-use crate::device::camera::Pose;
+use crate::device::camera::{Pose, View};
 use crate::device::model::Model;
 use crate::device::render::{PartState, Placement, Renderer, gpu};
 use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help};
@@ -529,6 +529,14 @@ impl Desk {
 
     fn mouse_down(&mut self, events: &ActiveEventLoop) {
         let Some(touch) = self.under() else {
+            // The rim below the pads leads down to the settings, the back rim round to the jacks.
+            if !self.stage.hand.up()
+                && let Some((size, aspect, pose)) = self.view()
+                && let Some(wall) = self.stage.rim(&pose, aspect, self.pointer / size)
+            {
+                self.stage.look(wall, aspect);
+                return;
+            }
             // Off the controls: take the device up and turn it.
             if !self.stage.hand.up() {
                 self.stage.pick_up(self.aspect());
@@ -542,6 +550,20 @@ impl Desk {
             return;
         };
         let control = touch.control;
+        // A wall's controls are reached by going there first; using the top brings the camera back up.
+        let wall = match control {
+            Control::Setting(_) => Some(View::Front),
+            Control::Port(_) => Some(View::Back),
+            _ => None,
+        };
+        let seen = self.stage.view();
+        if !self.stage.hand.up() && wall.is_some_and(|wall| wall != seen) {
+            self.stage.look(wall.unwrap_or(View::Top), self.aspect());
+            return;
+        }
+        if wall.is_none() && matches!(seen, View::Front | View::Back) {
+            self.stage.look(View::Top, self.aspect());
+        }
         let twice = self
             .last_click
             .is_some_and(|(last, at)| last == control && at.elapsed() < DOUBLE_CLICK);
@@ -722,6 +744,13 @@ impl Desk {
         // Command keys belong to the menu bar.
         if self.modifiers.super_key() {
             return;
+        }
+        // Any key brings the camera back up from a wall; Escape does only that.
+        if down && matches!(self.stage.view(), View::Front | View::Back) {
+            self.stage.look(View::Top, self.aspect());
+            if code == KeyCode::Escape {
+                return;
+            }
         }
         if let Some(pad) = PAD_KEYS.iter().position(|key| *key == code) {
             if !event.repeat {

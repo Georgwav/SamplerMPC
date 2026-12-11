@@ -599,8 +599,7 @@ def knurl(name, cx, cy, r, z0, z1, material, ridges=72, depth=0.03):
     return o
 
 
-# ---------- settings edge: four keys side by side in one dark well, under STOP and PLAY ----------
-# Made like the top keys and spaced by the same gap; the name is lit when the setting is on.
+# ---------- settings edge: four graphite keys, one under each pad column ----------
 FRONT = -H / 2
 with open(os.path.join(HERE, "controls.json"), encoding="utf-8") as file:
     SETTINGS = {k: v for k, v in __import__("json").load(file)["settings"].items() if not k.startswith("$")}
@@ -621,18 +620,17 @@ def wall_block(name, x, w, h, inward, outward, material, corner, edge=0.0):
     return on_wall(o, x)
 
 
-# The well spans the right key block's five columns exactly. Each key is low and flat, a light
-# window over its name, so the row reads like the keys on top turned to face you.
-WELL_A, WELL_B = LEFT + 17 * G, LEFT + 22 * G
-KEY_H, WELL_DEEP = SETTING["height"], SETTING["well"]
-KEY_W = (WELL_B - WELL_A - 5 * GAP) / 4
-WELL_CORNER = SETTING["corner"] + GAP
-subtract(frame, wall_block("well", (WELL_A + WELL_B) / 2, WELL_B - WELL_A, KEY_H + 2 * GAP, WELL_DEEP, 1, ALU, WELL_CORNER))
-remember("frame", wall_block("well_floor", (WELL_A + WELL_B) / 2, WELL_B - WELL_A, KEY_H + 2 * GAP, WELL_DEEP + 0.02, -WELL_DEEP + 0.01, POCKET, WELL_CORNER))
+# One slim graphite key under each pad column, each standing in its own pocket in the wall:
+# a slim light along the top that glows red when the setting is on, the name under it.
+KW, KH, KEY_OUT = SETTING["width"], SETTING["height"], SETTING["out"]
+GAP_W, KEY_CORNER = SETTING["gap"], SETTING["corner"]
+LW, LH = SETTING["lightWidth"], SETTING["lightHeight"]
+LIGHT_Y = KH / 2 - SETTING["lightFromTop"]
+GRAPHITE = mat("graphite", BODY_COLORS["graphite"], rough=0.5, bump=0.06)
 
 
 def face_cut(target, group, shape, fill, x, top, depth):
-    """Carves shape(z0, z1), built flat around the origin, into a key's face on the wall and fills it."""
+    """Carves shape(z0, z1), built flat around the origin, into a face on the wall and fills it."""
     cutter = on_wall(shape(top - depth, top + 1), x)
     paint = on_wall(shape(top - depth - 0.003, top - SHAPE["engraveLip"] * 0.5), x)
     for o in (cutter, paint):
@@ -644,18 +642,20 @@ def face_cut(target, group, shape, fill, x, top, depth):
     return remember(group, paint)
 
 
-FACE = SETTING["out"]
-LW, LH = SETTING["lightWidth"], SETTING["lightHeight"]
 for i, (ident, spec) in enumerate(SETTINGS.items()):
     name = f"setting-{ident}"
-    x = WELL_A + GAP + KEY_W / 2 + i * (KEY_W + GAP)
-    body = prism(name, -KEY_W / 2, -KEY_H / 2, KEY_W / 2, KEY_H / 2, -(WELL_DEEP - 0.05), FACE, KEY, corner=SETTING["corner"], edge=SETTING["edge"], edge_segments=6, draft=SETTING["draft"])
+    x = LEFT + (5 + 3 * i + 1.5) * G
+    # The pocket, its floor dark.
+    pocket_w, pocket_h = KW + 2 * GAP_W, KH + 2 * GAP_W
+    subtract(frame, wall_block(f"socket-{ident}", x, pocket_w, pocket_h, 0.4, 1, ALU, KEY_CORNER + GAP_W), overlapping=True)
+    remember("frame", wall_block(f"socket_floor-{ident}", x, pocket_w, pocket_h, 0.42, -0.39, POCKET, KEY_CORNER + GAP_W))
+    body = prism(name, -KW / 2, -KH / 2, KW / 2, KH / 2, -0.35, KEY_OUT, GRAPHITE, corner=KEY_CORNER, edge=SETTING["edge"], edge_segments=6, draft=SETTING["draft"])
     remember(name, on_wall(body, x))
-    face_cut(body, name, lambda z0, z1, spec=spec: solid_text(spec["label"], 0, -0.08, SETTING["nameSize"], z0, z1, typeface=SWITCH_FONT), PRINT, x, FACE, ENGRAVE * 0.6)
-    face_cut(body, name, lambda z0, z1: prism("slot", -LW / 2 - 0.02, KEY_H / 2 - 0.2 - LH / 2 - 0.02, LW / 2 + 0.02, KEY_H / 2 - 0.2 + LH / 2 + 0.02, z0, z1, KEY, corner=LH / 2 + 0.02, edge=0), POCKET, x, FACE, 0.05)
+    face_cut(body, name, lambda z0, z1, spec=spec: solid_text(spec["label"], 0, SETTING["nameY"], SETTING["nameSize"], z0, z1), PRINT_ON_METAL, x, KEY_OUT, ENGRAVE * 0.6)
+    face_cut(body, name, lambda z0, z1: prism("slot", -LW / 2 - 0.02, LIGHT_Y - LH / 2 - 0.02, LW / 2 + 0.02, LIGHT_Y + LH / 2 + 0.02, z0, z1, KEY, corner=LH / 2 + 0.02, edge=0), POCKET, x, KEY_OUT, 0.05)
     light = f"led-setting-{ident}"
-    bar = prism(light, -LW / 2, KEY_H / 2 - 0.2 - LH / 2, LW / 2, KEY_H / 2 - 0.2 + LH / 2, FACE - 0.045, FACE - 0.01, LED, corner=LH / 2 * 0.98, edge=0.006, edge_segments=2)
-    remember(light, on_wall(bar, x))
+    lamp = prism(light, -LW / 2, LIGHT_Y - LH / 2, LW / 2, LIGHT_Y + LH / 2, KEY_OUT - 0.045, KEY_OUT - 0.012, LED, corner=LH / 2 * 0.98, edge=0.008, edge_segments=2)
+    remember(light, on_wall(lamp, x))
     children[light] = name
 
 

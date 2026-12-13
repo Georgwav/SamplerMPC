@@ -11,6 +11,10 @@ const EDGE: f32 = 44.0;
 const TOP: f32 = 112.0;
 const BOTTOM: f32 = 376.0;
 pub const ROWS: usize = 4;
+/// The zoom button in the top right corner.
+const ZOOM: [f32; 4] = [WIDTH - EDGE - 72.0, 18.0, 72.0, 72.0];
+/// Where the three values start, down to the bottom.
+const DIALS_TOP: f32 = 452.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
@@ -21,6 +25,12 @@ pub struct Page {
     /// What to do next, always.
     pub hint: String,
     pub light: bool,
+    /// The title leads back: not on Home.
+    pub back: bool,
+    /// The camera is down over the screen.
+    pub zoomed: bool,
+    /// Where the pointer rests on the screen, 0 to 1 across and down.
+    pub pointer: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,9 +93,9 @@ fn rgb(hex: u32) -> Color {
 
 fn inks(light: bool) -> Inks {
     let [back, ink, dim, line, accent] = if light {
-        [0xEFEFEC, 0x111111, 0x6E6E6A, 0xD0D0CC, 0xD6303C]
+        [0xEFEFEC, 0x111111, 0x6E6E6A, 0xD0D0CC, 0xF0561D]
     } else {
-        [0x000000, 0xF2F2F2, 0x9A9DA2, 0x2E2F34, 0xE54850]
+        [0x000000, 0xF2F2F2, 0x9A9DA2, 0x2E2F34, 0xFF6A2B]
     };
     Inks {
         back: rgb(back),
@@ -97,7 +107,7 @@ fn inks(light: bool) -> Inks {
 }
 
 /// The dials' own colours, the same as the rings round the knobs.
-const DIALS: [u32; 3] = [0x6F90DC, 0x4FB582, 0xE54850];
+const DIALS: [u32; 3] = [0x6F90DC, 0x4FB582, 0xFF7A42];
 
 static TEXT: LazyLock<FontVec> = LazyLock::new(|| {
     font(
@@ -170,6 +180,26 @@ impl Canvas {
                 );
             }
         }
+    }
+
+    /// A back arrow pointing left, centred on `at`.
+    fn chevron(&mut self, (x, y): (f32, f32), size: f32, color: Color) {
+        let mut path = PathBuilder::new();
+        path.move_to(x + size * 0.5, y - size);
+        path.line_to(x - size * 0.5, y);
+        path.line_to(x + size * 0.5, y + size);
+        let Some(path) = path.finish() else { return };
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        let stroke = Stroke {
+            width: 7.0,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        self.pixels
+            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
 
     /// Writes one line with its baseline at `y`, cut short with dots if it would pass `room`.
@@ -253,22 +283,37 @@ pub fn draw(page: &Page) -> Vec<u8> {
         pixels: Pixmap::new(WIDTH as u32, HEIGHT as u32).expect("the screen has a size"),
     };
     canvas.pixels.fill(inks.back);
-    canvas.text(&page.title, (EDGE, 72.0), 58.0, inks.ink, 0.0, 720.0);
+    let hover = page.pointer.and_then(|(x, y)| spot(page, x, y));
+    // The title: with a back arrow in front of it wherever it leads back.
+    let mut title_x = EDGE;
+    if page.back {
+        if hover == Some(Spot::Title) {
+            canvas.rounded([EDGE - 18.0, 14.0, 600.0, 80.0], 20.0, inks.line, None);
+        }
+        canvas.chevron((EDGE + 14.0, 52.0), 16.0, inks.ink);
+        title_x += 50.0;
+    }
+    canvas.text(&page.title, (title_x, 72.0), 58.0, inks.ink, 0.0, 660.0);
     canvas.write(
         &DOTS,
         &page.note,
-        (WIDTH - EDGE, 72.0),
+        (ZOOM[0] - 24.0, 72.0),
         60.0,
         inks.ink,
         1.0,
-        440.0,
+        400.0,
     );
-    body(&mut canvas, &page.body, &inks);
+    zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
+    body(&mut canvas, &page.body, &inks, hover);
     canvas.text(
         &page.hint,
         (EDGE, 430.0),
         36.0,
-        inks.dim,
+        if hover == Some(Spot::Hint) {
+            inks.ink
+        } else {
+            inks.dim
+        },
         0.0,
         WIDTH - EDGE * 2.0,
     );
@@ -276,15 +321,32 @@ pub fn draw(page: &Page) -> Vec<u8> {
     for (index, dial) in page.dials.iter().enumerate() {
         let x = EDGE + column * index as f32;
         let room = column - 34.0;
-        canvas.rounded([x, 466.0, room, 7.0], 3.5, inks.line, None);
-        if dial.share > 0.0 {
+        let over = matches!(hover, Some(Spot::Dial(at, _)) if at == index);
+        let thick = if over { 12.0 } else { 7.0 };
+        let bar = 469.5 - thick / 2.0;
+        canvas.rounded([x, bar, room, thick], thick / 2.0, inks.line, None);
+        let share = dial.share.clamp(0.0, 1.0);
+        if share > 0.0 {
             canvas.rounded(
-                [x, 466.0, room * dial.share.min(1.0), 7.0],
-                3.5,
+                [x, bar, room * share, thick],
+                thick / 2.0,
                 rgb(DIALS[index]),
                 None,
             );
         }
+        // A handle to drag, for anyone who would rather not turn the knob.
+        let knob = if over { 15.0 } else { 10.0 };
+        canvas.rounded(
+            [
+                x + room * share - knob,
+                469.5 - knob,
+                knob * 2.0,
+                knob * 2.0,
+            ],
+            knob,
+            rgb(DIALS[index]),
+            None,
+        );
         canvas.text(dial.name, (x, 552.0), 36.0, inks.dim, 0.0, room * 0.5);
         canvas.write(
             &DOTS,
@@ -299,7 +361,32 @@ pub fn draw(page: &Page) -> Vec<u8> {
     canvas.pixels.take()
 }
 
-fn body(canvas: &mut Canvas, body: &Body, inks: &Inks) {
+/// The zoom button: corners pointing out to go close, in to come back.
+fn zoom(canvas: &mut Canvas, zoomed: bool, over: bool, inks: &Inks) {
+    let [x, y, w, h] = ZOOM;
+    if over {
+        canvas.rounded(ZOOM, 18.0, inks.line, None);
+    }
+    canvas.rounded(
+        [x + 4.0, y + 4.0, w - 8.0, h - 8.0],
+        16.0,
+        inks.dim,
+        Some(3.0),
+    );
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    // Four corners: out at the edge pointing in to zoom in, near the middle pointing out to come back.
+    let (reach, way) = if zoomed { (6.0, 1.0) } else { (17.0, -1.0) };
+    let arm = 11.0;
+    for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let (px, py) = (cx + sx * reach, cy + sy * reach);
+        let (ex, ey) = (px + sx * way * arm, py + sy * way * arm);
+        canvas.rect(px.min(ex) - 2.0, py - 2.0, arm + 4.0, 4.0, inks.ink);
+        canvas.rect(px - 2.0, py.min(ey) - 2.0, 4.0, arm + 4.0, inks.ink);
+    }
+}
+
+fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
+    let over = |index: usize| matches!(hover, Some(Spot::Item(at)) if at == index);
     let middle = (TOP + BOTTOM) / 2.0;
     let wide = WIDTH - EDGE * 2.0;
     match body {
@@ -321,6 +408,9 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks) {
             for cut in cuts {
                 canvas.rect(EDGE + wide * cut - 1.5, TOP, 3.0, BOTTOM - TOP, inks.accent);
             }
+            if let Some(Spot::Along(share)) = hover {
+                canvas.rect(EDGE + wide * share - 1.0, TOP, 2.0, BOTTOM - TOP, inks.dim);
+            }
         }
         Body::List { rows, at } => {
             let first = first_row(*at, rows.len());
@@ -329,6 +419,8 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks) {
                 let chosen = first + line == *at;
                 if chosen {
                     canvas.rounded([x - 18.0, y, w + 36.0, h], 16.0, inks.ink, None);
+                } else if over(first + line) {
+                    canvas.rounded([x - 18.0, y, w + 36.0, h], 16.0, inks.line, None);
                 }
                 let (ink, dim) = if chosen {
                     (inks.back, inks.back)
@@ -353,8 +445,12 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks) {
                 canvas.rounded(
                     cell,
                     14.0,
-                    if beat { inks.dim } else { inks.line },
-                    Some(3.0),
+                    if over(index) || beat {
+                        inks.dim
+                    } else {
+                        inks.line
+                    },
+                    Some(if over(index) { 6.0 } else { 3.0 }),
                 );
                 if *level > 0.0 {
                     let tall = (h - 14.0) * (0.25 + 0.75 * level);
@@ -373,6 +469,9 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks) {
         Body::Strips { strips, at } => {
             for (index, strip) in strips.iter().enumerate() {
                 let [x, y, w, h] = column(index);
+                if over(index) {
+                    canvas.rounded([x, y - 8.0, w, h + 30.0], 12.0, inks.line, None);
+                }
                 canvas.rounded([x + w * 0.3, y, w * 0.4, h], 8.0, inks.line, None);
                 if strip.used {
                     let tall = h * strip.level.clamp(0.02, 1.0);
@@ -405,6 +504,13 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks) {
     }
 }
 
+/// Where along a value's bar a point across the screen (0 to 1) falls.
+pub fn dial_share(index: usize, x: f32) -> f32 {
+    let column = (WIDTH - EDGE * 2.0) / 3.0;
+    let start = EDGE + column * index as f32;
+    ((x * WIDTH - start) / (column - 34.0)).clamp(0.0, 1.0)
+}
+
 fn first_row(at: usize, rows: usize) -> usize {
     at.saturating_sub(1).min(rows.saturating_sub(ROWS))
 }
@@ -435,6 +541,10 @@ fn column(index: usize) -> [f32; 4] {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot {
     Title,
+    /// The zoom button in the corner.
+    Zoom,
+    /// One of the three values, and where along its bar.
+    Dial(usize, f32),
     Item(usize),
     /// How far along the waveform.
     Along(f32),
@@ -445,10 +555,19 @@ pub enum Spot {
 pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
     let (x, y) = (x * WIDTH, y * HEIGHT);
     if y < TOP - 6.0 {
-        return Some(Spot::Title);
+        return Some(if x > ZOOM[0] - 16.0 {
+            Spot::Zoom
+        } else {
+            Spot::Title
+        });
+    }
+    if y >= DIALS_TOP {
+        let column = (WIDTH - EDGE * 2.0) / 3.0;
+        let index = ((x - EDGE) / column).clamp(0.0, 2.0) as usize;
+        return Some(Spot::Dial(index, dial_share(index, x / WIDTH)));
     }
     if y > BOTTOM + 8.0 {
-        return (y < 452.0).then_some(Spot::Hint);
+        return Some(Spot::Hint);
     }
     match &page.body {
         Body::List { rows, at } => {
@@ -488,6 +607,9 @@ mod tests {
             dials: [dial("Speed"), dial("Pitch"), dial("Space")],
             hint: "Play a pad".into(),
             light: false,
+            back: true,
+            zoomed: false,
+            pointer: Some((0.5, 0.5)),
         }
     }
 
@@ -503,6 +625,27 @@ mod tests {
             assert_eq!(found, Some(Spot::Item(5 + line)));
         }
         assert_eq!(spot(&page, 0.1, 0.05), Some(Spot::Title));
+        assert_eq!(spot(&page, 0.98, 0.05), Some(Spot::Zoom));
+    }
+
+    #[test]
+    fn the_values_can_be_set_by_clicking_along_their_bars() {
+        let page = page(Body::Words {
+            big: String::new(),
+            small: String::new(),
+        });
+        let column = (WIDTH - EDGE * 2.0) / 3.0;
+        for index in 0..3 {
+            let start = EDGE + column * index as f32;
+            let middle = (start + (column - 34.0) / 2.0) / WIDTH;
+            match spot(&page, middle, 0.8) {
+                Some(Spot::Dial(at, share)) => {
+                    assert_eq!(at, index);
+                    assert!((share - 0.5).abs() < 0.01, "{share}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

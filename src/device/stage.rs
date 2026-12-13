@@ -15,36 +15,47 @@ use crate::app::{App, Key, Screen};
 
 const KEY: (Feel, f64, f64) = (
     Feel {
-        stiffness: 2600.0,
-        damping: 62.0,
+        stiffness: 3400.0,
+        damping: 88.0,
     },
     0.0016,
     0.55,
 );
 const PAD: (Feel, f64, f64) = (
     Feel {
-        stiffness: 2200.0,
-        damping: 54.0,
+        stiffness: 3000.0,
+        damping: 80.0,
     },
     0.0022,
     0.7,
 );
 const KNOB: (Feel, f64, f64) = (
     Feel {
-        stiffness: 2600.0,
-        damping: 62.0,
+        stiffness: 3400.0,
+        damping: 88.0,
     },
     0.001,
     0.4,
 );
 const TURN: Feel = Feel {
-    stiffness: 900.0,
-    damping: 52.0,
+    stiffness: 1500.0,
+    damping: 70.0,
 };
 const LIGHT: Feel = Feel {
-    stiffness: 700.0,
-    damping: 46.0,
+    stiffness: 1400.0,
+    damping: 64.0,
 };
+/// A setting knob snapping round to its other side: quick, with a little overshoot.
+const TWIST: Feel = Feel {
+    stiffness: 700.0,
+    damping: 40.0,
+};
+/// How far round a setting knob's dots reach, and how many there are.
+const DIAL_SWEEP: f32 = PI * 4.0 / 3.0;
+const DOTS: usize = 7;
+/// The warm white of a lit dot.
+const DOT: Vec3 = Vec3::new(1.0, 0.78, 0.48);
+const DOT_GLOW: f32 = 1.7;
 /// A tap shorter than this still goes all the way down.
 const TAP: f64 = 0.045;
 /// How far the fader slides, in metres.
@@ -57,9 +68,9 @@ const MARGIN: f32 = 0.001;
 const SWEEP: f32 = PI * 5.0 / 3.0;
 const FLASH_DECAY: f32 = 9.0;
 
-/// Red, green, blue and white, as light.
+/// The accent orange, green, blue and white, as light.
 const COLORS: [Vec3; 4] = [
-    Vec3::new(0.80, 0.045, 0.06),
+    Vec3::new(0.95, 0.27, 0.035),
     Vec3::new(0.06, 0.55, 0.20),
     Vec3::new(0.10, 0.22, 0.85),
     Vec3::new(0.85, 0.83, 0.78),
@@ -72,9 +83,10 @@ pub const SELECT: usize = 4;
 /// REC GAIN on the back.
 pub const GAIN: usize = 5;
 pub const SETTINGS: [&str; 4] = ["sounds", "feel", "lights", "screen"];
+/// The camera: critically damped, so it arrives quickly and never swings past.
 const VIEW: Feel = Feel {
-    stiffness: 38.0,
-    damping: 12.5,
+    stiffness: 120.0,
+    damping: 22.0,
 };
 /// The connections on the back that answer a press.
 pub const PORTS: [&str; 10] = [
@@ -120,6 +132,8 @@ pub struct Stage {
     targets: Vec<Target>,
     presses: HashMap<usize, Press>,
     turns: [Spring; 6],
+    /// How far round each setting knob is, 0 off to 1 on.
+    twists: [Spring; 4],
     bright: bool,
     pub hand: Hand,
     view: View,
@@ -135,6 +149,8 @@ pub struct Stage {
     pub selected: i32,
     /// The body's own extent, without the knobs and jacks standing off it.
     frame: (Vec3, Vec3),
+    /// The setting knobs and their dots, which the front view comes close to.
+    settings: Option<(Vec3, Vec3)>,
 }
 
 fn key(name: &str) -> Option<Key> {
@@ -194,7 +210,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Overdub => "OVERDUB: records on top of what is there",
             Key::Stop => "STOP: stops. Press twice to silence everything",
             Key::Play => "PLAY: plays the sequence. SHIFT: hear the selected sound",
-            Key::Shift => "SHIFT: the red names on the keys",
+            Key::Shift => "SHIFT: the orange names on the keys",
             Key::Back => "Back",
             Key::Fx => "XY FX: hold pads to sweep the filter and echo",
             Key::Auto => "AUTO: record knob moves too. SHIFT: clear them",
@@ -301,11 +317,20 @@ impl Stage {
             .iter()
             .find(|part| part.name == "screen")
             .map_or((Vec3::ZERO, Vec3::ONE), |part| (part.min, part.max));
+        let settings = parts
+            .iter()
+            .filter(|part| {
+                part.name.starts_with("setting-") || part.name.starts_with("led-setting-")
+            })
+            .map(|part| (part.min, part.max))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         Self {
+            settings,
             parts,
             targets,
             presses,
             turns: [Spring::default(); 6],
+            twists: [Spring::default(); 4],
             bright: true,
             hand: Hand::default(),
             view: View::Top,
@@ -332,7 +357,10 @@ impl Stage {
                 (self.min + self.max) / 2.0 + Vec3::Y * self.hand.height(self.max - self.min);
             return Pose::held(centre, self.max - self.min, aspect);
         }
-        Pose::of(view, self.max - self.min, self.screen, aspect)
+        match (view, self.settings) {
+            (View::Front, Some((min, max))) => Pose::facing(min, max, aspect),
+            _ => Pose::of(view, self.max - self.min, self.screen, aspect),
+        }
     }
 
     /// Where the camera is now, on its way to the view.
@@ -519,6 +547,9 @@ impl Stage {
         self.turns[SELECT].target = f64::from(self.selected) / 20.0;
         self.turns[GAIN].target = app.gain.into();
         self.bright = app.bright;
+        for (which, twist) in self.twists.iter_mut().enumerate() {
+            twist.target = if app.setting(which) { 1.0 } else { 0.0 };
+        }
         self.slide.target = app.level().into();
         for (name, color, level) in app.lights() {
             self.light(name, COLORS[usize::from(color) % 4], level);
@@ -561,6 +592,22 @@ impl Stage {
         for turn in self.turns.iter_mut().chain([&mut self.slide]) {
             moving |= turn.step(TURN, dt, 1e-4);
         }
+        for which in 0..SETTINGS.len() {
+            moving |= self.twists[which].step(TWIST, dt, 1e-4);
+            // The dots light up to where the bar points: one at the start, all of them on.
+            let reach = self.twists[which].value as f32 * (DOTS - 1) as f32;
+            for dot in 0..DOTS {
+                // Brighter than other lights, so each dot blooms a little round itself.
+                let lit = ((reach - dot as f32) * 2.0 + 1.0).clamp(0.0, 1.0) * DOT_GLOW;
+                if let Some(light) = self
+                    .lights
+                    .get_mut(&format!("led-setting-{}-{dot}", SETTINGS[which]))
+                {
+                    light.color = DOT;
+                    light.level = Spring::at(lit.into());
+                }
+            }
+        }
         for side in 0..2 {
             // The meter falls a little slower than the sound.
             self.meter[side] *= (-dt as f32 * 7.0).exp();
@@ -598,9 +645,19 @@ impl Stage {
             let mut world = above * part.rest;
             if let Some(press) = self.presses.get(&index) {
                 let travel = press.spring.value as f32;
-                world = if part.name.starts_with("setting-") {
-                    // Into the front wall.
-                    above * Mat4::from_translation(Vec3::Z * travel) * part.rest
+                world = if let Some(which) = part
+                    .name
+                    .strip_prefix("setting-")
+                    .and_then(|id| SETTINGS.iter().position(|it| *it == id))
+                {
+                    // Into the front wall, and round with the bar pointing at the last lit dot.
+                    let centre = (part.min + part.max) / 2.0;
+                    let points = (self.twists[which].value as f32 - 0.5) * DIAL_SWEEP;
+                    above
+                        * Mat4::from_translation(Vec3::Z * travel + centre)
+                        * Mat4::from_rotation_z(PI / 2.0 - points)
+                        * Mat4::from_translation(-centre)
+                        * part.rest
                 } else {
                     world * Mat4::from_translation(Vec3::Y * travel)
                 };
@@ -687,6 +744,28 @@ mod tests {
                 assert!((touch.at - 0.5).length() < 0.2, "{name} {}", touch.at);
             }
         }
+    }
+
+    #[test]
+    fn a_setting_knob_lights_its_dots_as_far_as_it_turns() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        let lit = |stage: &Stage| {
+            (0..DOTS)
+                .filter(|dot| {
+                    stage.lights[&format!("led-setting-sounds-{dot}")]
+                        .level
+                        .value
+                        > 0.5
+                })
+                .count()
+        };
+        stage.step(0.0, 0.0);
+        assert_eq!(lit(&stage), 1, "off shows where it points");
+        stage.twists[0].target = 1.0;
+        for frame in 1..60 {
+            stage.step(f64::from(frame) / 60.0, 1.0 / 60.0);
+        }
+        assert_eq!(lit(&stage), DOTS);
     }
 
     #[test]

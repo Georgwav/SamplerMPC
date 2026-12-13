@@ -53,6 +53,20 @@ impl Pose {
         }
     }
 
+    /// Straight at something on the front wall, a little from above, close enough to fill the window.
+    pub fn facing(min: Vec3, max: Vec3, aspect: f32) -> Self {
+        let size = max - min;
+        let need = (size.x / aspect).max(size.y * 3.0) * 1.14;
+        let distance = need / (2.0 * (FOV.to_radians() / 2.0).tan());
+        let centre = (min + max) / 2.0;
+        let rise = 22f32.to_radians();
+        Self {
+            eye: centre + Vec3::new(0.0, rise.sin(), rise.cos()) * distance,
+            target: centre,
+            up: Vec3::Y,
+        }
+    }
+
     /// Above the front of something held up, far enough off to see it whichever way round it is.
     pub fn held(centre: Vec3, size: Vec3, aspect: f32) -> Self {
         let rise = 24f32.to_radians();

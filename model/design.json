@@ -4,7 +4,7 @@
     "body": {
       "cap": "#E7E7E4",
       "key": "#DADBD8",
-      "keyAccent": "#AE1F2C",
+      "keyAccent": "#E8501C",
       "printOnAccent": "#F3EFE6",
       "printOnMetal": "#E9E7E1",
       "graphite": "#2A2B2E",
@@ -24,19 +24,19 @@
     "accent": {
       "navy": "#26438F",
       "green": "#257D4E",
-      "red": "#AE1F2C"
+      "red": "#E8501C"
     },
     "light": {
       "navy": "#6F90DC",
       "green": "#4FB582",
-      "red": "#E54850",
+      "red": "#FF7A42",
       "white": "#FFFFFF",
       "off": "#C7C8C9"
     },
     "glow": {
       "navy": "#3D63D6",
       "green": "#2E9A62",
-      "red": "#D6303C",
+      "red": "#FF5A1F",
       "neutral": "#9A9DA2",
       "warm": "#FFD9A8"
     }
@@ -49,7 +49,7 @@
       "ink": "#111111",
       "dim": "#7C7C78",
       "line": "#D6D6D2",
-      "accent": "#D6303C",
+      "accent": "#F0561D",
       "navy": "#3D63D6",
       "green": "#2E9A62"
     },
@@ -59,7 +59,7 @@
       "ink": "#F2F2F2",
       "dim": "#8A8D92",
       "line": "#2A2B2F",
-      "accent": "#E54850",
+      "accent": "#FF6A2B",
       "navy": "#6F90DC",
       "green": "#4FB582"
     },
@@ -258,19 +258,30 @@
       }
     },
     "settings": {
-      "$comment": "The settings on the front wall: slim graphite keys, each in its own pocket, one under each pad column. cm.",
-      "width": 2.3,
-      "height": 0.66,
-      "out": 0.14,
-      "gap": 0.06,
-      "corner": 0.12,
-      "edge": 0.045,
-      "draft": 0.02,
-      "lightWidth": 0.56,
-      "lightHeight": 0.055,
-      "lightFromTop": 0.15,
-      "nameY": -0.09,
-      "nameSize": 0.13
+      "$comment": "The settings on the front wall: four accent knobs packed towards the right end, each with a bar across its face, a ring of dots lit as far as it is turned, the name beside it. cm, columns in grid steps.",
+      "firstColumn": 11.3,
+      "spacing": 2.6,
+      "radius": 0.44,
+      "out": 0.42,
+      "edge": 0.07,
+      "ridge": 0.16,
+      "ridgeHeight": 0.07,
+      "seat": 0.035,
+      "dots": 7,
+      "dotRadius": 0.046,
+      "dotReach": 0.61,
+      "sweep": 240,
+      "knobShift": -0.5,
+      "nameFrom": 0.8,
+      "nameSize": 0.14
+    },
+    "speaker": {
+      "$comment": "The speaker at the left end of the front wall: a pill of drilled holes, largest in the middle, finer towards the ends. cm, x in grid steps.",
+      "x": 2.93,
+      "width": 5.2,
+      "height": 1.04,
+      "pitch": 0.15,
+      "hole": 0.058
     }
   },
   "material": {

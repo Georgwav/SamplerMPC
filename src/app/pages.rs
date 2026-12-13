@@ -196,6 +196,9 @@ impl App {
             dials: self.dials(),
             hint,
             light: self.light,
+            back: self.screen != Screen::Home,
+            zoomed: self.zoomed,
+            pointer: self.pointer,
         }
     }
 
@@ -1077,7 +1080,8 @@ impl App {
         let page = self.page();
         match crate::screen::spot(&page, x, y) {
             Some(Spot::Title) if self.screen != Screen::Home => self.press(Key::Back),
-            Some(Spot::Title) | None => {}
+            // The window takes these: they move the camera or a value.
+            Some(Spot::Title | Spot::Zoom | Spot::Dial(..)) | None => {}
             Some(Spot::Item(item)) => match self.screen {
                 Screen::Mix => {
                     self.select(self.bank * PADS_PER_BANK + item);

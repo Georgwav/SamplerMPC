@@ -599,7 +599,7 @@ def knurl(name, cx, cy, r, z0, z1, material, ridges=72, depth=0.03):
     return o
 
 
-# ---------- settings edge: four graphite keys, one under each pad column ----------
+# ---------- settings edge: four accent knobs at the right, a speaker at the left ----------
 FRONT = -H / 2
 with open(os.path.join(HERE, "controls.json"), encoding="utf-8") as file:
     SETTINGS = {k: v for k, v in __import__("json").load(file)["settings"].items() if not k.startswith("$")}
@@ -620,13 +620,12 @@ def wall_block(name, x, w, h, inward, outward, material, corner, edge=0.0):
     return on_wall(o, x)
 
 
-# One slim graphite key under each pad column, each standing in its own pocket in the wall:
-# a slim light along the top that glows red when the setting is on, the name under it.
-KW, KH, KEY_OUT = SETTING["width"], SETTING["height"], SETTING["out"]
-GAP_W, KEY_CORNER = SETTING["gap"], SETTING["corner"]
-LW, LH = SETTING["lightWidth"], SETTING["lightHeight"]
-LIGHT_Y = KH / 2 - SETTING["lightFromTop"]
-GRAPHITE = mat("graphite", BODY_COLORS["graphite"], rough=0.5, bump=0.06)
+# Four accent knobs packed towards the right end, turned by a click: a raised bar across its face,
+# a ring of dots round it that light up as it turns, its name beside it.
+KNOB_R, KNOB_OUT = SETTING["radius"], SETTING["out"]
+DOTS, DOT_R, DOT_REACH, DOT_SWEEP = SETTING["dots"], SETTING["dotRadius"], SETTING["dotReach"], SETTING["sweep"]
+ACCENT_KNOB = mat("accent_knob", BODY_COLORS["keyAccent"], rough=0.38, coat=0.25)
+DOT_DARK = mat("dot", BODY_COLORS["pocket"], rough=0.6)
 
 
 def face_cut(target, group, shape, fill, x, top, depth):
@@ -642,21 +641,61 @@ def face_cut(target, group, shape, fill, x, top, depth):
     return remember(group, paint)
 
 
+def ridge_knob(name):
+    """A short accent cylinder with a soft bar across the middle of its face, built around the origin."""
+    body = cylinder(name, 0, 0, KNOB_R, -0.2, KNOB_OUT, ACCENT_KNOB, edge=SETTING["edge"], segments=6, verts=96)
+    half, bar = KNOB_R * 0.94, SETTING["ridge"]
+    ridge = prism(f"{name}-ridge", -half, -bar / 2, half, bar / 2, KNOB_OUT - 0.05, KNOB_OUT + SETTING["ridgeHeight"], ACCENT_KNOB, corner=bar / 2 * 0.98, edge=bar * 0.45, edge_segments=6)
+    return body, ridge
+
+
 for i, (ident, spec) in enumerate(SETTINGS.items()):
     name = f"setting-{ident}"
-    x = LEFT + (5 + 3 * i + 1.5) * G
-    # The pocket, its floor dark.
-    pocket_w, pocket_h = KW + 2 * GAP_W, KH + 2 * GAP_W
-    subtract(frame, wall_block(f"socket-{ident}", x, pocket_w, pocket_h, 0.4, 1, ALU, KEY_CORNER + GAP_W), overlapping=True)
-    remember("frame", wall_block(f"socket_floor-{ident}", x, pocket_w, pocket_h, 0.42, -0.39, POCKET, KEY_CORNER + GAP_W))
-    body = prism(name, -KW / 2, -KH / 2, KW / 2, KH / 2, -0.35, KEY_OUT, GRAPHITE, corner=KEY_CORNER, edge=SETTING["edge"], edge_segments=6, draft=SETTING["draft"])
-    remember(name, on_wall(body, x))
-    face_cut(body, name, lambda z0, z1, spec=spec: solid_text(spec["label"], 0, SETTING["nameY"], SETTING["nameSize"], z0, z1), PRINT_ON_METAL, x, KEY_OUT, ENGRAVE * 0.6)
-    face_cut(body, name, lambda z0, z1: prism("slot", -LW / 2 - 0.02, LIGHT_Y - LH / 2 - 0.02, LW / 2 + 0.02, LIGHT_Y + LH / 2 + 0.02, z0, z1, KEY, corner=LH / 2 + 0.02, edge=0), POCKET, x, KEY_OUT, 0.05)
-    light = f"led-setting-{ident}"
-    lamp = prism(light, -LW / 2, LIGHT_Y - LH / 2, LW / 2, LIGHT_Y + LH / 2, KEY_OUT - 0.045, KEY_OUT - 0.012, LED, corner=LH / 2 * 0.98, edge=0.008, edge_segments=2)
-    remember(light, on_wall(lamp, x))
-    children[light] = name
+    x = LEFT + (SETTING["firstColumn"] + SETTING["spacing"] * i + 1.5) * G + SETTING["knobShift"]
+    # A shallow round seat for the knob, its floor dark.
+    seat = SETTING["seat"]
+    subtract(frame, on_wall(cylinder(f"seat-{ident}", 0, 0, KNOB_R + seat, -0.1, 1, ALU, edge=0, verts=96), x), overlapping=True)
+    remember("frame", on_wall(cylinder(f"seat_floor-{ident}", 0, 0, KNOB_R + seat, -0.12, -0.09, POCKET, edge=0, verts=96), x))
+    for part in ridge_knob(name):
+        remember(name, on_wall(part, x))
+    # Dots on an arc from the lowest left to the lowest right, lit up to where the bar points.
+    for k in range(DOTS):
+        a = math.radians(-DOT_SWEEP / 2 + DOT_SWEEP * k / (DOTS - 1))
+        dx, dy = math.sin(a) * DOT_REACH, math.cos(a) * DOT_REACH
+        light = f"led-setting-{ident}-{k}"
+        remember(light, on_wall(cylinder(light, dx, dy, DOT_R, -0.03, 0.012, DOT_DARK, edge=0.008, segments=2, verts=24), x))
+    face_cut(frame, "frame", lambda z0, z1, spec=spec, x=x: solid_text(spec["label"], 0, -0.06, SETTING["nameSize"], z0, z1, align="LEFT"), PRINT_ON_METAL, x + SETTING["nameFrom"], 0, ENGRAVE * 0.6)
+
+
+# The speaker on the left: a pill of drilled holes, widest in the middle and finer towards its ends.
+SPEAKER = SHAPE["speaker"]
+SPX = LEFT + SPEAKER["x"] * G
+half_w, half_h, pitch = SPEAKER["width"] / 2, SPEAKER["height"] / 2, SPEAKER["pitch"]
+
+
+def inside(x, y, margin):
+    """How far a point lies inside the pill, less `margin`; negative outside."""
+    reach = max(abs(x) - (half_w - half_h), 0.0)
+    return half_h - math.hypot(reach, y) - margin
+
+
+holes = []
+rows = int(half_h / (pitch * 0.866))
+for row in range(-rows, rows + 1):
+    y = row * pitch * 0.866
+    shift = pitch / 2 if row % 2 else 0.0
+    for col in range(-int(half_w / pitch) - 1, int(half_w / pitch) + 2):
+        x = col * pitch + shift
+        r = SPEAKER["hole"] * (0.4 + 0.6 * math.cos(math.pi / 2 * min(abs(x) / half_w, 1.0)))
+        if r >= 0.018 and inside(x, y, r) >= 0:
+            holes.append(cylinder("hole", x, y, r, -0.3, 1, ALU, edge=0, verts=14))
+bpy.ops.object.select_all(action="DESELECT")
+for o in holes:
+    o.select_set(True)
+bpy.context.view_layer.objects.active = holes[0]
+bpy.ops.object.join()
+subtract(frame, on_wall(bpy.context.object, SPX), overlapping=True)
+remember("frame", on_wall(prism("speaker_floor", -half_w, -half_h, half_w, half_h, -0.32, -0.29, POCKET, corner=half_h * 0.98, edge=0), SPX))
 
 
 # ---------- back panel: jacks, USB-C and power on the wall, named in red on the top edge ----------

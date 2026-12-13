@@ -23,6 +23,7 @@ use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, h
 use crate::menu::{Action, Bar};
 use crate::project::store;
 use crate::screen;
+use crate::screen::Spot;
 
 /// A drag this long turns a knob through its whole range.
 const KNOB_DRAG: f64 = 220.0;
@@ -164,6 +165,10 @@ struct Desk {
     last_click: Option<(Control, Instant)>,
     scroll: f64,
     scrolled: Option<(usize, f64, Instant)>,
+    /// One of the screen's three values, held and dragged along its bar.
+    screen_dial: Option<usize>,
+    /// What on the screen the pointer rests on.
+    hovered: Option<Spot>,
     modifiers: ModifiersState,
     /// Turning the device in the hand: where the pointer was, and how far it has gone.
     turning: Option<(Vec2, f32)>,
@@ -219,6 +224,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         last_click: None,
         scroll: 0.0,
         scrolled: None,
+        screen_dial: None,
+        hovered: None,
         modifiers: ModifiersState::empty(),
         turning: None,
         last_detent: Instant::now(),
@@ -424,6 +431,11 @@ impl Desk {
             .last_frame
             .map_or(1.0 / 60.0, |last| (now - last).as_secs_f64());
         let moving = self.stage.step(self.now(), since.min(1.0 / 30.0));
+        let zoomed = self.stage.view() == View::Screen;
+        if self.app.zoomed != zoomed {
+            self.app.zoomed = zoomed;
+            self.app.changed = true;
+        }
         let step = self.app.moving();
         let redraw = self.app.changed || step != self.seen;
         self.seen = step;
@@ -579,11 +591,26 @@ impl Desk {
             Control::Knob(VOLUME) if twice => self.app.set_volume(0.8),
             Control::Knob(GAIN) if twice => self.app.gain = 0.5,
             Control::Knob(knob) if twice && knob != SELECT => self.app.reset_dial(knob),
-            Control::Screen => {
-                if self.app.click_screen(touch.at.x, touch.at.y) {
-                    self.choose_file();
+            Control::Screen => match screen::spot(&self.app.page(), touch.at.x, touch.at.y) {
+                Some(Spot::Zoom) => {
+                    let to = if self.stage.view() == View::Screen {
+                        View::Top
+                    } else {
+                        View::Screen
+                    };
+                    self.stage.look(to, self.aspect());
                 }
-            }
+                // The values on the screen move by a click or a drag along their bars, no knob needed.
+                Some(Spot::Dial(index, share)) => {
+                    self.screen_dial = Some(index);
+                    self.set(Control::Knob(index), share.into());
+                }
+                _ => {
+                    if self.app.click_screen(touch.at.x, touch.at.y) {
+                        self.choose_file();
+                    }
+                }
+            },
             Control::Setting(_) | Control::Port(_) => self.wall(control, Some(events)),
             Control::Knob(_) | Control::Fader => {}
         }
@@ -609,7 +636,18 @@ impl Desk {
             self.turning = Some((self.pointer, gone + by.length()));
             return;
         }
+        if let Some(index) = self.screen_dial {
+            if let Some(touch) = self
+                .under()
+                .filter(|touch| touch.control == Control::Screen)
+            {
+                let share = screen::dial_share(index, touch.at.x);
+                self.set(Control::Knob(index), share.into());
+            }
+            return;
+        }
         let Some(mut grip) = self.grip.take() else {
+            self.hover_screen();
             if let Some(shown) = &self.shown {
                 let under = self.under().map(|touch| touch.control);
                 self.app.set_help(under.map(help));
@@ -662,7 +700,28 @@ impl Desk {
         })
     }
 
+    /// Lights up what on the screen a click would do.
+    fn hover_screen(&mut self) {
+        let point = self
+            .under()
+            .filter(|touch| touch.control == Control::Screen)
+            .map(|touch| (touch.at.x, touch.at.y));
+        let spot = point
+            .and_then(|(x, y)| screen::spot(&self.app.page(), x, y))
+            .map(|spot| match spot {
+                // Along a bar only which bar counts; along the wave every move shows.
+                Spot::Dial(index, _) => Spot::Dial(index, 0.0),
+                other => other,
+            });
+        if spot != self.hovered {
+            self.hovered = spot;
+            self.app.pointer = point;
+            self.app.changed = true;
+        }
+    }
+
     fn mouse_up(&mut self) {
+        self.screen_dial = None;
         if let Some((_, gone)) = self.turning.take() {
             // A click without a turn puts it back on the table; after a turn it stays in the hand.
             if f64::from(gone) <= STILL {
@@ -745,7 +804,11 @@ impl Desk {
         if self.modifiers.super_key() {
             return;
         }
-        // Any key brings the camera back up from a wall; Escape does only that.
+        // Any key brings the camera back up from a wall; Escape does only that, from the screen too.
+        if down && code == KeyCode::Escape && self.stage.view() == View::Screen {
+            self.stage.look(View::Top, self.aspect());
+            return;
+        }
         if down && matches!(self.stage.view(), View::Front | View::Back) {
             self.stage.look(View::Top, self.aspect());
             if code == KeyCode::Escape {

@@ -192,6 +192,10 @@ pub struct App {
     levels: bool,
     /// What the control under the pointer does, shown on the screen.
     help: Option<&'static str>,
+    /// Where the pointer rests on the screen, 0 to 1 across and down.
+    pub pointer: Option<(f32, f32)>,
+    /// The camera is down over the screen.
+    pub zoomed: bool,
     /// Every hit at full strength.
     full: bool,
     /// The pads are an XY pad for the master filter and echo.
@@ -289,6 +293,8 @@ impl App {
             erase: false,
             levels: false,
             help: None,
+            pointer: None,
+            zoomed: false,
             full: false,
             xy: false,
             xy_held: Vec::new(),
@@ -1437,10 +1443,6 @@ impl App {
             ("led-record", 3, record),
             ("led-overdub", 0, on(self.overdub)),
             ("led-play", 1, on(self.playing())),
-            ("led-setting-sounds", 0, on(self.setting(0))),
-            ("led-setting-feel", 0, on(self.setting(1))),
-            ("led-setting-lights", 0, on(self.setting(2))),
-            ("led-setting-screen", 0, on(self.setting(3))),
         ]
     }
 

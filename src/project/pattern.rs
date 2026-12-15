@@ -86,6 +86,7 @@ pub fn sequence(
     Pattern {
         hits,
         length: ((f64::from(ticks) * per_tick).round() as u64).max(1),
+        beat: per_tick * f64::from(PPQ),
     }
 }
 
@@ -94,6 +95,8 @@ pub fn song(project: &Project, rate: u32) -> Option<Pattern> {
     let mut song = Pattern {
         hits: Vec::new(),
         length: 0,
+        // A song's parts may each have their own tempo.
+        beat: 0.0,
     };
     for step in &project.song {
         let Some(found) = project.sequences.iter().find(|one| one.id == step.sequence) else {

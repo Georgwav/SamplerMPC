@@ -1,6 +1,7 @@
 //! What the device does: every key, pad and knob ends up here.
 
 mod library;
+mod midi;
 mod os;
 mod pages;
 mod tabs;
@@ -238,6 +239,8 @@ pub struct App {
     /// The MIDI keyboard or pads plugged in, by name.
     pub midi: Option<String>,
     midi_in: Option<crate::audio::midi::Midi>,
+    /// MIDI clock, learned knobs and MIDI OUT.
+    link: midi::Link,
     /// The full-window screen and its page, while it is open.
     pub os: Option<crate::screen::os::Tab>,
     /// Where the pointer is on it, in points.
@@ -353,6 +356,7 @@ impl App {
             played: None,
             midi: None,
             midi_in: None,
+            link: midi::Link::default(),
             os: None,
             os_pointer: None,
             grid_from: 0,
@@ -511,11 +515,7 @@ impl App {
         let words = match port {
             "phones" | "out-l" | "out-r" => format!("OUT  {}", name(host.default_output_device())),
             "in-l" | "in-r" => format!("IN  {}", name(host.default_input_device())),
-            "midi-in" | "midi-out" => format!(
-                "MIDI  {}",
-                self.midi.clone().unwrap_or_else(|| "no device".into())
-            ),
-            "sync" => format!("SYNC  own clock, {:.0} BPM", self.sequence().tempo),
+            "midi-in" | "midi-out" | "sync" => return self.midi_port(port),
             "usb" => {
                 let _ = std::process::Command::new("open").arg(&self.folder).spawn();
                 "Project folder opened".to_owned()
@@ -717,28 +717,16 @@ impl App {
     // ---------- every moment ----------
 
     /// Takes in finished work and what was played.
-    /// Listens to the MIDI pads and keyboards plugged in.
+    /// Listens to the MIDI pads, keyboards and clocks plugged in, and opens MIDI OUT.
     pub fn listen_midi(&mut self) {
         let wake = Arc::clone(&self.wake);
         self.midi_in = crate::audio::midi::Midi::open(move || wake());
         self.midi = self.midi_in.as_ref().map(|midi| midi.names.join(", "));
+        self.open_midi_out();
     }
 
     pub fn tick(&mut self) {
-        let notes: Vec<_> = self
-            .midi_in
-            .as_ref()
-            .map(|midi| midi.notes().collect())
-            .unwrap_or_default();
-        for (on, note, velocity) in notes {
-            if let Some(pad) = crate::audio::midi::pad(note) {
-                if on {
-                    self.press_pad(pad, velocity);
-                } else {
-                    self.release_pad(pad);
-                }
-            }
-        }
+        self.follow_midi();
         while let Some(done) = self.worker.next() {
             match done {
                 Done::Clip(key, clip) => {
@@ -763,6 +751,7 @@ impl App {
         self.follow_pass();
         let mut recorded = false;
         while let Some(report) = self.remote.as_mut().and_then(Remote::report) {
+            self.send_midi(&report);
             recorded |= self.played(report);
         }
         if recorded {

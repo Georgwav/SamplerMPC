@@ -186,10 +186,11 @@ impl App {
             }),
             _ => None,
         };
-        let hint = match &self.message {
-            Some((message, _)) => message.clone(),
+        let hint = match (self.typing_hint(), &self.message) {
+            (Some(typing), _) => typing,
+            (_, Some((message, _))) => message.clone(),
             _ => match tab {
-                Tab::Main => "Click a pad to play it, higher up is harder. Click BPM to drag the tempo",
+                Tab::Main => "Click a pad to play it, higher up is harder. Click BPM to type the tempo, drag it to slide",
                 Tab::Grid if self.os_notes.is_some() => "Click a square to add a note. Click a key at the left to hear it",
                 Tab::Grid => "Click a square to add a hit, drag to paint several. Notes shows one pad as a piano roll",
                 Tab::Sample => "Drag S and E to trim. Click the wave to hear that part",
@@ -286,10 +287,8 @@ impl App {
             Spot::Stop => self.press(Key::Stop),
             Spot::Record => self.press(Key::Record),
             Spot::Tempo => self.os_from = self.sequence().tempo,
-            Spot::TempoBy(by) => {
-                let tempo = (self.sequence().tempo.round() + f64::from(by)).clamp(40.0, 240.0);
-                self.edit_sequence("tempo", |one| one.tempo = tempo);
-            }
+            // A beat a click, a tenth with SHIFT held.
+            Spot::TempoBy(by) => self.step_tempo(by, self.shift),
             Spot::Tap => self.press(Key::Tap),
             Spot::Sequence(by) => {
                 let last = self.project.sequences.len() as i32 - 1;
@@ -422,6 +421,10 @@ impl App {
 
     pub fn os_release(&mut self, hit: Hit) {
         match hit.spot {
+            // A click on the BPM that didn't move it lets you type one.
+            Spot::Tempo if self.os.is_some() && self.sequence().tempo == self.os_from => {
+                self.start_typing_tempo();
+            }
             Spot::Pad(pad) | Spot::Row(pad) => self.release_pad(pad),
             Spot::Key(row) => self.release_pad(KEY_HELD + row),
             _ => {}

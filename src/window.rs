@@ -13,7 +13,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::app::{App, Ask, Key, Screen, worker::Wake};
+use crate::app::{App, Ask, Key, Screen, TypeKey, worker::Wake};
 use crate::audio::output::Output;
 use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
@@ -1001,6 +1001,9 @@ impl Desk {
         if self.modifiers.super_key() {
             return;
         }
+        if self.tempo_key(code, down) {
+            return;
+        }
         if down && code == KeyCode::Escape && self.app.tour.is_some() {
             self.app.tour = None;
             self.app.changed = true;
@@ -1076,6 +1079,55 @@ impl Desk {
         }
     }
 
+    /// Typing a BPM, and stepping it with the arrows on the Tempo page. True if the key was used.
+    fn tempo_key(&mut self, code: KeyCode, down: bool) -> bool {
+        let typed = match code {
+            KeyCode::Period | KeyCode::Comma | KeyCode::NumpadDecimal | KeyCode::NumpadComma => {
+                Some(TypeKey::Point)
+            }
+            KeyCode::Backspace | KeyCode::Delete => Some(TypeKey::Erase),
+            KeyCode::Enter | KeyCode::NumpadEnter => Some(TypeKey::Done),
+            KeyCode::Escape => Some(TypeKey::Cancel),
+            code => digit(code).map(TypeKey::Digit),
+        };
+        if self.app.typed_tempo().is_some() {
+            return match typed {
+                Some(key) => {
+                    if down {
+                        self.app.type_tempo(key);
+                    }
+                    true
+                }
+                // SHIFT and the like don't end typing; any other key sets what was typed, then works as usual.
+                None if is_modifier(code) => false,
+                None => {
+                    self.app.finish_typing_tempo();
+                    false
+                }
+            };
+        }
+        if self.app.os.is_some() || self.app.screen != Screen::Tempo {
+            return false;
+        }
+        let by = match code {
+            KeyCode::ArrowUp | KeyCode::ArrowRight => 1,
+            KeyCode::ArrowDown | KeyCode::ArrowLeft => -1,
+            code => {
+                // A number on the Tempo page starts typing the BPM.
+                let Some(digit) = digit(code).filter(|_| down) else {
+                    return false;
+                };
+                self.app.start_typing_tempo();
+                self.app.type_tempo(TypeKey::Digit(digit));
+                return true;
+            }
+        };
+        if down {
+            self.app.step_tempo(by, self.modifiers.shift_key());
+        }
+        true
+    }
+
     fn knob_key(&mut self, code: KeyCode, down: bool, again: bool) {
         match code {
             KeyCode::ArrowDown | KeyCode::ArrowRight if down => self.select(1),
@@ -1110,6 +1162,41 @@ impl Desk {
             _ => {}
         }
     }
+}
+
+/// The number a number key types, on the top row or the keypad.
+fn digit(code: KeyCode) -> Option<u8> {
+    let digits = [
+        (KeyCode::Digit0, KeyCode::Numpad0),
+        (KeyCode::Digit1, KeyCode::Numpad1),
+        (KeyCode::Digit2, KeyCode::Numpad2),
+        (KeyCode::Digit3, KeyCode::Numpad3),
+        (KeyCode::Digit4, KeyCode::Numpad4),
+        (KeyCode::Digit5, KeyCode::Numpad5),
+        (KeyCode::Digit6, KeyCode::Numpad6),
+        (KeyCode::Digit7, KeyCode::Numpad7),
+        (KeyCode::Digit8, KeyCode::Numpad8),
+        (KeyCode::Digit9, KeyCode::Numpad9),
+    ];
+    digits
+        .iter()
+        .position(|(top, pad)| code == *top || code == *pad)
+        .map(|at| at as u8)
+}
+
+fn is_modifier(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::ShiftLeft
+            | KeyCode::ShiftRight
+            | KeyCode::ControlLeft
+            | KeyCode::ControlRight
+            | KeyCode::AltLeft
+            | KeyCode::AltRight
+            | KeyCode::SuperLeft
+            | KeyCode::SuperRight
+            | KeyCode::CapsLock
+    )
 }
 
 /// Runs on its own thread, so the pads never wait for the picture.

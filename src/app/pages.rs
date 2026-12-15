@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::library::QUIETEST;
-use super::{App, Key, Recording, Screen};
+use super::{App, Key, Recording, Screen, bpm_words};
 use crate::audio::engine::Command;
 use crate::audio::master::Master;
 use crate::media::chop;
@@ -180,14 +180,17 @@ impl App {
                     sequence.swing * 100.0,
                     if self.click { "on" } else { "off" }
                 );
-                (
-                    "Tempo".into(),
-                    Body::Words {
-                        big: format!("{:.0} BPM", sequence.tempo),
-                        small,
-                    },
-                    "Press TAP in time, or drag a bar below",
-                )
+                let (big, hint) = match self.typed_tempo() {
+                    Some(typed) => (
+                        format!("{typed}_ BPM"),
+                        "Type the BPM. Enter sets it, Esc cancels",
+                    ),
+                    None => (
+                        format!("{} BPM", bpm_words(sequence.tempo)),
+                        "Type a BPM, step it with the arrows (SHIFT for tenths), or TAP in time",
+                    ),
+                };
+                ("Tempo".into(), Body::Words { big, small }, hint)
             }
             Screen::Song => {
                 let mut rows: Vec<_> = self
@@ -242,9 +245,9 @@ impl App {
         Page {
             title,
             note: format!(
-                "{bank}{:02} · {:.0} BPM",
+                "{bank}{:02} · {} BPM",
                 self.selection.pad % PADS_PER_BANK + 1,
-                self.sequence().tempo
+                bpm_words(self.sequence().tempo)
             ),
             body,
             dials: self.dials(),
@@ -328,7 +331,7 @@ impl App {
         };
         let hint = match self.can_split() {
             Some(_) => "Push SELECT to split it into vocals, drums, bass and music",
-            None => "Play the pads. Click BPM above for the tempo",
+            None => "Play the pads. Click BPM above to set the tempo",
         };
         (self.name(), body, hint)
     }
@@ -537,7 +540,7 @@ impl App {
             return [
                 dial(
                     "Tempo",
-                    format!("{:.0}", sequence.tempo),
+                    bpm_words(sequence.tempo),
                     (sequence.tempo - 40.0) / 200.0,
                 ),
                 dial(
@@ -659,7 +662,7 @@ impl App {
                 [
                     dial(
                         "Tempo",
-                        format!("{:.0}", sequence.tempo),
+                        bpm_words(sequence.tempo),
                         (sequence.tempo - 40.0) / 200.0,
                     ),
                     dial(
@@ -691,7 +694,7 @@ impl App {
             ),
             dial(
                 "Tempo",
-                format!("{:.0}", sequence.tempo),
+                bpm_words(sequence.tempo),
                 (sequence.tempo - 40.0) / 200.0,
             ),
         ]
@@ -956,6 +959,11 @@ impl App {
     /// Turns a knob by one small step, for the keyboard.
     pub fn nudge(&mut self, index: usize, by: f64) {
         let dial = &self.dials()[index];
+        if dial.name == "Tempo" {
+            // A beat a step; on the Tempo page SHIFT makes it a tenth.
+            let fine = self.shift && self.screen == Screen::Tempo;
+            return self.step_tempo(by.signum() as i32, fine);
+        }
         let steps = match dial.name {
             "Pitch" => 48.0,
             "Parts" => PARTS.len() as f64 - 1.0,
@@ -1137,7 +1145,7 @@ impl App {
             },
             Screen::Pad => self.preview(),
             Screen::Master => {}
-            Screen::Tempo => self.tap(),
+            Screen::Tempo => self.start_typing_tempo(),
             Screen::Sample => self.toggle_take(),
             Screen::Sounds if self.row == 0 => return true,
             Screen::Sounds => {

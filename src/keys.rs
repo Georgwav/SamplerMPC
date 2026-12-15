@@ -1,0 +1,201 @@
+//! The computer keys that play the device, in one table, so the keyboard, the menu bar and the
+//! hover help always agree on which letter does what.
+
+use winit::keyboard::KeyCode;
+
+use crate::app::{Key, Screen};
+use crate::device::stage::{Control, SELECT, VOLUME};
+
+/// Keys for the sixteen pads, by where they are on the keyboard, whatever is printed on them.
+pub const PADS: [(KeyCode, &str); 16] = [
+    (KeyCode::KeyZ, "Z"),
+    (KeyCode::KeyX, "X"),
+    (KeyCode::KeyC, "C"),
+    (KeyCode::KeyV, "V"),
+    (KeyCode::KeyA, "A"),
+    (KeyCode::KeyS, "S"),
+    (KeyCode::KeyD, "D"),
+    (KeyCode::KeyF, "F"),
+    (KeyCode::KeyQ, "Q"),
+    (KeyCode::KeyW, "W"),
+    (KeyCode::KeyE, "E"),
+    (KeyCode::KeyR, "R"),
+    (KeyCode::Digit1, "1"),
+    (KeyCode::Digit2, "2"),
+    (KeyCode::Digit3, "3"),
+    (KeyCode::Digit4, "4"),
+];
+
+/// One device key on the computer keyboard.
+pub struct Shortcut {
+    pub code: KeyCode,
+    pub key: Key,
+    /// What is printed on the computer key.
+    pub label: &'static str,
+    /// What the device key is called in the menu bar.
+    pub name: &'static str,
+}
+
+const fn one(code: KeyCode, key: Key, label: &'static str, name: &'static str) -> Shortcut {
+    Shortcut {
+        code,
+        key,
+        label,
+        name,
+    }
+}
+
+/// The device keys, grouped as they are listed in the menu bar.
+pub const GROUPS: [(&str, &[Shortcut]); 4] = [
+    (
+        "Transport",
+        &[
+            one(KeyCode::Space, Key::Play, "Space", "Play"),
+            one(KeyCode::Tab, Key::Record, "Tab", "Record"),
+            one(KeyCode::KeyY, Key::Overdub, "Y", "Overdub"),
+            one(KeyCode::Period, Key::Stop, ".", "Stop"),
+            one(KeyCode::KeyT, Key::Tap, "T", "Tap Tempo"),
+            one(KeyCode::Backquote, Key::Click, "`", "Metronome"),
+        ],
+    ),
+    (
+        "Screens",
+        &[
+            one(KeyCode::KeyU, Key::Open(Screen::Sounds), "U", "Sounds"),
+            one(KeyCode::KeyI, Key::Open(Screen::Sample), "I", "Sample"),
+            one(KeyCode::KeyO, Key::Open(Screen::Chop), "O", "Chop"),
+            one(KeyCode::KeyP, Key::Open(Screen::Pad), "P", "Pad"),
+            one(KeyCode::KeyJ, Key::Open(Screen::Steps), "J", "Steps"),
+            one(KeyCode::KeyK, Key::Open(Screen::Mix), "K", "Mix"),
+            one(KeyCode::KeyL, Key::Open(Screen::Song), "L", "Song"),
+            one(KeyCode::Escape, Key::Back, "Esc", "Back"),
+        ],
+    ),
+    (
+        "Pads",
+        &[
+            one(KeyCode::KeyB, Key::Bank, "B", "Next Bank"),
+            one(KeyCode::KeyG, Key::Repeat, "G", "Repeat"),
+            one(KeyCode::KeyH, Key::Levels, "H", "Soft to Hard"),
+            one(KeyCode::KeyN, Key::Notes, "N", "Notes"),
+            one(KeyCode::Semicolon, Key::Full, ";", "Always Hard"),
+            one(KeyCode::KeyM, Key::Mute, "M", "Mute"),
+            one(KeyCode::Backspace, Key::Erase, "Delete", "Erase"),
+            one(KeyCode::Slash, Key::Copy, "/", "Copy"),
+        ],
+    ),
+    (
+        "Sequence",
+        &[
+            one(KeyCode::Quote, Key::Tc, "'", "Snap"),
+            one(KeyCode::Comma, Key::Seq, ",", "Next Sequence"),
+            one(KeyCode::BracketLeft, Key::Fx, "[", "FX Pads"),
+            one(KeyCode::BracketRight, Key::Auto, "]", "Knob Rec"),
+        ],
+    ),
+];
+
+/// Every device key that has a computer key, in menu order.
+pub fn all() -> impl Iterator<Item = &'static Shortcut> {
+    GROUPS.iter().flat_map(|(_, keys)| keys.iter())
+}
+
+/// The device key a computer key presses.
+pub fn key(code: KeyCode) -> Option<Key> {
+    all().find(|one| one.code == code).map(|one| one.key)
+}
+
+/// The pad a computer key plays.
+pub fn pad(code: KeyCode) -> Option<usize> {
+    PADS.iter().position(|(key, _)| *key == code)
+}
+
+/// What to press on the computer keyboard for a control, if anything.
+pub fn label(control: Control) -> Option<&'static str> {
+    match control {
+        Control::Key(Key::Shift) => Some("Shift"),
+        Control::Key(Key::Undo) => Some("Cmd Z"),
+        Control::Key(key) => all().find(|one| one.key == key).map(|one| one.label),
+        Control::Pad(pad) => PADS.get(pad).map(|(_, label)| *label),
+        Control::Knob(0) => Some("5 / 6"),
+        Control::Knob(1) => Some("7 / 8"),
+        Control::Knob(2) => Some("9 / 0"),
+        Control::Knob(VOLUME) => Some("- / ="),
+        Control::Knob(SELECT) => Some("Arrows, Return"),
+        _ => None,
+    }
+}
+
+/// The hover line for a control: its computer key first, so it is never cut off.
+pub fn hint(control: Control, help: &str) -> String {
+    match label(control) {
+        Some(label) => format!("[{label}] {help}"),
+        None => help.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_computer_key_does_two_things() {
+        let mut codes: Vec<_> = all().map(|one| one.code).collect();
+        codes.extend(PADS.iter().map(|(code, _)| *code));
+        let count = codes.len();
+        codes.sort_by_key(|code| format!("{code:?}"));
+        codes.dedup();
+        assert_eq!(codes.len(), count);
+    }
+
+    #[test]
+    fn every_device_key_shows_its_computer_key() {
+        for key in [
+            Key::Open(Screen::Sounds),
+            Key::Open(Screen::Sample),
+            Key::Open(Screen::Chop),
+            Key::Open(Screen::Pad),
+            Key::Open(Screen::Steps),
+            Key::Open(Screen::Mix),
+            Key::Open(Screen::Song),
+            Key::Undo,
+            Key::Tap,
+            Key::Bank,
+            Key::Repeat,
+            Key::Levels,
+            Key::Notes,
+            Key::Mute,
+            Key::Erase,
+            Key::Record,
+            Key::Overdub,
+            Key::Stop,
+            Key::Play,
+            Key::Shift,
+            Key::Back,
+            Key::Fx,
+            Key::Auto,
+            Key::Full,
+            Key::Tc,
+            Key::Seq,
+            Key::Copy,
+            Key::Click,
+        ] {
+            assert!(label(Control::Key(key)).is_some(), "{key:?}");
+        }
+        for pad in 0..16 {
+            assert!(label(Control::Pad(pad)).is_some());
+        }
+    }
+
+    #[test]
+    fn hover_line_starts_with_the_key() {
+        assert_eq!(
+            hint(
+                Control::Key(Key::Open(Screen::Sounds)),
+                "SOUNDS: everything"
+            ),
+            "[U] SOUNDS: everything"
+        );
+        assert_eq!(hint(Control::Fader, "PAD LEVEL"), "PAD LEVEL");
+    }
+}

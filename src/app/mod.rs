@@ -201,7 +201,7 @@ pub struct App {
     erase: bool,
     levels: bool,
     /// What the control under the pointer does, shown on the screen.
-    help: Option<&'static str>,
+    help: Option<String>,
     /// Where the pointer rests on the screen, 0 to 1 across and down.
     pub pointer: Option<(f32, f32)>,
     /// The camera is down over the screen.
@@ -427,7 +427,7 @@ impl App {
     }
 
     /// Names what the control under the pointer does, or nothing when it leaves.
-    pub fn set_help(&mut self, help: Option<&'static str>) {
+    pub fn set_help(&mut self, help: Option<String>) {
         if self.help != help {
             self.help = help;
             self.changed = true;

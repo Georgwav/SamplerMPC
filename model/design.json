@@ -1,5 +1,5 @@
 {
-  "$comment": "The BeatPad design system: the one source of colour, type, shape and material for the device, its screen OS and every switch. The app, the Blender model and a future Rust build all read it. Change a value here, never in code.",
+  "$comment": "The design system: the one source of colour, type, shape and material for the device, its screen OS and every switch. The app and the Blender model read it. Change a value here, never in code.",
   "color": {
     "body": {
       "cap": "#E7E7E4",
@@ -117,7 +117,7 @@
     "engraveLip": 0.03,
     "engraveBold": 0.03,
     "signature": {
-      "$comment": "The maker's signature, engraved left of the BEATPAD logo with its baseline on the logo's. The image is drawn once and kept in device/signature.png; baseline is where the name sits, from the image's top.",
+      "$comment": "The maker's signature, engraved left of the SAMPLER MPC logo with its baseline on the logo's. The image is drawn once and kept in device/signature.png; baseline is where the name sits, from the image's top.",
       "image": "signature.png",
       "width": 4.6,
       "aspect": 0.3483,

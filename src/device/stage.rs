@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
+use std::sync::LazyLock;
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
@@ -12,6 +13,7 @@ use super::model::{Model, Part};
 use super::motion::{Feel, Press, Spring};
 use super::render::{PartState, Placement};
 use crate::app::{App, Key, Screen};
+use crate::design;
 
 const KEY: (Feel, f64, f64) = (
     Feel {
@@ -53,8 +55,6 @@ const TWIST: Feel = Feel {
 /// How far round a setting knob's dots reach, and how many there are.
 const DIAL_SWEEP: f32 = PI * 4.0 / 3.0;
 const DOTS: usize = 7;
-/// The warm white of a lit dot.
-const DOT: Vec3 = Vec3::new(1.0, 0.78, 0.48);
 const DOT_GLOW: f32 = 1.7;
 /// A tap shorter than this still goes all the way down.
 const TAP: f64 = 0.045;
@@ -68,14 +68,14 @@ const MARGIN: f32 = 0.001;
 const SWEEP: f32 = PI * 5.0 / 3.0;
 const FLASH_DECAY: f32 = 9.0;
 
-/// The accent orange, green, blue and white, as light.
-const COLORS: [Vec3; 4] = [
-    Vec3::new(0.95, 0.27, 0.035),
-    Vec3::new(0.06, 0.55, 0.20),
-    Vec3::new(0.10, 0.22, 0.85),
-    Vec3::new(0.85, 0.83, 0.78),
-];
-const WARM: Vec3 = Vec3::new(1.0, 0.62, 0.30);
+/// The accent orange, green, blue and white, as light: the design's glow colours.
+static COLORS: LazyLock<[Vec3; 4]> = LazyLock::new(|| ["red", "green", "navy", "white"].map(glow));
+/// The warm white of the level meter, the gain ring and a lit setting dot.
+static WARM: LazyLock<Vec3> = LazyLock::new(|| glow("warm"));
+
+fn glow(name: &str) -> Vec3 {
+    Vec3::from(design::linear(&format!("color.glow.{name}")))
+}
 
 pub const KNOBS: [&str; 6] = ["speed", "pitch", "space", "volume", "select", "gain"];
 pub const VOLUME: usize = 3;
@@ -579,7 +579,7 @@ impl Stage {
             let share = app.level() * 3.0 - dot as f32;
             self.light(
                 &format!("led-level-{dot}"),
-                WARM,
+                *WARM,
                 share.clamp(0.0, 1.0) * 0.9,
             );
         }
@@ -606,7 +606,7 @@ impl Stage {
                     .lights
                     .get_mut(&format!("led-setting-{}-{dot}", SETTINGS[which]))
                 {
-                    light.color = DOT;
+                    light.color = *WARM;
                     light.level = Spring::at(lit.into());
                 }
             }
@@ -700,7 +700,7 @@ impl Stage {
                     .rest
                     .inverse()
                     .transform_point3((part.min + part.max) / 2.0);
-                let color = [COLORS[2], COLORS[1], COLORS[0], WARM][knob];
+                let color = [COLORS[2], COLORS[1], COLORS[0], *WARM][knob];
                 let strength = if self.bright { 1.1 } else { 0.5 };
                 state.glow = color.extend((share * 40.0).clamp(0.0, 1.0) * strength);
                 state.ring = Vec4::new(centre.x, centre.z, share, SWEEP);

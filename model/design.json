@@ -37,6 +37,7 @@
       "navy": "#3D63D6",
       "green": "#2E9A62",
       "red": "#FF5A1F",
+      "white": "#EDEBE5",
       "neutral": "#9A9DA2",
       "warm": "#FFD9A8"
     }
@@ -50,6 +51,7 @@
       "dim": "#7C7C78",
       "line": "#D6D6D2",
       "accent": "#F0561D",
+      "onAccent": "#FFFFFF",
       "navy": "#3D63D6",
       "green": "#2E9A62"
     },
@@ -60,6 +62,7 @@
       "dim": "#8A8D92",
       "line": "#2A2B2F",
       "accent": "#FF6A2B",
+      "onAccent": "#FFFFFF",
       "navy": "#6F90DC",
       "green": "#4FB582"
     },

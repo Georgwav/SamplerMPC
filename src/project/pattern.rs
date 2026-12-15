@@ -112,6 +112,37 @@ pub fn song(project: &Project, rate: u32) -> Option<Pattern> {
     (song.length > 0).then_some(song)
 }
 
+/// Where a song is at a frame: which sequence, by its place in the project, and which tick of it.
+pub fn song_place(project: &Project, rate: u32, frame: u64) -> Option<(usize, u32)> {
+    let parts: Vec<(usize, u64, f64)> = project
+        .song
+        .iter()
+        .filter_map(|step| {
+            let index = project
+                .sequences
+                .iter()
+                .position(|one| one.id == step.sequence)?;
+            let found = &project.sequences[index];
+            let per_tick = frames_per_tick(found, rate);
+            let length = ((f64::from(found.ticks()) * per_tick).round() as u64).max(1);
+            Some((0..step.repeats).map(move |_| (index, length, per_tick)))
+        })
+        .flatten()
+        .collect();
+    let whole: u64 = parts.iter().map(|(_, length, _)| length).sum();
+    if whole == 0 {
+        return None;
+    }
+    let mut left = frame % whole;
+    for (index, length, per_tick) in parts {
+        if left < length {
+            return Some((index, (left as f64 / per_tick + 1e-6) as u32));
+        }
+        left -= length;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +193,29 @@ mod tests {
         let song = song(&project, 48_000).unwrap();
         assert_eq!(song.length, 576_000);
         assert_eq!(song.hits[2].frame, 384_000);
+    }
+
+    #[test]
+    fn a_song_frame_names_its_sequence_and_tick() {
+        let mut project = Project::new("song");
+        let mut second = project.sequences[0].clone();
+        second.id = crate::project::model::SequenceId(9);
+        second.tempo = 60.0;
+        project.sequences.push(second);
+        project.song = vec![
+            SongStep {
+                sequence: project.sequences[0].id,
+                repeats: 2,
+            },
+            SongStep {
+                sequence: crate::project::model::SequenceId(9),
+                repeats: 1,
+            },
+        ];
+        // Two bars at 120 are 4 s; at 60 they are 8 s.
+        let rate = 1000;
+        assert_eq!(song_place(&project, rate, 1000), Some((0, 960 * 2)));
+        assert_eq!(song_place(&project, rate, 9000), Some((1, 960)));
+        assert_eq!(song_place(&project, rate, 16000), Some((0, 0)));
     }
 }

@@ -111,8 +111,8 @@ pub enum Command {
     Volume(f32),
     /// Held pads play again every so many frames; 0 turns it off.
     Repeat(u64),
-    /// Repeat plays the held notes one after another, lowest first, instead of together.
-    Arp(bool),
+    /// Repeat plays the held notes one after another instead of together, in this order.
+    Arp(Arp),
     /// Plays something once, whatever the pads do.
     Preview(Arc<Clip>),
     /// A sound of the device itself: heard, but never part of the music.
@@ -213,11 +213,25 @@ pub struct Engine {
     held: [(u8, i8); PADS],
     /// Every note held down, as pad, velocity and tuning, lowest first.
     notes: Vec<(u8, u8, i8)>,
-    arp: bool,
-    /// The note the arpeggio played last; the next one is the one above it.
+    arp: Arp,
+    /// The note the arpeggio played last, and whether it is on its way down.
     arp_last: Option<(u8, i8)>,
+    arp_falling: bool,
     volume: f32,
     target_volume: f32,
+}
+
+/// Which way the arpeggio walks through the notes held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Arp {
+    /// Held notes repeat together.
+    #[default]
+    Off,
+    Up,
+    Down,
+    /// Up to the top, then back down.
+    UpDown,
+    Random,
 }
 
 /// The app's end of the engine.
@@ -286,8 +300,9 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         heard,
         held: [(0, 0); PADS],
         notes: Vec::with_capacity(NOTES),
-        arp: false,
+        arp: Arp::Off,
         arp_last: None,
+        arp_falling: false,
         volume: 1.0,
         target_volume: 1.0,
     };
@@ -381,10 +396,8 @@ impl Engine {
             self.clock - self.repeat_from.min(self.clock)
         };
         let late = now % self.repeat;
-        if late == 0 && self.arp {
-            let next = self.arp_last.map_or(0, |last| {
-                self.notes.partition_point(|note| (note.0, note.2) <= last)
-            });
+        if late == 0 && self.arp != Arp::Off {
+            let next = self.arp_next();
             let (pad, velocity, tune) = self.notes.get(next).copied().unwrap_or(self.notes[0]);
             self.arp_last = Some((pad, tune));
             self.hit(pad, velocity, tune, None);
@@ -495,7 +508,7 @@ impl Engine {
             Command::Listen(on) => self.listening = on,
             Command::EchoTime(frames) => self.echo.set_delay(frames),
             Command::Repeat(frames) => self.repeat = frames,
-            Command::Arp(on) => self.arp = on,
+            Command::Arp(way) => self.arp = way,
             Command::Preview(clip) => {
                 for voice in &mut self.voices {
                     voice.fading |= voice.pad == PREVIEW;
@@ -593,6 +606,42 @@ impl Engine {
                 fade: 1.0,
                 fading: false,
             });
+        }
+    }
+
+    /// Which held note the arpeggio plays next.
+    fn arp_next(&mut self) -> usize {
+        let count = self.notes.len();
+        let Some(last) = self.arp_last else {
+            self.arp_falling = false;
+            return if self.arp == Arp::Down { count - 1 } else { 0 };
+        };
+        // The first note above the last one, and how many lie below it.
+        let above = self.notes.partition_point(|note| (note.0, note.2) <= last);
+        let below = self.notes.partition_point(|note| (note.0, note.2) < last);
+        let up = |falling: &mut bool| {
+            if above < count {
+                above
+            } else {
+                *falling = true;
+                below.saturating_sub(1)
+            }
+        };
+        match self.arp {
+            Arp::Down if below > 0 => below - 1,
+            Arp::Down => count - 1,
+            Arp::UpDown if self.arp_falling && below > 0 => below - 1,
+            Arp::UpDown if self.arp_falling => {
+                self.arp_falling = false;
+                above.min(count - 1)
+            }
+            Arp::UpDown => up(&mut self.arp_falling),
+            Arp::Random => {
+                self.lucky(0);
+                self.luck as usize % count
+            }
+            _ if above < count => above,
+            _ => 0,
         }
     }
 
@@ -927,7 +976,7 @@ mod tests {
     fn the_arpeggio_plays_held_notes_in_turn_lowest_first() {
         let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
         remote.send(Command::Repeat(300));
-        remote.send(Command::Arp(true));
+        remote.send(Command::Arp(Arp::Up));
         for tune in [7, 0, 4] {
             remote.send(Command::Hit {
                 pad: 0,
@@ -945,6 +994,34 @@ mod tests {
             })
             .collect();
         assert_eq!(tunes, [0, 4, 7, 0, 7, 0]);
+    }
+
+    fn arpeggio(way: Arp, blocks: usize) -> Vec<i8> {
+        let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
+        remote.send(Command::Repeat(300));
+        remote.send(Command::Arp(way));
+        for tune in [7, 0, 4] {
+            remote.send(Command::Hit {
+                pad: 0,
+                velocity: 100,
+                tune,
+            });
+        }
+        run(&mut engine, blocks * 128, 128);
+        std::iter::from_fn(|| remote.report())
+            .filter_map(|report| match report {
+                Report::Hit { tune, .. } => Some(tune),
+                Report::Release { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_arpeggio_walks_down_or_up_and_back() {
+        assert_eq!(arpeggio(Arp::Down, 10), [7, 4, 0, 7, 4]);
+        assert_eq!(arpeggio(Arp::UpDown, 15), [0, 4, 7, 4, 0, 4, 7]);
+        let random = arpeggio(Arp::Random, 15);
+        assert!(random.len() >= 6 && random.iter().all(|tune| [0, 4, 7].contains(tune)));
     }
 
     #[test]

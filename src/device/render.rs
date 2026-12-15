@@ -94,6 +94,9 @@ pub struct Renderer {
     shrink: wgpu::RenderPipeline,
     grow: wgpu::RenderPipeline,
     finish: wgpu::RenderPipeline,
+    /// The full-window screen, drawn instead of the device while it is open.
+    panel_pipeline: wgpu::RenderPipeline,
+    panel: Option<((u32, u32), wgpu::Texture, wgpu::BindGroup)>,
     targets: Option<Targets>,
     boxes: [Softbox; 4],
     soft: [Vec4; 3],
@@ -423,6 +426,11 @@ impl Renderer {
             targets: &[(output, None)],
             ..page
         });
+        let panel_pipeline = pipeline(Spec {
+            fragment: Some("panel"),
+            targets: &[(output, None)],
+            ..page
+        });
         let boxes = softboxes();
         let draws: Vec<Draw> = model.draws.clone();
         let signature = draws
@@ -450,6 +458,8 @@ impl Renderer {
             shrink,
             grow,
             finish,
+            panel_pipeline,
+            panel: None,
             targets: None,
             soft: soft(&boxes),
             boxes,
@@ -461,6 +471,52 @@ impl Renderer {
     /// Shows a new picture on the device's screen, as straight RGBA.
     pub fn show(&self, pixels: &[u8]) {
         upload(&self.queue, &self.screen, 0, SCREEN, pixels);
+    }
+
+    /// Shows a new full-window screen, as straight RGBA the size of the window.
+    pub fn show_panel(&mut self, size: (u32, u32), pixels: &[u8]) {
+        if self.panel.as_ref().is_none_or(|(had, ..)| *had != size) {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("panel"),
+                size: extent(size),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = texture.create_view(&Default::default());
+            let group = bind(
+                &self.device,
+                &self.post_layout,
+                &[
+                    wgpu::BindingResource::TextureView(&view),
+                    wgpu::BindingResource::TextureView(&view),
+                    wgpu::BindingResource::Sampler(&self.sampler),
+                ],
+            );
+            self.panel = Some((size, texture, group));
+        }
+        if let Some((_, texture, _)) = &self.panel {
+            upload(&self.queue, texture, 0, size, pixels);
+        }
+    }
+
+    /// Draws the full-window screen shown last.
+    pub fn draw_panel(&self, output: &wgpu::TextureView) {
+        let Some((_, _, group)) = &self.panel else {
+            return;
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = pass(&mut encoder, &[(output, None, true)], None);
+            pass.set_pipeline(&self.panel_pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
     }
 
     pub fn draw(

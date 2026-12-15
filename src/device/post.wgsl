@@ -60,3 +60,8 @@ fn tone(light: vec3f) -> vec3f {
   let grain = fract(52.9829189 * fract(dot(in.clip.xy, vec2f(0.06711056, 0.00583715)))) - 0.5;
   return vec4f(tone(light * 0.82) + grain / 400.0, 1.0);
 }
+
+/// The full-window screen, pixel for pixel.
+@fragment fn panel(in: Page) -> @location(0) vec4f {
+  return vec4f(textureLoad(image, vec2i(in.clip.xy), 0).rgb, 1.0);
+}

@@ -9,23 +9,47 @@ use crate::audio::master::Master;
 use crate::media::chop;
 use crate::project::model::{
     Effect, EffectKind, Layer, LayerPick, Length, MAX_INSERTS, Origin, PADS, PADS_PER_BANK, PPQ,
-    Pad, PadMode, SequenceId, SongStep, Stretch,
+    Pad, PadMode, SequenceId, SongStep, SoundId, Stretch,
 };
 use crate::screen::{Body, Dial, Page, Spot, Strip};
 
 const BARS: usize = 220;
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 /// Ways to cut a sound: at its hits, or into equal parts.
-const PARTS: [usize; 6] = [0, 2, 4, 8, 16, 32];
+pub(super) const PARTS: [usize; 6] = [0, 2, 4, 8, 16, 32];
 /// Time signatures, the common ones first. None has more than sixteen steps a bar.
-const METERS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (2, 4)];
-const PAD_PAGES: [(&str, [&str; 3]); 6] = [
+pub(super) const METERS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (2, 4)];
+pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
     ("Play", ["Mode", "Group", "Warp"]),
     ("Shape", ["Fade in", "Fade out", "Gain"]),
     ("Tone", ["Filter", "Tilt", "Pan"]),
     ("Drive", ["Crunch", "Punch", "Fine"]),
     ("Air", ["Echo", "Chorus", "Space"]),
     ("Layers", ["Layer", "From", "Pick"]),
+];
+
+/// The first start: five things that make the device make sense.
+pub(super) const TOUR: [(&str, &str); 5] = [
+    (
+        "Play the pads",
+        "Click one. Higher up on a pad plays it harder",
+    ),
+    (
+        "Press PLAY",
+        "Space plays and stops. RECORD records 2 bars from the first pad",
+    ),
+    (
+        "Turn the knobs",
+        "Drag one up or down. This screen names each knob above it",
+    ),
+    (
+        "Open the touch screen",
+        "The corner button here: Main, Grid, Program, Mixer and Sounds",
+    ),
+    (
+        "Add your own sounds",
+        "Drop a file or a song on the window. Songs split into their parts",
+    ),
 ];
 
 fn dial(name: &'static str, value: impl Into<String>, share: f64) -> Dial {
@@ -41,11 +65,11 @@ fn percent(share: f32) -> String {
 }
 
 /// Which of `count` choices a share of a turn stands for.
-fn choice(share: f64, count: usize) -> usize {
+pub(super) fn choice(share: f64, count: usize) -> usize {
     (share * (count - 1) as f64).round() as usize
 }
 
-fn share_of(index: usize, count: usize) -> f64 {
+pub(super) fn share_of(index: usize, count: usize) -> f64 {
     index as f64 / (count - 1).max(1) as f64
 }
 
@@ -76,7 +100,7 @@ impl App {
                     rows: self.sound_rows(),
                     at: self.row,
                 },
-                "Push SELECT for a pad, SHIFT + SELECT to add a layer",
+                "Click a sound to put it on the pad. SHIFT: as a layer",
             ),
             Screen::Sample => self.sample_page(),
             Screen::Master => (
@@ -100,7 +124,7 @@ impl App {
                 (
                     format!("Chop into {count}"),
                     body,
-                    "Push SELECT to put the parts on pads",
+                    "Click a part to hear it. SELECT puts them on pads",
                 )
             }
             Screen::Pad => {
@@ -111,7 +135,7 @@ impl App {
                 (
                     self.name(),
                     Body::List { rows, at: self.row },
-                    "Turn SELECT for more settings",
+                    "Click a row; its three values are below",
                 )
             }
             Screen::Steps => {
@@ -128,7 +152,7 @@ impl App {
                 (
                     format!("{} bar {}", self.name(), bar + 1),
                     body,
-                    "The pads are the 16 steps. SHIFT + pad picks a sound",
+                    "Click a step, or press its pad. SHIFT + pad: the sound",
                 )
             }
             Screen::Mix => {
@@ -145,7 +169,24 @@ impl App {
                 (
                     self.name(),
                     Body::Strips { strips, at },
-                    "Push SELECT to mute it",
+                    "Click a strip to pick it. SELECT mutes it",
+                )
+            }
+            Screen::Tempo => {
+                let sequence = self.sequence();
+                let small = format!(
+                    "{}, swing {:.0}%, metronome {}",
+                    self.length_words(),
+                    sequence.swing * 100.0,
+                    if self.click { "on" } else { "off" }
+                );
+                (
+                    "Tempo".into(),
+                    Body::Words {
+                        big: format!("{:.0} BPM", sequence.tempo),
+                        small,
+                    },
+                    "Press TAP in time, or drag a bar below",
                 )
             }
             Screen::Song => {
@@ -175,8 +216,10 @@ impl App {
         let hint = match (&self.message, self.recording) {
             (Some((message, _)), _) => message.clone(),
             _ if let Some(help) = self.help => help.into(),
-            (_, Recording::Armed) => "Play a pad to start recording".into(),
-            (_, Recording::On) => "Recording. Press RECORD to stop, UNDO to take it back".into(),
+            (_, Recording::Armed | Recording::On) => self
+                .record_progress()
+                .map(|(_, words)| format!("{words}. It stops by itself"))
+                .unwrap_or_default(),
             _ if self.copy => format!("Press a pad to copy {} to it", self.name()),
             _ if self.soloing => "Press a pad to hear only that one".into(),
             _ if self.mute => "Press the pads to mute".into(),
@@ -184,11 +227,22 @@ impl App {
             _ if self.erase => "Press a pad to erase its hits".into(),
             _ => hint.into(),
         };
-        let bank = char::from(b'A' + self.bank as u8);
+        let (title, body, hint) = match self.tour.and_then(|step| TOUR.get(step)) {
+            Some((big, small)) => (
+                format!("Welcome  {} of {}", self.tour.unwrap_or(0) + 1, TOUR.len()),
+                Body::Words {
+                    big: (*big).into(),
+                    small: (*small).into(),
+                },
+                "Click the screen to go on. ESC skips the tour".into(),
+            ),
+            None => (title, body, hint),
+        };
+        let bank = char::from(b'A' + (self.selection.pad / PADS_PER_BANK) as u8);
         Page {
             title,
             note: format!(
-                "{bank}{:02} {:.0}",
+                "{bank}{:02} · {:.0} BPM",
                 self.selection.pad % PADS_PER_BANK + 1,
                 self.sequence().tempo
             ),
@@ -202,7 +256,7 @@ impl App {
         }
     }
 
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         self.selection
             .sound_of(&self.project)
             .map_or("Empty pad".into(), |sound| sound.name.clone())
@@ -274,13 +328,13 @@ impl App {
         };
         let hint = match self.can_split() {
             Some(_) => "Push SELECT to split it into vocals, drums, bass and music",
-            None => "Play the pads, or press RECORD",
+            None => "Play the pads. Click BPM above for the tempo",
         };
         (self.name(), body, hint)
     }
 
     /// How far into its sound the selected pad has played.
-    fn play_share(&self) -> Option<f32> {
+    pub(super) fn play_share(&self) -> Option<f32> {
         let (pad, since) = self.played?;
         let clip = self.last.get(&(pad, self.selection.layer))?;
         let share = since.elapsed().as_secs_f32() * self.rate as f32 / clip.0.len().max(1) as f32;
@@ -288,7 +342,7 @@ impl App {
     }
 
     /// The outline of the selected layer, or of the whole sound it is cut from.
-    fn wave(&mut self, whole: bool) -> Option<Arc<Vec<f32>>> {
+    pub(super) fn wave(&mut self, whole: bool) -> Option<Arc<Vec<f32>>> {
         let layer = self.selection.layer_of(&self.project)?;
         let audio = self.audio.get(&layer.sound)?;
         let length = audio.frames.len() as u64;
@@ -297,7 +351,20 @@ impl App {
         } else {
             (layer.start, layer.end.min(length))
         };
-        let key = (layer.sound, start, end);
+        self.outline_of(layer.sound, start, end)
+    }
+
+    /// The outline of part of a sound, if it has been read; the last one is kept.
+    pub(super) fn outline_of(
+        &mut self,
+        sound: SoundId,
+        start: u64,
+        end: u64,
+    ) -> Option<Arc<Vec<f32>>> {
+        let audio = self.audio.get(&sound)?;
+        let end = end.min(audio.frames.len() as u64);
+        let start = start.min(end);
+        let key = (sound, start, end);
         if let Some((cached, peaks)) = &self.outline
             && *cached == key
         {
@@ -320,7 +387,7 @@ impl App {
         Some(peaks)
     }
 
-    fn step_now(&self) -> usize {
+    pub(super) fn step_now(&self) -> usize {
         let per_tick = crate::project::pattern::frames_per_tick(self.sequence(), self.rate);
         (self.position() as f64 / per_tick) as usize / (PPQ as usize / 4)
     }
@@ -365,7 +432,7 @@ impl App {
 
     // ---------- chopping ----------
 
-    fn cuts(&self) -> Vec<(usize, usize)> {
+    pub(super) fn cuts(&self) -> Vec<(usize, usize)> {
         let Some(layer) = self.selection.layer_of(&self.project) else {
             return Vec::new();
         };
@@ -374,21 +441,30 @@ impl App {
         };
         let end = (layer.end as usize).min(audio.frames.len());
         let start = (layer.start as usize).min(end);
-        if PARTS[self.parts] > 0 {
-            return chop::equal(start, end, PARTS[self.parts]);
+        let key = (layer.sound, start as u64, end as u64, self.parts);
+        if let Some((cached, parts)) = &*self.chopped.borrow()
+            && *cached == key
+        {
+            return parts.to_vec();
         }
-        let mono: Vec<f32> = audio.frames[start..end]
-            .iter()
-            .map(|f| (f[0] + f[1]) / 2.0)
-            .collect();
-        let markers: Vec<usize> = chop::hits(&mono, audio.rate)
-            .into_iter()
-            .map(|hit| start + hit)
-            .collect();
-        chop::slices(&markers, start, end, audio.rate)
+        let parts = if PARTS[self.parts] > 0 {
+            chop::equal(start, end, PARTS[self.parts])
+        } else {
+            let mono: Vec<f32> = audio.frames[start..end]
+                .iter()
+                .map(|f| (f[0] + f[1]) / 2.0)
+                .collect();
+            let markers: Vec<usize> = chop::hits(&mono, audio.rate)
+                .into_iter()
+                .map(|hit| start + hit)
+                .collect();
+            chop::slices(&markers, start, end, audio.rate)
+        };
+        *self.chopped.borrow_mut() = Some((key, Arc::new(parts.clone())));
+        parts
     }
 
-    fn cuts_shown(&self) -> (Vec<f32>, usize) {
+    pub(super) fn cuts_shown(&self) -> (Vec<f32>, usize) {
         let length = self
             .selection
             .sound_of(&self.project)
@@ -403,7 +479,7 @@ impl App {
     }
 
     /// Puts every part on its own pad, in an empty bank if there is one.
-    fn send_parts(&mut self) {
+    pub(super) fn send_parts(&mut self) {
         let Some(layer) = self.selection.layer_of(&self.project).cloned() else {
             return;
         };
@@ -506,24 +582,7 @@ impl App {
                     dial("Length", length, share_of(bars, TAKE_BARS.len())),
                 ]
             }
-            Screen::Master => {
-                let Master {
-                    filter,
-                    echo,
-                    crunch,
-                    ..
-                } = self.master;
-                let turn = match filter {
-                    _ if (filter - 0.5).abs() < 0.01 => "Off".to_owned(),
-                    _ if filter < 0.5 => format!("Low {:.0}", filter * 200.0),
-                    _ => format!("High {:.0}", (filter - 0.5) * 200.0),
-                };
-                [
-                    dial("Filter", turn, filter.into()),
-                    dial("Echo", percent(echo), echo.into()),
-                    dial("Crunch", percent(crunch), crunch.into()),
-                ]
-            }
+            Screen::Master => self.master_dials(),
             Screen::Home | Screen::Sounds => {
                 let space = amount(&pad, EffectKind::Space);
                 let Some(layer) = layer else {
@@ -565,19 +624,11 @@ impl App {
                 ]
             }
             Screen::Pad => self.pad_dials(&pad, layer),
-            Screen::Steps if self.shift => [
-                bars_dial,
-                dial(
-                    "Swing",
-                    format!("{:.0}%", sequence.swing * 100.0),
-                    (sequence.swing - 0.5) * 4.0,
-                ),
-                dial(
-                    "Tempo",
-                    format!("{:.0}", sequence.tempo),
-                    (sequence.tempo - 40.0) / 200.0,
-                ),
-            ],
+            Screen::Steps if self.shift => self.tempo_dials(bars_dial),
+            Screen::Tempo => {
+                let [bars, swing, tempo] = self.tempo_dials(bars_dial);
+                [tempo, swing, bars]
+            }
             Screen::Steps => match self.step() {
                 Some(step) => [
                     dial(
@@ -628,7 +679,72 @@ impl App {
         }
     }
 
+    /// Length, swing and tempo, for the Tempo page and SHIFT on Steps.
+    fn tempo_dials(&self, bars_dial: Dial) -> [Dial; 3] {
+        let sequence = self.sequence();
+        [
+            bars_dial,
+            dial(
+                "Swing",
+                format!("{:.0}%", sequence.swing * 100.0),
+                (sequence.swing - 0.5) * 4.0,
+            ),
+            dial(
+                "Tempo",
+                format!("{:.0}", sequence.tempo),
+                (sequence.tempo - 40.0) / 200.0,
+            ),
+        ]
+    }
+
+    /// The three live effects on everything: filter, echo, crunch.
+    pub(super) fn master_dials(&self) -> [Dial; 3] {
+        let Master {
+            filter,
+            echo,
+            crunch,
+            ..
+        } = self.master;
+        let turn = match filter {
+            _ if (filter - 0.5).abs() < 0.01 => "Off".to_owned(),
+            _ if filter < 0.5 => format!("Low {:.0}", filter * 200.0),
+            _ => format!("High {:.0}", (filter - 0.5) * 200.0),
+        };
+        [
+            dial("Filter", turn, filter.into()),
+            dial("Echo", percent(echo), echo.into()),
+            dial("Crunch", percent(crunch), crunch.into()),
+        ]
+    }
+
+    pub(super) fn turn_master(&mut self, index: usize, share: f64) {
+        let amount = share as f32;
+        match index {
+            0 => {
+                self.master.filter = if (amount - 0.5).abs() < 0.02 {
+                    0.5
+                } else {
+                    amount
+                }
+            }
+            1 => self.master.echo = amount,
+            _ => self.master.crunch = amount,
+        }
+        // Dotted eighths, the echo that always grooves.
+        let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
+        self.master.delay = (beat * 0.75) as usize;
+        self.send(Command::Master(self.master));
+        let value = [self.master.filter, self.master.echo, self.master.crunch];
+        self.turned_master(index.min(2), value[index.min(2)]);
+        self.changed = true;
+    }
+
     fn pad_dials(&self, pad: &Pad, layer: Option<&Layer>) -> [Dial; 3] {
+        self.pad_dials_at(pad, layer, self.row)
+    }
+
+    /// One page of a pad's values: what Play, Shape, Tone, Drive, Air or Layers show.
+    pub(super) fn pad_dials_at(&self, pad: &Pad, layer: Option<&Layer>, row: usize) -> [Dial; 3] {
         let effect = |name, kind| {
             let amount = amount(pad, kind);
             let value = match kind {
@@ -641,7 +757,7 @@ impl App {
             dial(name, value, amount.into())
         };
         let Some(layer) = layer else {
-            return PAD_PAGES[self.row.min(PAD_PAGES.len() - 1)]
+            return PAD_PAGES[row.min(PAD_PAGES.len() - 1)]
                 .1
                 .map(|name| dial(name, "-", 0.0));
         };
@@ -652,7 +768,7 @@ impl App {
                 f64::from(seconds / 2.0).sqrt(),
             )
         };
-        match self.row {
+        match row {
             0 => {
                 let (mode, at) = match pad.mode {
                     PadMode::OneShot => ("Once", 0),
@@ -752,27 +868,7 @@ impl App {
                 self.take_bars = TAKE_BARS[choice(share, TAKE_BARS.len())];
                 self.changed = true;
             }
-            (Screen::Master, _) => {
-                let amount = share as f32;
-                match index {
-                    0 => {
-                        self.master.filter = if (amount - 0.5).abs() < 0.02 {
-                            0.5
-                        } else {
-                            amount
-                        }
-                    }
-                    1 => self.master.echo = amount,
-                    _ => self.master.crunch = amount,
-                }
-                // Dotted eighths, the echo that always grooves.
-                let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
-                self.master.delay = (beat * 0.75) as usize;
-                self.send(Command::Master(self.master));
-                let value = [self.master.filter, self.master.echo, self.master.crunch];
-                self.turned_master(index.min(2), value[index.min(2)]);
-                self.changed = true;
-            }
+            (Screen::Master, _) => self.turn_master(index, share),
             (Screen::Home | Screen::Sounds, 0) => {
                 // Catches on normal speed, so it is easy to get back to.
                 let turn = share * 4.0 - 2.0;
@@ -786,27 +882,17 @@ impl App {
             (Screen::Home | Screen::Sounds, _) => {
                 self.set_effect(EffectKind::Space, share);
             }
-            (Screen::Chop, 0 | 1) => {
-                let length = self
-                    .selection
-                    .sound_of(&self.project)
-                    .map_or(1, |one| one.frames);
-                let frame = (share * length as f64) as u64;
-                let least = 480.min(length);
-                self.edit_layer("trim", |layer| {
-                    if index == 0 {
-                        layer.start = frame.min(layer.end.saturating_sub(least));
-                    } else {
-                        layer.end =
-                            frame.clamp(layer.start + least, length.max(layer.start + least));
-                    }
-                });
-            }
+            (Screen::Chop, 0 | 1) => self.trim(index == 1, share),
             (Screen::Chop, _) => {
                 self.parts = choice(share, PARTS.len());
                 self.changed = true;
             }
             (Screen::Pad, _) => self.set_pad_dial(index, share),
+            (Screen::Tempo, _) => match index {
+                0 => self.edit_sequence("tempo", |one| one.tempo = tempo),
+                1 => self.edit_sequence("swing", |one| one.swing = swing),
+                _ => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
+            },
             (Screen::Steps, _) if self.shift => match index {
                 0 => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
                 1 => self.edit_sequence("swing", |one| one.swing = swing),
@@ -850,6 +936,23 @@ impl App {
         }
     }
 
+    /// Moves where the selected part starts or ends, as a share of its whole sound.
+    pub(super) fn trim(&mut self, end: bool, share: f64) {
+        let length = self
+            .selection
+            .sound_of(&self.project)
+            .map_or(1, |one| one.frames);
+        let frame = (share.clamp(0.0, 1.0) * length as f64) as u64;
+        let least = 480.min(length);
+        self.edit_layer("trim", |layer| {
+            if end {
+                layer.end = frame.clamp(layer.start + least, length.max(layer.start + least));
+            } else {
+                layer.start = frame.min(layer.end.saturating_sub(least));
+            }
+        });
+    }
+
     /// Turns a knob by one small step, for the keyboard.
     pub fn nudge(&mut self, index: usize, by: f64) {
         let dial = &self.dials()[index];
@@ -886,7 +989,7 @@ impl App {
         self.set_dial(index, share);
     }
 
-    fn set_pan(&mut self, share: f64) {
+    pub(super) fn set_pan(&mut self, share: f64) {
         let pan = share as f32 * 2.0 - 1.0;
         self.edit_pad("pan", |pad| {
             pad.pan = if pan.abs() < 0.05 { 0.0 } else { pan }
@@ -894,8 +997,12 @@ impl App {
     }
 
     fn set_pad_dial(&mut self, index: usize, share: f64) {
+        self.set_pad_dial_at(self.row, index, share);
+    }
+
+    pub(super) fn set_pad_dial_at(&mut self, row: usize, index: usize, share: f64) {
         let seconds = (share * share * 2.0) as f32;
-        match (self.row, index) {
+        match (row, index) {
             (0, 0) => {
                 let mode = [PadMode::OneShot, PadMode::Hold, PadMode::Loop][choice(share, 3)];
                 self.edit_pad("mode", |pad| pad.mode = mode);
@@ -1030,6 +1137,7 @@ impl App {
             },
             Screen::Pad => self.preview(),
             Screen::Master => {}
+            Screen::Tempo => self.tap(),
             Screen::Sample => self.toggle_take(),
             Screen::Sounds if self.row == 0 => return true,
             Screen::Sounds => {
@@ -1077,9 +1185,22 @@ impl App {
 
     /// A click on the screen does what it lands on. True if a file should be chosen.
     pub fn click_screen(&mut self, x: f32, y: f32) -> bool {
+        if let Some(step) = self.tour {
+            self.tour = (step + 1 < TOUR.len()).then_some(step + 1);
+            self.changed = true;
+            return false;
+        }
         let page = self.page();
         match crate::screen::spot(&page, x, y) {
             Some(Spot::Title) if self.screen != Screen::Home => self.press(Key::Back),
+            Some(Spot::Note) => {
+                self.screen = if self.screen == Screen::Tempo {
+                    Screen::Home
+                } else {
+                    Screen::Tempo
+                };
+                self.changed = true;
+            }
             // The window takes these: they move the camera or a value.
             Some(Spot::Title | Spot::Zoom | Spot::Dial(..)) | None => {}
             Some(Spot::Item(item)) => match self.screen {
@@ -1103,7 +1224,7 @@ impl App {
     }
 
     /// Plays the part of the sound under a click.
-    fn hear_part(&mut self, share: f32) {
+    pub(super) fn hear_part(&mut self, share: f32) {
         let Some(layer) = self.selection.layer_of(&self.project).cloned() else {
             return;
         };

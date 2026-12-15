@@ -1,7 +1,9 @@
 //! What the device does: every key, pad and knob ends up here.
 
 mod library;
+mod os;
 mod pages;
+mod tabs;
 pub mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -10,16 +12,18 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
+pub use os::Ask;
+
 use library::{Splitting, Take};
 use worker::{Done, Job, Wake, Worker};
 
-use crate::audio::engine::{Clip, Command, Kit, KitLayer, KitPad, Remote, Report};
+use crate::audio::engine::{Arp, Clip, Command, Kit, KitLayer, KitPad, Remote, Report};
 use crate::audio::master::Master;
 use crate::audio::touch::{Touch, Touches};
 use crate::media::files::{self, Audio};
 use crate::media::kit;
 use crate::project::model::{
-    Event, Layer, Move, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode, Project, Selection,
+    Event, Layer, Length, Move, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode, Project, Selection,
     Sequence, Sound, SoundId, TrackKind,
 };
 use crate::project::{pattern, store};
@@ -45,6 +49,8 @@ pub enum Screen {
     Mix,
     Song,
     Master,
+    /// The tempo, swing and length, with TAP to tap it in.
+    Tempo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,11 +127,13 @@ fn note(scale: usize, step: usize) -> i8 {
     notes[step % notes.len()] + 12 * (step / notes.len()) as i8
 }
 
-const SETTINGS: [(&str, [&str; 2]); 4] = [
-    ("CLICKS", ["off", "on"]),
-    ("HAPTICS", ["off", "on"]),
-    ("BRIGHT", ["off", "on"]),
-    ("DAY", ["off", "on"]),
+/// The settings on the front, named as engraved, and what each of their two ends means.
+const SETTINGS: [(&str, [&str; 2]); 5] = [
+    ("KEY SOUNDS", ["off", "on"]),
+    ("TRACKPAD", ["off", "on"]),
+    ("LIGHTS", ["dim", "bright"]),
+    ("SCREEN", ["dark", "light"]),
+    ("ZOOM", ["on the device", "fills the window"]),
 ];
 
 pub struct App {
@@ -152,6 +160,8 @@ pub struct App {
     pub feel: bool,
     /// The lights at full strength, or dimmed.
     pub bright: bool,
+    /// The touch screen fills the window instead of the device's screen.
+    pub big_screen: bool,
     /// REC GAIN, 0 to 1, the middle unchanged.
     pub gain: f32,
     touches: Touches,
@@ -209,6 +219,8 @@ pub struct App {
     bank: usize,
     repeat: Option<usize>,
     scale: Option<usize>,
+    /// Which way held notes are played in turn, with Notes and Repeat on.
+    arp: Arp,
     /// Ticks recorded hits are pulled to; 0 leaves them as played.
     grid: u32,
     parts: usize,
@@ -226,7 +238,29 @@ pub struct App {
     /// The MIDI keyboard or pads plugged in, by name.
     pub midi: Option<String>,
     midi_in: Option<crate::audio::midi::Midi>,
+    /// The full-window screen and its page, while it is open.
+    pub os: Option<crate::screen::os::Tab>,
+    /// Where the pointer is on it, in points.
+    pub os_pointer: Option<(f32, f32)>,
+    /// The first step the grid shows.
+    grid_from: usize,
+    /// When each pad was last hit and how hard.
+    lit: HashMap<usize, (Instant, f32)>,
+    /// What a drag on the full-window screen started from, and whether it adds hits or takes them away.
+    os_from: f64,
+    os_paint: Option<bool>,
+    /// The grid as a piano roll of the selected pad, from this pitch up; None shows the pads.
+    os_notes: Option<i8>,
+    /// The parts last found, for which sound, stretch and way of chopping.
+    chopped: std::cell::RefCell<Option<Chopped>>,
+    /// While recording: when it started and when one pass is over.
+    record_pass: Option<(Instant, Instant)>,
+    browse: tabs::Browse,
+    /// The first-run tour, at this step.
+    pub tour: Option<usize>,
 }
+
+type Chopped = ((SoundId, u64, u64, usize), Arc<Vec<(usize, usize)>>);
 
 impl App {
     /// Opens the project changed last, or starts one with the starter kit.
@@ -260,6 +294,7 @@ impl App {
             touch_sounds: true,
             feel: true,
             bright: true,
+            big_screen: false,
             gain: 0.5,
             touches: Touches::new(rate),
             splitting: None,
@@ -304,6 +339,7 @@ impl App {
             bank: 0,
             repeat: None,
             scale: None,
+            arp: Arp::Up,
             grid: PPQ / 4,
             parts: 0,
             recording: Recording::Off,
@@ -317,6 +353,17 @@ impl App {
             played: None,
             midi: None,
             midi_in: None,
+            os: None,
+            os_pointer: None,
+            grid_from: 0,
+            lit: HashMap::new(),
+            os_from: 0.0,
+            os_paint: None,
+            os_notes: None,
+            chopped: std::cell::RefCell::new(None),
+            record_pass: None,
+            browse: tabs::Browse::default(),
+            tour: None,
         };
         app.sync();
         app
@@ -370,10 +417,12 @@ impl App {
     /// When to look again even if nothing happens.
     pub fn next_wake(&self) -> Option<Instant> {
         let message = self.message.as_ref().map(|(_, since)| *since + MESSAGE);
+        let pass = self.record_pass.map(|(_, end)| end);
         self.unsaved
             .map(|since| since + SAVE_AFTER)
             .into_iter()
             .chain(message)
+            .chain(pass)
             .min()
     }
 
@@ -427,13 +476,14 @@ impl App {
         self.changed = true;
     }
 
-    /// The four settings on the front: clicks, haptics, bright, day.
+    /// The five settings on the front: key sounds, trackpad, lights, screen, zoom.
     pub fn setting(&self, which: usize) -> bool {
         match which {
             0 => self.touch_sounds,
             1 => self.feel,
             2 => self.bright,
-            _ => self.light,
+            3 => self.light,
+            _ => self.big_screen,
         }
     }
 
@@ -442,9 +492,10 @@ impl App {
             0 => self.touch_sounds = on,
             1 => self.feel = on,
             2 => self.bright = on,
-            _ => self.light = on,
+            3 => self.light = on,
+            _ => self.big_screen = on,
         }
-        let (name, words) = SETTINGS[which.min(3)];
+        let (name, words) = SETTINGS[which.min(SETTINGS.len() - 1)];
         self.say(format!("{name}  {}", words[usize::from(on)]));
     }
 
@@ -655,8 +706,12 @@ impl App {
     }
 
     /// With Notes and Repeat both on, held notes play one after another.
-    fn arpeggio(&self) -> bool {
-        self.scale.is_some() && self.repeat.is_some()
+    fn arpeggio(&self) -> Arp {
+        if self.scale.is_some() && self.repeat.is_some() {
+            self.arp
+        } else {
+            Arp::Off
+        }
     }
 
     // ---------- every moment ----------
@@ -691,6 +746,7 @@ impl App {
                 }
                 Done::Read(sound, Ok(audio)) => {
                     self.audio.insert(sound, audio);
+                    self.sound_read(sound);
                 }
                 Done::Analysed(sound, bpm, key) => self.analysed(sound, bpm, key),
                 Done::Imported(result) => self.imported(result),
@@ -704,6 +760,7 @@ impl App {
         self.follow_split();
         self.follow_take();
         self.follow_moves();
+        self.follow_pass();
         let mut recorded = false;
         while let Some(report) = self.remote.as_mut().and_then(Remote::report) {
             recorded |= self.played(report);
@@ -743,6 +800,8 @@ impl App {
             } => {
                 let index = usize::from(pad);
                 self.flashes.push((index, f32::from(velocity) / 127.0));
+                self.lit
+                    .insert(index, (Instant::now(), f32::from(velocity) / 127.0));
                 if index == self.selection.pad {
                     self.played = Some((index, Instant::now()));
                 }
@@ -838,18 +897,29 @@ impl App {
 
     /// Plays recorded knob moves back, unless a hand is on the knob.
     fn follow_moves(&mut self) {
-        if !self.playing() || self.song || self.sequence().moves.is_empty() {
+        if !self.playing() {
             return;
         }
-        let now = self.now_tick();
+        // In a song, the moves of whichever sequence it has got to.
+        let (sequence, now) = if self.song {
+            match pattern::song_place(&self.project, self.rate, self.position()) {
+                Some(place) => place,
+                None => return,
+            }
+        } else {
+            (self.selection.sequence, self.now_tick())
+        };
+        let moves = &self.project.sequences[sequence].moves;
+        if moves.is_empty() {
+            return;
+        }
         let mut master = self.master;
-        for knob in 0..KNOBS.len() {
-            if self.turned[knob].is_some_and(|(_, at)| at.elapsed() < HOLD) {
+        for (knob, turned) in self.turned.iter().enumerate() {
+            if turned.is_some_and(|(_, at)| at.elapsed() < HOLD) {
                 continue;
             }
             let mine = || {
-                self.sequence()
-                    .moves
+                moves
                     .iter()
                     .filter(move |one| usize::from(one.knob) == knob)
             };
@@ -941,15 +1011,7 @@ impl App {
             }
         };
         let velocity = if self.full { 127 } else { velocity };
-        if self.recording == Recording::Armed {
-            self.recording = Recording::On;
-            self.past_record();
-            self.project.sequences[self.selection.sequence].tracks[self.selection.track]
-                .events
-                .clear();
-            self.send_pattern();
-            self.send(Command::Play);
-        }
+        self.start_armed();
         if self
             .pads()
             .get(index)
@@ -971,6 +1033,32 @@ impl App {
             });
         }
         self.held.insert(pad, (index, tunes));
+    }
+
+    /// Armed, the first thing played starts the recording: this track starts over, and it plays.
+    fn start_armed(&mut self) {
+        if self.recording == Recording::Armed {
+            self.recording = Recording::On;
+            self.start_pass();
+            self.past_record();
+            self.project.sequences[self.selection.sequence].tracks[self.selection.track]
+                .events
+                .clear();
+            self.send_pattern();
+            self.send(Command::Play);
+        }
+    }
+
+    /// Plays the selected pad at a pitch, as a key of the piano roll; `key` names it for letting go.
+    pub(super) fn play_tune(&mut self, key: usize, tune: i8, velocity: u8) {
+        self.start_armed();
+        let index = self.selection.pad;
+        self.send(Command::Hit {
+            pad: index as u8,
+            velocity,
+            tune,
+        });
+        self.held.insert(key, (index, vec![tune]));
     }
 
     pub fn release_pad(&mut self, pad: usize) {
@@ -1155,7 +1243,13 @@ impl App {
             }
             (Key::Back, _) => self.back(),
             (Key::Undo, shift) => self.undo(!shift),
-            (Key::Tap, false) => self.tap(),
+            (Key::Tap, false) => {
+                // Tapping shows the tempo, unless the touch screen already does.
+                if self.os.is_none() {
+                    self.screen = Screen::Tempo;
+                }
+                self.tap();
+            }
             (Key::Tap, true) => self.match_tempo(),
             (Key::Bank, shift) => {
                 self.bank = (self.bank + if shift { 7 } else { 1 }) % 8;
@@ -1244,7 +1338,7 @@ impl App {
                 self.levels = !self.levels;
                 self.full &= !self.levels;
                 self.scale = None;
-                self.send(Command::Arp(false));
+                self.send(Command::Arp(Arp::Off));
                 self.say(if self.levels {
                     "The pads play 16 levels of this sound"
                 } else {
@@ -1289,6 +1383,10 @@ impl App {
                     Recording::Off => Recording::Armed,
                     _ => Recording::Off,
                 };
+                self.record_pass = None;
+                if self.recording == Recording::On {
+                    self.start_pass();
+                }
                 self.song = false;
                 self.past_record();
             }
@@ -1311,6 +1409,63 @@ impl App {
         }
         if !matches!(key, Key::Shift) && self.shift && !self.shift_held {
             self.shift = false;
+        }
+    }
+
+    /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.
+    fn start_pass(&mut self) {
+        let seconds = self.sequence().seconds().max(0.1);
+        let now = Instant::now();
+        self.record_pass = Some((now, now + Duration::from_secs_f64(seconds)));
+    }
+
+    fn follow_pass(&mut self) {
+        let Some((_, end)) = self.record_pass else {
+            return;
+        };
+        if self.recording != Recording::On {
+            self.record_pass = None;
+        } else if Instant::now() >= end {
+            self.record_pass = None;
+            self.recording = Recording::Off;
+            self.send_pattern();
+            self.say(format!(
+                "Recorded {}. It keeps playing. OVERDUB adds more, UNDO takes it back",
+                self.length_words()
+            ));
+        } else {
+            self.changed = true;
+        }
+    }
+
+    /// How long the sequence is, in words.
+    pub fn length_words(&self) -> String {
+        match self.sequence().length {
+            Length::Bars(1) => "1 bar".into(),
+            Length::Bars(bars) => format!("{bars} bars"),
+            Length::Free(seconds) => format!("{seconds:.1} s"),
+        }
+    }
+
+    /// While recording or waiting to: how far through one pass, and what to say about it.
+    pub fn record_progress(&self) -> Option<(f32, String)> {
+        match (self.recording, self.record_pass) {
+            (Recording::Armed, _) => {
+                Some((0.0, format!("Play a pad to record {}", self.length_words())))
+            }
+            (Recording::On, Some((start, end))) => {
+                let whole = (end - start).as_secs_f32().max(0.001);
+                let share = (start.elapsed().as_secs_f32() / whole).clamp(0.0, 1.0);
+                let words = match self.sequence().length {
+                    Length::Bars(bars) => format!(
+                        "Recording bar {} of {bars}",
+                        ((share * bars as f32) as u32 + 1).min(bars)
+                    ),
+                    Length::Free(_) => "Recording".to_owned(),
+                };
+                Some((share, words))
+            }
+            _ => None,
         }
     }
 
@@ -1346,6 +1501,7 @@ impl App {
     fn stop(&mut self) {
         let was = self.playing();
         self.recording = Recording::Off;
+        self.record_pass = None;
         self.overdub = false;
         self.song = false;
         self.send(if was { Command::Stop } else { Command::Silence });

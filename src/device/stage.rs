@@ -82,7 +82,7 @@ pub const VOLUME: usize = 3;
 pub const SELECT: usize = 4;
 /// REC GAIN on the back.
 pub const GAIN: usize = 5;
-pub const SETTINGS: [&str; 4] = ["sounds", "feel", "lights", "screen"];
+pub const SETTINGS: [&str; 5] = ["sounds", "feel", "lights", "screen", "zoom"];
 /// The camera: critically damped, so it arrives quickly and never swings past.
 const VIEW: Feel = Feel {
     stiffness: 120.0,
@@ -100,7 +100,7 @@ pub enum Control {
     Knob(usize),
     Fader,
     Screen,
-    /// One of the four setting keys on the front.
+    /// One of the setting knobs on the front.
     Setting(usize),
     /// A connection on the back.
     Port(usize),
@@ -133,7 +133,7 @@ pub struct Stage {
     presses: HashMap<usize, Press>,
     turns: [Spring; 6],
     /// How far round each setting knob is, 0 off to 1 on.
-    twists: [Spring; 4],
+    twists: [Spring; SETTINGS.len()],
     bright: bool,
     pub hand: Hand,
     view: View,
@@ -199,15 +199,17 @@ pub fn help(control: Control) -> &'static str {
             Key::Open(Screen::Song) => "SONG: the sequences, in the order they play",
             Key::Open(_) => "Opens a screen",
             Key::Undo => "UNDO: takes the last change back. SHIFT: redo",
-            Key::Tap => "TAP: tap the tempo. SHIFT: match the sound's tempo",
+            Key::Tap => "TAP: press it in time to set the tempo. SHIFT: match the sound's tempo",
             Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: back",
             Key::Repeat => "REPEAT: hold a pad and it repeats in time",
             Key::Levels => "16 LEVELS: the pads play this sound from soft to hard",
             Key::Notes => "NOTES: the pads play this sound as a scale. SHIFT: chords",
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
             Key::Erase => "ERASE: press a pad to erase its hits. SHIFT + pad: clear it",
-            Key::Record => "RECORD: records from the first pad you play",
-            Key::Overdub => "OVERDUB: records on top of what is there",
+            Key::Record => "RECORD: records one pass of the sequence, from the first pad you play",
+            Key::Overdub => {
+                "OVERDUB: adds to what is there, every time round, until you press it again"
+            }
             Key::Stop => "STOP: stops. Press twice to silence everything",
             Key::Play => "PLAY: plays the sequence. SHIFT: hear the selected sound",
             Key::Shift => "SHIFT: the orange names on the keys",
@@ -215,7 +217,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Fx => "XY FX: hold pads to sweep the filter and echo",
             Key::Auto => "AUTO: record knob moves too. SHIFT: clear them",
             Key::Full => "FULL LEVEL: every hit at full strength",
-            Key::Tc => "TC: what recorded hits snap to. SHIFT: swing",
+            Key::Tc => "TIMING: what recorded hits snap to. SHIFT: swing",
             Key::Seq => "SEQ: the next sequence. SHIFT: a copy of this one",
             Key::Copy => "COPY: press a pad to copy the selected pad to it",
             Key::Click => "CLICK: a metronome while you record",
@@ -226,11 +228,12 @@ pub fn help(control: Control) -> &'static str {
         Control::Knob(GAIN) => "REC GAIN: how loud the input records",
         Control::Knob(_) => "Drag up or down. The screen names what it changes",
         Control::Fader => "PAD LEVEL: how loud the selected pad is",
-        Control::Screen => "Click a row to choose it",
-        Control::Setting(0) => "CLICKS: the device clicks when you touch it",
-        Control::Setting(1) => "HAPTICS: the trackpad ticks as knobs turn",
-        Control::Setting(2) => "BRIGHT: lights full, or dimmed when off",
-        Control::Setting(_) => "DAY: a light screen, or dark when off",
+        Control::Screen => "Click what you want. The corner button opens the touch screen",
+        Control::Setting(0) => "KEY SOUNDS: the keys and knobs click when you use them",
+        Control::Setting(1) => "TRACKPAD: your trackpad ticks as knobs turn",
+        Control::Setting(2) => "LIGHTS: the device's lights, dim or bright",
+        Control::Setting(3) => "SCREEN: a dark screen or a light one",
+        Control::Setting(_) => "ZOOM: the touch screen opens on the device, or fills the window",
         Control::Port(_) => "Shows what is connected",
     }
 }
@@ -330,7 +333,7 @@ impl Stage {
             targets,
             presses,
             turns: [Spring::default(); 6],
-            twists: [Spring::default(); 4],
+            twists: [Spring::default(); SETTINGS.len()],
             bright: true,
             hand: Hand::default(),
             view: View::Top,

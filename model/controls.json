@@ -42,16 +42,39 @@
   },
   "settings": {
     "sounds": {
-      "label": "CLICKS"
+      "label": "KEY SOUNDS",
+      "ends": [
+        "OFF",
+        "ON"
+      ]
     },
     "feel": {
-      "label": "HAPTICS"
+      "label": "TRACKPAD",
+      "ends": [
+        "OFF",
+        "ON"
+      ]
     },
     "lights": {
-      "label": "BRIGHT"
+      "label": "LIGHTS",
+      "ends": [
+        "DIM",
+        "BRIGHT"
+      ]
     },
     "screen": {
-      "label": "DAY"
+      "label": "SCREEN",
+      "ends": [
+        "DARK",
+        "LIGHT"
+      ]
+    },
+    "zoom": {
+      "label": "ZOOM",
+      "ends": [
+        "DEVICE",
+        "WINDOW"
+      ]
     }
   }
 }

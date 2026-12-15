@@ -258,14 +258,14 @@
       }
     },
     "settings": {
-      "$comment": "The settings on the front wall: four accent knobs packed towards the right end, each with a bar across its face, a ring of dots lit as far as it is turned, the name beside it. cm, columns in grid steps.",
-      "firstColumn": 11.3,
-      "spacing": 2.6,
+      "$comment": "The settings on the front wall: five accent knobs packed towards the right end, each with a tall grip bar across its face, a ring of dots lit as far as it is turned, the name beside it and what its two ends mean below. cm, columns in grid steps.",
+      "firstColumn": 8.1,
+      "spacing": 2.75,
       "radius": 0.44,
       "out": 0.42,
       "edge": 0.07,
-      "ridge": 0.16,
-      "ridgeHeight": 0.07,
+      "ridge": 0.2,
+      "ridgeHeight": 0.2,
       "seat": 0.035,
       "dots": 7,
       "dotRadius": 0.046,
@@ -273,7 +273,8 @@
       "sweep": 240,
       "knobShift": -0.5,
       "nameFrom": 0.8,
-      "nameSize": 0.14
+      "nameSize": 0.14,
+      "endsSize": 0.085
     },
     "speaker": {
       "$comment": "The speaker at the left end of the front wall: a pill of drilled holes, largest in the middle, finer towards the ends. cm, x in grid steps.",

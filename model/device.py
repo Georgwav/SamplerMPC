@@ -599,7 +599,7 @@ def knurl(name, cx, cy, r, z0, z1, material, ridges=72, depth=0.03):
     return o
 
 
-# ---------- settings edge: four accent knobs at the right, a speaker at the left ----------
+# ---------- settings edge: five accent knobs at the right, a speaker at the left ----------
 FRONT = -H / 2
 with open(os.path.join(HERE, "controls.json"), encoding="utf-8") as file:
     SETTINGS = {k: v for k, v in __import__("json").load(file)["settings"].items() if not k.startswith("$")}
@@ -620,8 +620,8 @@ def wall_block(name, x, w, h, inward, outward, material, corner, edge=0.0):
     return on_wall(o, x)
 
 
-# Four accent knobs packed towards the right end, turned by a click: a raised bar across its face,
-# a ring of dots round it that light up as it turns, its name beside it.
+# Five accent knobs packed towards the right end, turned by a click: a tall grip bar across its face,
+# a ring of dots round it that light up as it turns, its name beside it and what its ends mean below.
 KNOB_R, KNOB_OUT = SETTING["radius"], SETTING["out"]
 DOTS, DOT_R, DOT_REACH, DOT_SWEEP = SETTING["dots"], SETTING["dotRadius"], SETTING["dotReach"], SETTING["sweep"]
 ACCENT_KNOB = mat("accent_knob", BODY_COLORS["keyAccent"], rough=0.38, coat=0.25)
@@ -664,7 +664,10 @@ for i, (ident, spec) in enumerate(SETTINGS.items()):
         dx, dy = math.sin(a) * DOT_REACH, math.cos(a) * DOT_REACH
         light = f"led-setting-{ident}-{k}"
         remember(light, on_wall(cylinder(light, dx, dy, DOT_R, -0.03, 0.012, DOT_DARK, edge=0.008, segments=2, verts=24), x))
-    face_cut(frame, "frame", lambda z0, z1, spec=spec, x=x: solid_text(spec["label"], 0, -0.06, SETTING["nameSize"], z0, z1, align="LEFT"), PRINT_ON_METAL, x + SETTING["nameFrom"], 0, ENGRAVE * 0.6)
+    face_cut(frame, "frame", lambda z0, z1, spec=spec, x=x: solid_text(spec["label"], 0, 0.02, SETTING["nameSize"], z0, z1, align="LEFT"), PRINT_ON_METAL, x + SETTING["nameFrom"], 0, ENGRAVE * 0.6)
+    # Below the name, what the knob's two ends mean: left end / right end.
+    ends = " / ".join(spec["ends"])
+    face_cut(frame, "frame", lambda z0, z1, ends=ends: solid_text(ends, 0, -0.2, SETTING["endsSize"], z0, z1, align="LEFT"), PRINT_ON_METAL, x + SETTING["nameFrom"], 0, ENGRAVE * 0.5)
 
 
 # The speaker on the left: a pill of drilled holes, widest in the middle and finer towards its ends.

@@ -5,7 +5,11 @@ use std::sync::{Arc, LazyLock};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, VariableFont};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
+pub mod os;
+
 pub const WIDTH: f32 = 1270.0;
+/// The device's screen in pixels.
+pub const SIZE: (u32, u32) = (1270, 600);
 pub const HEIGHT: f32 = 600.0;
 const EDGE: f32 = 44.0;
 const TOP: f32 = 112.0;
@@ -276,6 +280,15 @@ impl Canvas {
     }
 }
 
+/// How wide a line of text is at a size, in the same units.
+fn measure(font: &FontVec, words: &str, size: f32) -> f32 {
+    let scaled = font.as_scaled(PxScale::from(size));
+    words
+        .chars()
+        .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+        .sum()
+}
+
 /// The page as straight RGBA, ready for the device.
 pub fn draw(page: &Page) -> Vec<u8> {
     let inks = inks(page.light);
@@ -303,6 +316,14 @@ pub fn draw(page: &Page) -> Vec<u8> {
         1.0,
         400.0,
     );
+    if hover == Some(Spot::Note) {
+        canvas.rounded(
+            [WIDTH * 0.6, 14.0, ZOOM[0] - 12.0 - WIDTH * 0.6, 80.0],
+            20.0,
+            inks.line,
+            None,
+        );
+    }
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
     body(&mut canvas, &page.body, &inks, hover);
     canvas.text(
@@ -541,6 +562,8 @@ fn column(index: usize) -> [f32; 4] {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot {
     Title,
+    /// The tempo at the top right: opens the tempo.
+    Note,
     /// The zoom button in the corner.
     Zoom,
     /// One of the three values, and where along its bar.
@@ -557,6 +580,8 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
     if y < TOP - 6.0 {
         return Some(if x > ZOOM[0] - 16.0 {
             Spot::Zoom
+        } else if x > WIDTH * 0.6 {
+            Spot::Note
         } else {
             Spot::Title
         });

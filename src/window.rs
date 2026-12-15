@@ -13,7 +13,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::app::{App, Key, Screen, worker::Wake};
+use crate::app::{App, Ask, Key, Screen, worker::Wake};
 use crate::audio::output::Output;
 use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
@@ -24,6 +24,7 @@ use crate::menu::{Action, Bar};
 use crate::project::store;
 use crate::screen;
 use crate::screen::Spot;
+use crate::screen::os;
 
 /// A drag this long turns a knob through its whole range.
 const KNOB_DRAG: f64 = 220.0;
@@ -35,22 +36,31 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(350);
 const STILL: f64 = 5.0;
 /// A drag the window's full height turns the device in the hand this far.
 const TURN_PER_SCREEN: f32 = 210.0;
+/// Pixels of the device's screen to a point of the touch screen drawn on it.
+const ON_DEVICE: f32 = 1.2;
+/// The touch screen's playhead and fading pads move this often.
+const OS_TICK: Duration = Duration::from_millis(33);
 /// Detents closer together than this make one click.
 const DETENT_GAP: Duration = Duration::from_millis(28);
 
-/// What stays the same from one start to the next: the volume and the four settings.
+/// What stays the same from one start to the next: the volume and the settings on the front.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Prefs {
     volume: f32,
-    settings: [bool; 4],
+    settings: Vec<bool>,
+    /// The first-run tour has been shown.
+    toured: bool,
 }
+
+const SETTINGS_AT_FIRST: [bool; 5] = [true, true, true, false, false];
 
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             volume: 0.8,
-            settings: [true, true, true, false],
+            settings: SETTINGS_AT_FIRST.to_vec(),
+            toured: false,
         }
     }
 }
@@ -70,7 +80,10 @@ impl Prefs {
     fn of(app: &App) -> Self {
         Self {
             volume: app.volume,
-            settings: std::array::from_fn(|which| app.setting(which)),
+            settings: (0..SETTINGS_AT_FIRST.len())
+                .map(|which| app.setting(which))
+                .collect(),
+            toured: true,
         }
     }
 
@@ -130,6 +143,9 @@ struct Picture {
     place: Placement,
     parts: Vec<PartState>,
     screen: Option<Vec<u8>>,
+    /// The full-window screen: shown instead of the device while open, with new pixels when it changed.
+    panel_on: bool,
+    panel: Option<Vec<u8>>,
 }
 
 /// A knob or fader in the hand.
@@ -169,6 +185,16 @@ struct Desk {
     screen_dial: Option<usize>,
     /// What on the screen the pointer rests on.
     hovered: Option<Spot>,
+    /// What each place on the full-window screen does, as last drawn, and the size it was drawn at.
+    os_hits: Vec<os::Hit>,
+    os_drawn: Option<(u32, u32)>,
+    /// When it was last drawn: what moves by itself is drawn at most thirty times a second.
+    os_painted: Instant,
+    /// What on it is held down, and where the pointer went down.
+    os_held: Option<(os::Hit, Vec2)>,
+    os_hover: Option<os::Spot>,
+    /// Where the touch screen was shown last: nowhere, on the device, or over the window.
+    os_where: Option<bool>,
     modifiers: ModifiersState,
     /// Turning the device in the hand: where the pointer was, and how far it has gone.
     turning: Option<(Vec2, f32)>,
@@ -201,10 +227,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.listen_midi();
     let prefs = Prefs::load();
     app.set_volume(prefs.volume);
-    app.touch_sounds = prefs.settings[0];
-    app.feel = prefs.settings[1];
-    app.bright = prefs.settings[2];
-    app.light = prefs.settings[3];
+    let setting = |which: usize| {
+        prefs
+            .settings
+            .get(which)
+            .copied()
+            .unwrap_or(SETTINGS_AT_FIRST[which])
+    };
+    app.touch_sounds = setting(0);
+    app.feel = setting(1);
+    app.bright = setting(2);
+    app.light = setting(3);
+    app.big_screen = setting(4);
+    if !prefs.toured {
+        app.tour = Some(0);
+    }
     let model = Model::load()?;
     let mut desk = Desk {
         app,
@@ -226,6 +263,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         scrolled: None,
         screen_dial: None,
         hovered: None,
+        os_hits: Vec::new(),
+        os_drawn: None,
+        os_painted: Instant::now(),
+        os_held: None,
+        os_hover: None,
+        os_where: None,
         modifiers: ModifiersState::empty(),
         turning: None,
         last_detent: Instant::now(),
@@ -309,7 +352,14 @@ impl ApplicationHandler<Event> for Desk {
                 self.dirty = true;
             }
             WindowEvent::DroppedFile(path) => self.app.add_file(path),
-            WindowEvent::CursorLeft { .. } => self.app.set_help(None),
+            WindowEvent::CursorLeft { .. } => {
+                self.app.set_help(None);
+                if self.app.os.is_some() && self.os_held.is_none() {
+                    self.os_hover = None;
+                    self.app.os_pointer = None;
+                    self.app.changed = true;
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let scale = self
                     .shown
@@ -440,7 +490,11 @@ impl Desk {
         let redraw = self.app.changed || step != self.seen;
         self.seen = step;
         self.app.changed = false;
-        if !(moving || redraw || self.dirty || self.app.busy()) {
+        self.place_os();
+        let os_open = self.app.os.is_some();
+        let on_device = os_open && !self.app.big_screen;
+        let os_moving = os_open && self.app.os_moving();
+        if !(moving || redraw || self.dirty || self.app.busy() || os_moving) {
             self.last_frame = None;
             return;
         }
@@ -448,12 +502,46 @@ impl Desk {
         self.dirty = false;
         let Some(shown) = &self.shown else { return };
         let size = shown.window.inner_size();
+        let size = (size.width.max(1), size.height.max(1));
+        let scale = shown.window.scale_factor() as f32;
+        // The touch screen is drawn on the device's screen, or over the whole window.
+        let (target, density) = if on_device {
+            (screen::SIZE, ON_DEVICE)
+        } else {
+            (size, scale)
+        };
+        let drawn = if os_open {
+            let ticking = os_moving && self.os_painted.elapsed() >= OS_TICK;
+            let due = redraw || ticking || self.os_drawn != Some(target);
+            due.then(|| {
+                let (pixels, hits) = os::draw(&self.app.os_view(), target, density);
+                self.os_hits = hits;
+                self.os_drawn = Some(target);
+                self.os_painted = Instant::now();
+                pixels
+            })
+        } else {
+            self.os_drawn = None;
+            self.os_hits.clear();
+            None
+        };
+        let (on_screen, panel) = if on_device {
+            (drawn, None)
+        } else {
+            (
+                (redraw && !os_open).then(|| screen::draw(&self.app.page())),
+                drawn,
+            )
+        };
+        let Some(shown) = &self.shown else { return };
         let picture = Picture {
-            size: (size.width.max(1), size.height.max(1)),
+            size,
             pose,
             place: self.stage.placement(),
             parts: self.stage.states(),
-            screen: redraw.then(|| screen::draw(&self.app.page())),
+            screen: on_screen,
+            panel_on: os_open && !on_device,
+            panel,
         };
         self.painting = shown.painter.send(picture).is_ok();
     }
@@ -539,7 +627,71 @@ impl Desk {
         }
     }
 
+    /// Moves the camera to wherever the touch screen is now shown, and closes it if the camera leaves.
+    fn place_os(&mut self) {
+        let want = self.app.os.map(|_| self.app.big_screen);
+        if want != self.os_where {
+            let aspect = self.aspect();
+            match (self.os_where, want) {
+                (_, Some(false)) => self.stage.look(View::Screen, aspect),
+                (Some(false), _) if self.stage.view() == View::Screen => {
+                    self.stage.look(View::Top, aspect);
+                }
+                _ => {}
+            }
+            self.os_where = want;
+            self.os_drawn = None;
+            self.app.changed = true;
+        }
+        if want == Some(false) && self.stage.view() != View::Screen {
+            self.release_os_pointer();
+            self.app.close_os();
+            self.os_where = None;
+        }
+    }
+
+    /// Window points to one point of the touch screen on the device, seen close.
+    fn os_zoom(&self) -> f32 {
+        self.view().map_or(1.0, |(size, _, _)| {
+            size.x / (screen::SIZE.0 as f32 / ON_DEVICE)
+        })
+    }
+
+    /// Where the pointer is on the touch screen, in its points.
+    fn os_point(&self) -> Option<(f32, f32)> {
+        if self.app.big_screen {
+            return Some((self.pointer.x, self.pointer.y));
+        }
+        let touch = self.under()?;
+        (touch.control == Control::Screen).then(|| {
+            let (wide, tall) = screen::SIZE;
+            (
+                touch.at.x * wide as f32 / ON_DEVICE,
+                touch.at.y * tall as f32 / ON_DEVICE,
+            )
+        })
+    }
+
     fn mouse_down(&mut self, events: &ActiveEventLoop) {
+        if self.app.os.is_some() {
+            match self.os_point() {
+                Some(point) => {
+                    if let Some(hit) = os::hit_at(&self.os_hits, point) {
+                        self.os_held = Some((hit, self.pointer));
+                        if self.app.os_press(hit, point) == Ask::ChooseFile {
+                            self.choose_file();
+                        }
+                    }
+                    return;
+                }
+                // Off the screen: the keys and pads still work; anywhere else leads back.
+                None if self.under().is_none() => {
+                    self.app.close_os();
+                    return;
+                }
+                None => {}
+            }
+        }
         let Some(touch) = self.under() else {
             // The rim below the pads leads down to the settings, the back rim round to the jacks.
             if !self.stage.hand.up()
@@ -592,13 +744,10 @@ impl Desk {
             Control::Knob(GAIN) if twice => self.app.gain = 0.5,
             Control::Knob(knob) if twice && knob != SELECT => self.app.reset_dial(knob),
             Control::Screen => match screen::spot(&self.app.page(), touch.at.x, touch.at.y) {
+                // The corner button opens the screen to the whole window.
                 Some(Spot::Zoom) => {
-                    let to = if self.stage.view() == View::Screen {
-                        View::Top
-                    } else {
-                        View::Screen
-                    };
-                    self.stage.look(to, self.aspect());
+                    self.release_os_pointer();
+                    self.app.open_os();
                 }
                 // The values on the screen move by a click or a drag along their bars, no knob needed.
                 Some(Spot::Dial(index, share)) => {
@@ -627,6 +776,38 @@ impl Desk {
     }
 
     fn drag(&mut self) {
+        if self.app.os.is_some() {
+            let point = self.os_point();
+            if let Some((hit, from)) = self.os_held {
+                let by = (self.pointer - from)
+                    / if self.app.big_screen {
+                        1.0
+                    } else {
+                        self.os_zoom()
+                    };
+                if let Some(point) = point {
+                    self.app.os_drag(hit, point, (by.x, by.y));
+                }
+                return;
+            }
+            let under =
+                point.and_then(|point| os::hit_at(&self.os_hits, point).map(|hit| hit.spot));
+            // Over the grid and the wave every move shows; elsewhere only a new place does.
+            let follows = matches!(under, Some(os::Spot::Cells { .. } | os::Spot::Wave));
+            if under != self.os_hover || follows {
+                self.os_hover = under;
+                self.app.os_pointer = point;
+                self.app.changed = true;
+            }
+            if let Some(shown) = &self.shown {
+                shown.window.set_cursor(if under.is_some() {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                });
+            }
+            return;
+        }
         if let Some((last, gone)) = self.turning {
             let height = self.view().map_or(800.0, |(size, _, _)| size.y);
             let by = self.pointer - last;
@@ -720,7 +901,20 @@ impl Desk {
         }
     }
 
+    /// Forgets the pointer on the full-window screen, and lets go of what it held.
+    fn release_os_pointer(&mut self) {
+        if let Some((hit, _)) = self.os_held.take() {
+            self.app.os_release(hit);
+        }
+        self.os_hover = None;
+        self.app.os_pointer = None;
+    }
+
     fn mouse_up(&mut self) {
+        if let Some((hit, _)) = self.os_held.take() {
+            self.app.os_release(hit);
+            return;
+        }
         self.screen_dial = None;
         if let Some((_, gone)) = self.turning.take() {
             // A click without a turn puts it back on the table; after a turn it stays in the hand.
@@ -749,6 +943,9 @@ impl Desk {
     }
 
     fn wheel(&mut self, by: f64) {
+        if self.app.os.is_some() {
+            return;
+        }
         match self.under().map(|touch| touch.control) {
             Some(control @ (Control::Knob(0..=VOLUME | GAIN) | Control::Fader)) => {
                 let id = if let Control::Knob(knob) = control {
@@ -802,6 +999,16 @@ impl Desk {
         let down = event.state == ElementState::Pressed;
         // Command keys belong to the menu bar.
         if self.modifiers.super_key() {
+            return;
+        }
+        if down && code == KeyCode::Escape && self.app.tour.is_some() {
+            self.app.tour = None;
+            self.app.changed = true;
+            return;
+        }
+        if down && code == KeyCode::Escape && self.app.os.is_some() {
+            self.release_os_pointer();
+            self.app.close_os();
             return;
         }
         // Any key brings the camera back up from a wall; Escape does only that, from the screen too.
@@ -927,6 +1134,9 @@ fn paint(
         if let Some(screen) = &picture.screen {
             renderer.show(screen);
         }
+        if let Some(panel) = &picture.panel {
+            renderer.show_panel(picture.size, panel);
+        }
         if (config.width, config.height) != picture.size {
             (config.width, config.height) = picture.size;
             surface.configure(&renderer.device, &config);
@@ -935,13 +1145,17 @@ fn paint(
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
                 let view = texture.texture.create_view(&Default::default());
-                renderer.draw(
-                    &view,
-                    picture.size,
-                    &picture.pose,
-                    &picture.place,
-                    &picture.parts,
-                );
+                if picture.panel_on {
+                    renderer.draw_panel(&view);
+                } else {
+                    renderer.draw(
+                        &view,
+                        picture.size,
+                        &picture.pose,
+                        &picture.place,
+                        &picture.parts,
+                    );
+                }
                 renderer.queue.present(texture);
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {

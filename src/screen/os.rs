@@ -1573,7 +1573,8 @@ fn program_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         ui.outline(rect, 14.0, ui.inks.line, 1.5);
         let [cx, cy, cw, ch] = rect;
         ui.caption(&card.name.to_uppercase(), cx + 14.0, cy + 20.0, cw - 28.0);
-        let step = ((ch - 30.0) / 3.0).min(52.0);
+        let rows = card.knobs.len().max(3) as f32;
+        let step = ((ch - 30.0) / rows).min(52.0);
         for (index, knob) in card.knobs.iter().enumerate() {
             ui.slide(
                 [

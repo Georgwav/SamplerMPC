@@ -45,7 +45,12 @@ pub struct WholeMix {
     pub filter: f32,
     pub echo: f32,
     pub crunch: f32,
+    /// How far apart echoes are, one of `ECHO_TIMES`.
+    pub echo_time: u8,
 }
+
+/// The echo times to pick from: their name and their length in beats.
+pub const ECHO_TIMES: [(&str, f64); 3] = [("1/8", 0.5), ("Dotted 1/8", 0.75), ("1/4", 1.0)];
 
 impl Default for WholeMix {
     fn default() -> Self {
@@ -53,7 +58,16 @@ impl Default for WholeMix {
             filter: 0.5,
             echo: 0.0,
             crunch: 0.0,
+            // A dotted eighth, the echo that sits best in a groove.
+            echo_time: 1,
         }
+    }
+}
+
+impl WholeMix {
+    /// How far apart echoes are, in beats.
+    pub fn echo_beats(&self) -> f64 {
+        ECHO_TIMES[usize::from(self.echo_time).min(ECHO_TIMES.len() - 1)].1
     }
 }
 

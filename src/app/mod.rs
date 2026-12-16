@@ -195,7 +195,8 @@ pub struct App {
     master: Master,
     /// Per master knob: the tick it last wrote and when it was last turned by hand.
     turned: [Option<(u32, Instant)>; 3],
-    solo: Option<usize>,
+    /// The pads soloed: while any are, only they are heard.
+    solo: std::collections::BTreeSet<usize>,
     soloing: bool,
     copy: bool,
     chords: usize,
@@ -336,7 +337,7 @@ impl App {
             take_bars: 0,
             master: Master::default(),
             turned: [None; 3],
-            solo: None,
+            solo: Default::default(),
             soloing: false,
             copy: false,
             chords: 0,
@@ -416,12 +417,28 @@ impl App {
         self.send(Command::Master(self.master));
     }
 
+    /// Frames between two echoes at this tempo.
+    pub(super) fn echo_time(&self) -> usize {
+        let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
+        (beat * self.project.mix.echo_beats()) as usize
+    }
+
+    /// Picks how far apart the echoes are, for the shared echo, the Whole Mix echo and every pad's.
+    pub(super) fn set_echo_time(&mut self, time: u8) {
+        if self.project.mix.echo_time != time {
+            self.project.mix.echo_time = time;
+            self.touched();
+            self.sync();
+        }
+    }
+
     /// The Whole Mix knobs were moved by hand: the project remembers where.
     pub(super) fn keep_mix(&mut self) {
         let mix = WholeMix {
             filter: self.master.filter,
             echo: self.master.echo,
             crunch: self.master.crunch,
+            ..self.project.mix
         };
         if self.project.mix != mix {
             self.project.mix = mix;
@@ -665,8 +682,8 @@ impl App {
         let mut wanted = HashSet::new();
         let mut jobs = Vec::new();
         let mut kit: Vec<Option<KitPad>> = Vec::with_capacity(PADS + 2);
-        // A pad's echo repeats in dotted eighths of this tempo, like the shared one.
-        let echo_time = (60.0 / self.sequence().tempo * 0.75) as f32;
+        // A pad's echo repeats as far apart as the shared one.
+        let echo_time = (60.0 / self.sequence().tempo * self.project.mix.echo_beats()) as f32;
         for (index, pad) in self.pads().to_vec().iter().enumerate() {
             let mut layers = Vec::new();
             let inserts: Vec<Effect> = pad
@@ -722,7 +739,7 @@ impl App {
                 mode: pad.mode,
                 choke: pad.choke,
                 snap: pad.snap,
-                level: if pad.mute || self.solo.is_some_and(|solo| solo != index) {
+                level: if pad.mute || (!self.solo.is_empty() && !self.solo.contains(&index)) {
                     0.0
                 } else {
                     pad.level
@@ -780,13 +797,12 @@ impl App {
         });
         self.send(Command::Repeat(repeat.round() as u64));
         self.send(Command::Arp(self.arpeggio()));
-        self.send(Command::EchoTime(self.echo_time()));
-    }
-
-    /// A dotted eighth, the echo that sits best in a groove.
-    pub(super) fn echo_time(&self) -> usize {
-        let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
-        (beat * 0.75) as usize
+        let echo = self.echo_time();
+        self.send(Command::EchoTime(echo));
+        if self.master.delay != echo {
+            self.master.delay = echo;
+            self.send(Command::Master(self.master));
+        }
     }
 
     /// With Notes and Repeat both on, held notes play one after another.
@@ -1053,6 +1069,13 @@ impl App {
 
     // ---------- pads ----------
 
+    /// Adds a pad to the ones soloed, or takes it out.
+    pub(super) fn toggle_solo(&mut self, pad: usize) {
+        if !self.solo.remove(&pad) {
+            self.solo.insert(pad);
+        }
+    }
+
     /// Presses one of the device's sixteen pads.
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
         let index = self.bank * PADS_PER_BANK + pad;
@@ -1060,7 +1083,7 @@ impl App {
         if self.copy {
             self.copy_to(index);
         } else if self.soloing {
-            self.solo = (self.solo != Some(index)).then_some(index);
+            self.toggle_solo(index);
             self.select(index);
             self.sync();
         } else if self.erase {
@@ -1452,7 +1475,7 @@ impl App {
             }
             (Key::Mute, true) => {
                 self.soloing = !self.soloing;
-                self.solo = None;
+                self.solo.clear();
                 self.sync();
             }
             (Key::Mute, _) => {
@@ -1575,7 +1598,8 @@ impl App {
     fn back(&mut self) {
         if self.shift || self.mute || self.erase || self.copy || self.soloing {
             (self.shift, self.mute, self.erase, self.copy) = (false, false, false, false);
-            (self.soloing, self.solo) = (false, None);
+            self.soloing = false;
+            self.solo.clear();
             self.sync();
         } else if self.screen != Screen::Home {
             self.screen = Screen::Home;

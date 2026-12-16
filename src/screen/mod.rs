@@ -86,6 +86,7 @@ pub struct Strip {
 }
 
 struct Inks {
+    light: bool,
     back: Color,
     ink: Color,
     dim: Color,
@@ -101,6 +102,7 @@ fn inks(light: bool) -> Inks {
     let theme = if light { "light" } else { "dark" };
     let ink = |name: &str| rgb(design::color(&format!("os.{theme}.{name}")));
     Inks {
+        light,
         back: ink("background"),
         ink: ink("ink"),
         dim: ink("dim"),
@@ -109,11 +111,12 @@ fn inks(light: bool) -> Inks {
     }
 }
 
-/// The dials' own colours, the same lights as the rings round the knobs.
-fn dial_color(index: usize) -> Color {
-    rgb(design::color(
-        ["color.light.navy", "color.light.green", "color.light.red"][index % 3],
-    ))
+/// The dials' own colours: the knob rings' navy, green and red, in the screen's theme so they
+/// read on its background.
+fn dial_color(index: usize, light: bool) -> Color {
+    let theme = if light { "light" } else { "dark" };
+    let name = ["navy", "green", "accent"][index % 3];
+    rgb(design::color(&format!("os.{theme}.{name}")))
 }
 
 static TEXT: LazyLock<FontVec> = LazyLock::new(|| {
@@ -354,7 +357,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
             canvas.rounded(
                 [x, bar, room * share, thick],
                 thick / 2.0,
-                dial_color(index),
+                dial_color(index, inks.light),
                 None,
             );
         }
@@ -368,7 +371,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
                 knob * 2.0,
             ],
             knob,
-            dial_color(index),
+            dial_color(index, inks.light),
             None,
         );
         canvas.text(dial.name, (x, 552.0), 36.0, inks.dim, 0.0, room * 0.5);

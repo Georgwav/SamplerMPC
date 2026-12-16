@@ -14,8 +14,6 @@ pub struct MixStrip {
     pub solo: bool,
 }
 
-/// Corners from the design's `os.radius`: small for keys in a strip, medium for a strip's outline.
-const SMALL: f32 = 6.0;
 /// Room at the left for the names of the rows.
 const NAMES: f32 = 52.0;
 
@@ -141,9 +139,9 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 fn header(ui: &mut Ui, strip: &MixStrip, index: usize, chosen: bool, rect: [f32; 4]) {
     let [sx, top, strip_w, _] = rect;
     if chosen {
-        ui.fill(rect, SMALL, ui.inks.ink);
+        ui.fill(rect, RADIUS.small, ui.inks.ink);
     } else if ui.over(rect) {
-        ui.fill(rect, SMALL, ui.inks.line);
+        ui.fill(rect, RADIUS.small, ui.inks.line);
     }
     let (ink, dim) = if chosen {
         (ui.inks.back, ui.inks.back)
@@ -176,7 +174,7 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
     let [sx, fader_y, strip_w, fader_h] = rect;
     let over = ui.over(rect);
     if over {
-        ui.fill(rect, SMALL, ui.inks.tile);
+        ui.fill(rect, RADIUS.small, ui.inks.tile);
     }
     let groove = [sx + strip_w / 2.0 - 7.0, fader_y, 14.0, fader_h];
     ui.fill(groove, 7.0, ui.inks.tile);
@@ -189,7 +187,7 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
             14.0,
             fader_h * level,
         ];
-        ui.fill(filled, 7.0, shown(ui, strip.color));
+        ui.fill(filled, 7.0, pad_color(strip.color, ui.inks.light));
     }
     // A cap with a grip line across, so it reads as something to slide.
     let cap_y = fader_y + fader_h * (1.0 - level);
@@ -197,7 +195,11 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
     let cap_h = if over { 16.0 } else { 14.0 };
     let cap_x = sx + (strip_w - cap_w) / 2.0;
     let cap = if heard { ui.inks.ink } else { ui.inks.dim };
-    ui.fill([cap_x, cap_y - cap_h / 2.0, cap_w, cap_h], SMALL, cap);
+    ui.fill(
+        [cap_x, cap_y - cap_h / 2.0, cap_w, cap_h],
+        RADIUS.small,
+        cap,
+    );
     ui.fill(
         [cap_x + 6.0, cap_y - 1.0, cap_w - 12.0, 2.0],
         1.0,
@@ -215,22 +217,12 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
     );
 }
 
-/// A pad's colour on this screen: the white pad turns grey on the light screen, where white would vanish.
-fn shown(ui: &Ui, color: u8) -> Color {
-    let color = pad_color(color);
-    if ui.inks.back.red() > 0.5 && color.red().min(color.green()).min(color.blue()) > 0.7 {
-        mix(color, ui.inks.ink, 0.45)
-    } else {
-        color
-    }
-}
-
 /// A narrow value set by dragging across it, drawn like the larger ones: a line, its colour, a round handle.
 /// From the middle when it is a balance, with a mark there.
 fn bar(ui: &mut Ui, rect: [f32; 4], share: f32, color: usize, balance: bool, spot: Spot) {
     let [x, y, w, h] = rect;
     let over = ui.over(rect);
-    let color = dial_color(color);
+    let color = dial_color(color, ui.inks.light);
     let thick = if over { 6.0 } else { 4.0 };
     let middle = y + h / 2.0;
     ui.fill(
@@ -268,13 +260,13 @@ fn bar(ui: &mut Ui, rect: [f32; 4], share: f32, color: usize, balance: bool, spo
 /// A key small enough for a mixer strip: outlined, filled in while on.
 fn small_key(ui: &mut Ui, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
     let ink = if on {
-        ui.fill(rect, SMALL, ui.inks.ink);
+        ui.fill(rect, RADIUS.small, ui.inks.ink);
         ui.inks.back
     } else {
         if ui.over(rect) {
-            ui.fill(rect, SMALL, ui.inks.line);
+            ui.fill(rect, RADIUS.small, ui.inks.line);
         }
-        ui.outline(rect, SMALL, ui.inks.line, 1.5);
+        ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
         ui.inks.ink
     };
     ui.label(words, rect, 11.5, ink);

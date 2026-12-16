@@ -40,19 +40,28 @@ pub fn linear(path: &str) -> [f32; 3] {
     })
 }
 
-/// A pad colour's token: `padColors` names it, and it is drawn in the device's own key
-/// colours, the accent keys and the plain white key.
-pub fn pad(index: usize) -> String {
+/// A pad colour on the touch screen or the device's screen, in that screen's own theme:
+/// the device's red is the theme's accent, and the others have their own token there, so
+/// every colour reads on the screen's background.
+pub fn pad_on_screen(index: usize, light: bool) -> String {
     let names = token("padColors")
         .as_array()
         .expect("design.json padColors is a list");
     let name = names[index % names.len()]
         .as_str()
         .expect("design.json padColors are names");
+    let theme = if light { "light" } else { "dark" };
     match name {
-        "white" => "color.body.key".to_owned(),
-        accent => format!("color.accent.{accent}"),
+        "red" => format!("os.{theme}.accent"),
+        other => format!("os.{theme}.{other}"),
     }
+}
+
+/// A number token, e.g. `number("os.radius.small")`.
+pub fn number(path: &str) -> f32 {
+    token(path)
+        .as_f64()
+        .unwrap_or_else(|| panic!("design.json token {path} is not a number")) as f32
 }
 
 /// How many pad colours there are.
@@ -80,7 +89,63 @@ mod tests {
         }
         assert_eq!(pads(), 4);
         for index in 0..pads() {
-            color(&pad(index));
+            color(&pad_on_screen(index, true));
+            color(&pad_on_screen(index, false));
+        }
+        for size in ["small", "medium", "large"] {
+            assert!(number(&format!("os.radius.{size}")) > 0.0);
+        }
+    }
+
+    /// Every typeface the design names is bundled with the app, under its name without spaces.
+    #[test]
+    fn every_typeface_is_bundled() {
+        let faces = token("os.type").as_object().expect("os.type is a table");
+        for name in faces.values().filter_map(Value::as_str) {
+            let file = format!(
+                "{}/assets/fonts/{}.ttf",
+                env!("CARGO_MANIFEST_DIR"),
+                name.replace(' ', "")
+            );
+            assert!(
+                std::path::Path::new(&file).exists(),
+                "{name} is not bundled"
+            );
+        }
+    }
+
+    fn luminance(hex: u32) -> f32 {
+        let [r, g, b] = [16, 8, 0].map(|shift| {
+            let c = ((hex >> shift) & 0xFF) as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    fn contrast(a: &str, b: &str) -> f32 {
+        let (a, b) = (luminance(color(a)), luminance(color(b)));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// On both themes: text, dim text included, reads at 4.5:1, and the pads' and values'
+    /// colours stand out from the background at 3:1.
+    #[test]
+    fn the_screen_reads_in_both_themes() {
+        for theme in ["light", "dark"] {
+            let back = format!("os.{theme}.background");
+            for text in ["ink", "dim"] {
+                let ratio = contrast(&back, &format!("os.{theme}.{text}"));
+                assert!(ratio >= 4.5, "{theme} {text}: {ratio:.2}");
+            }
+            for index in 0..pads() {
+                let mark = pad_on_screen(index, theme == "light");
+                let ratio = contrast(&back, &mark);
+                assert!(ratio >= 3.0, "{mark}: {ratio:.2}");
+            }
         }
     }
 

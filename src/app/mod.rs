@@ -4,7 +4,6 @@ mod library;
 mod midi;
 mod os;
 mod pages;
-mod tabs;
 pub mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -258,7 +257,7 @@ pub struct App {
     chopped: std::cell::RefCell<Option<Chopped>>,
     /// While recording: when it started and when one pass is over.
     record_pass: Option<(Instant, Instant)>,
-    browse: tabs::Browse,
+    browse: os::Browse,
     /// The first-run tour, at this step.
     pub tour: Option<usize>,
 }
@@ -366,7 +365,7 @@ impl App {
             os_notes: None,
             chopped: std::cell::RefCell::new(None),
             record_pass: None,
-            browse: tabs::Browse::default(),
+            browse: os::Browse::default(),
             tour: None,
         };
         app.sync();

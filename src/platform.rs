@@ -74,25 +74,33 @@ pub fn short(folder: &Path) -> String {
     }
 }
 
+/// Starts a helper and waits for it on the side, so it leaves no process behind.
+fn run(command: &mut Command) {
+    if let Ok(mut child) = command.spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
 /// Opens a folder in the file manager.
 pub fn open(folder: &Path) {
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(folder).spawn();
+    run(Command::new("open").arg(folder));
     #[cfg(windows)]
-    let _ = Command::new("explorer").arg(folder).spawn();
+    run(Command::new("explorer").arg(folder));
     #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = Command::new("xdg-open").arg(folder).spawn();
+    run(Command::new("xdg-open").arg(folder));
 }
 
 /// Shows a file in the file manager, picked out where it can.
 pub fn reveal(path: &Path) {
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg("-R").arg(path).spawn();
+    run(Command::new("open").arg("-R").arg(path));
     #[cfg(windows)]
     {
-        let mut select = std::ffi::OsString::from("/select,");
-        select.push(path);
-        let _ = Command::new("explorer").arg(select).spawn();
+        // Explorer wants `/select,"C:\a b\c.wav"`: only the path quoted, not the whole word.
+        use std::os::windows::process::CommandExt;
+        let select = format!("/select,\"{}\"", path.display());
+        run(Command::new("explorer").raw_arg(select));
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {

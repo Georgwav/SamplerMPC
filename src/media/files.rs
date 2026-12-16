@@ -161,14 +161,25 @@ pub fn write(path: &Path, audio: &[Frame], rate: u32) -> io::Result<()> {
 /// Writes WAV of any depth, the same safe way. Whole numbers are dithered, so quiet ends fade
 /// out smoothly instead of crackling.
 pub fn write_as(path: &Path, audio: &[Frame], rate: u32, depth: Depth) -> io::Result<()> {
-    let part = path.with_extension("part");
-    let mut file = BufWriter::new(File::create(&part)?);
     let width = depth.bytes();
     // A WAV says its size in 32 bits, header included: past about 4 GB it would lie.
     let bytes = u32::try_from(audio.len() * 2 * usize::from(width))
         .ok()
         .filter(|bytes| bytes.checked_add(36).is_some())
         .ok_or_else(|| io::Error::other("it is too long for one WAV file"))?;
+    let part = path.with_extension("part");
+    let written = write_wav(&part, audio, rate, depth, bytes);
+    if written.is_err() {
+        // A half-written file is no use to anyone.
+        let _ = std::fs::remove_file(&part);
+    }
+    written?;
+    std::fs::rename(part, path)
+}
+
+fn write_wav(part: &Path, audio: &[Frame], rate: u32, depth: Depth, bytes: u32) -> io::Result<()> {
+    let width = depth.bytes();
+    let mut file = BufWriter::new(File::create(part)?);
     file.write_all(b"RIFF")?;
     file.write_all(&(bytes + 36).to_le_bytes())?;
     file.write_all(b"WAVEfmt ")?;
@@ -206,8 +217,7 @@ pub fn write_as(path: &Path, audio: &[Frame], rate: u32, depth: Depth) -> io::Re
             }
         }
     }
-    file.into_inner()?.sync_all()?;
-    std::fs::rename(part, path)
+    file.into_inner()?.sync_all()
 }
 
 #[cfg(test)]

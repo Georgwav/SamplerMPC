@@ -481,6 +481,8 @@ pub struct App {
     browse: os::Browse,
     /// The BPM typed so far, while one is being typed.
     typing_tempo: Option<String>,
+    /// SELECT on the Tempo page steps by tenths of a beat; its push turns this on and off.
+    fine_tempo: bool,
     /// The scale and repeat speed NOTES and REPEAT come back on with.
     kept_scale: usize,
     kept_repeat: usize,
@@ -631,6 +633,7 @@ impl App {
             record_pass: None,
             browse: os::Browse::default(),
             typing_tempo: None,
+            fine_tempo: false,
             kept_scale: 0,
             kept_repeat: KEY_REPEAT,
             part_at: 0,
@@ -1068,7 +1071,7 @@ impl App {
             None
         };
         let pattern = song.unwrap_or_else(|| {
-            let click = self.click && self.recording != Recording::Off;
+            let click = self.clicking();
             pattern::sequence(
                 &self.project,
                 self.sequence(),
@@ -1216,8 +1219,9 @@ impl App {
                 if index == self.selection.pad {
                     self.played = Some((index, Instant::now()));
                 }
-                let writing =
-                    (self.recording == Recording::On || self.overdub) && !self.counting_in();
+                let writing = (self.recording == Recording::On
+                    || self.overdub && self.recording == Recording::Off)
+                    && !self.counting_in();
                 if !live || !writing || self.song || !self.playing() && clock > 0 {
                     return false;
                 }
@@ -1248,6 +1252,20 @@ impl App {
                 self.sounding.insert(pad, (event.tick, clock));
                 // Recording, not overdubbing, plays a pad over: its old hits make way.
                 let fresh_pad = self.recording == Recording::On && self.replaced.insert(pad);
+                // Said once, the first time a pad played over had hits to lose.
+                let had = self.sequence().tracks[self.selection.track]
+                    .events
+                    .iter()
+                    .any(|old| old.pad == pad);
+                if fresh_pad && had {
+                    let name = self
+                        .pads()
+                        .get(index)
+                        .and_then(|one| one.layers.first())
+                        .and_then(|layer| self.project.sounds.get(&layer.sound))
+                        .map_or_else(|| format!("Pad {}", index + 1), |sound| sound.name.clone());
+                    self.say(format!("{name}'s old hits make way. UNDO brings them back"));
+                }
                 let track = &mut self.project.sequences[self.selection.sequence].tracks
                     [self.selection.track];
                 track.events.retain(|old| {
@@ -1547,10 +1565,14 @@ impl App {
     /// Only the pads played over lose their old hits; the rest of the beat stays.
     fn start_armed(&mut self) {
         if self.recording == Recording::Armed {
-            self.recording = Recording::On;
-            self.start_pass();
+            // An armed overdub has no pass: it adds until OVERDUB or STOP.
+            if self.overdub {
+                self.recording = Recording::Off;
+            } else {
+                self.recording = Recording::On;
+                self.start_pass();
+            }
             self.past_record();
-            self.send_pattern();
             self.send(Command::Play);
         }
     }
@@ -1791,13 +1813,8 @@ impl App {
             (Key::Back, _) => self.back(),
             (Key::Undo, shift) => self.undo(!shift),
             (Key::Redo, _) => self.undo(false),
-            (Key::Tap, false) => {
-                // Tapping shows the tempo, unless the touch screen already does.
-                if self.os.is_none() {
-                    self.screen = Screen::Tempo;
-                }
-                self.tap();
-            }
+            // Tapping keeps you on your page: the new tempo is said, and in the corner.
+            (Key::Tap, false) => self.tap(),
             (Key::Tap, true) => self.match_tempo(),
             (Key::Bank, shift) => {
                 self.bank = (self.bank + if shift { 7 } else { 1 }) % 8;
@@ -1853,7 +1870,7 @@ impl App {
             (Key::Click, false) => {
                 self.click = !self.click;
                 self.say(if self.click {
-                    "The click is on while you record"
+                    "The click is on while you record or overdub"
                 } else {
                     "The click is off"
                 });
@@ -1973,27 +1990,8 @@ impl App {
                 self.erase = !self.erase;
                 (self.mute, self.copy) = (false, false);
             }
-            (Key::Record, _) => {
-                self.recording = match self.recording {
-                    Recording::Off if self.playing() && !self.song => Recording::On,
-                    Recording::Off => Recording::Armed,
-                    _ => Recording::Off,
-                };
-                self.record_pass = None;
-                if self.recording == Recording::On {
-                    self.start_pass();
-                }
-                self.song = false;
-                self.past_record();
-            }
-            (Key::Overdub, _) => {
-                self.overdub = !self.overdub;
-                self.song = false;
-                self.past_record();
-                if self.overdub && !self.playing() {
-                    self.send(Command::Play);
-                }
-            }
+            (Key::Record, _) => self.press_record(),
+            (Key::Overdub, _) => self.press_overdub(),
             (Key::Stop, _) => self.stop(),
             (Key::Play, true) => self.preview(),
             (Key::Play, false) if self.playing() => self.stop(),
@@ -2009,6 +2007,90 @@ impl App {
         if !matches!(key, Key::Shift) && self.shift && !self.shift_held {
             self.shift = false;
         }
+    }
+
+    /// RECORD: arms when stopped, records at once while it plays, and stops a take.
+    /// While overdubbing it only ends the overdub, so no replace pass starts under it.
+    fn press_record(&mut self) {
+        if self.song {
+            self.say("The song plays: STOP, pick a sequence, then RECORD");
+            return;
+        }
+        if self.overdub {
+            self.end_overdub();
+            return;
+        }
+        let was = self.recording;
+        self.recording = match was {
+            Recording::Off if self.playing() => Recording::On,
+            Recording::Off => Recording::Armed,
+            _ => Recording::Off,
+        };
+        self.record_pass = None;
+        match self.recording {
+            Recording::On => self.start_pass(),
+            // Before anything is lost, it says what a take does to the pads played.
+            Recording::Armed => {
+                self.say("Pads you play replace their old hits. OVERDUB keeps them")
+            }
+            Recording::Off if was == Recording::On && self.playing() => {
+                self.say("Recording stopped. It keeps playing. UNDO takes it back");
+            }
+            Recording::Off => {}
+        }
+        self.past_record();
+    }
+
+    /// OVERDUB: adds to the beat. Stopped, it arms like RECORD; again, it ends.
+    fn press_overdub(&mut self) {
+        if self.song {
+            self.say("The song plays: STOP, pick a sequence, then OVERDUB");
+            return;
+        }
+        if self.overdub {
+            self.end_overdub();
+            return;
+        }
+        self.overdub = true;
+        self.record_pass = None;
+        if self.playing() {
+            // A take that runs goes on as an overdub, so it keeps what it has.
+            let taking = self.recording == Recording::On;
+            self.recording = Recording::Off;
+            if !taking {
+                self.past_record();
+            }
+            self.send_pattern();
+            self.say("Overdub: pads add to the beat. OVERDUB again: off");
+        } else {
+            self.recording = Recording::Armed;
+            self.send_pattern();
+            self.say("Overdub keeps every hit. OVERDUB again: off");
+        }
+    }
+
+    fn end_overdub(&mut self) {
+        self.overdub = false;
+        if self.recording == Recording::Armed {
+            self.recording = Recording::Off;
+        }
+        self.record_pass = None;
+        self.send_pattern();
+        self.say(if self.playing() {
+            "Overdub off. It keeps playing"
+        } else {
+            "Overdub off"
+        });
+    }
+
+    /// Adding to the beat right now: an overdub that has started, not one still armed.
+    pub fn overdubbing(&self) -> bool {
+        self.overdub && self.recording == Recording::Off
+    }
+
+    /// The metronome sounds while recording or overdubbing, when it is on.
+    fn clicking(&self) -> bool {
+        self.click && (self.recording == Recording::On || self.overdubbing())
     }
 
     /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.
@@ -2030,9 +2112,16 @@ impl App {
         let every = (per_tick * f64::from(PPQ * 4 / u32::from(unit).max(1))).round() as u64;
         let wait =
             Duration::from_secs_f64((every * u64::from(beats)) as f64 / f64::from(self.rate));
-        self.recording = Recording::On;
         self.song = false;
-        self.start_pass_after(wait);
+        if self.overdub {
+            // An overdub has no end: the pass only marks the count-in.
+            self.recording = Recording::Off;
+            let start = Instant::now() + wait;
+            self.record_pass = Some((start, start));
+        } else {
+            self.recording = Recording::On;
+            self.start_pass_after(wait);
+        }
         self.past_record();
         self.send(Command::CountIn {
             beats: u32::from(beats),
@@ -2048,10 +2137,16 @@ impl App {
     }
 
     fn follow_pass(&mut self) {
-        let Some((_, end)) = self.record_pass else {
+        let Some((start, end)) = self.record_pass else {
             return;
         };
-        if self.recording != Recording::On {
+        if self.overdubbing() {
+            // Counting in to an overdub: once the count is done, it just adds.
+            if Instant::now() >= start {
+                self.record_pass = None;
+            }
+            self.changed = true;
+        } else if self.recording != Recording::On {
             self.record_pass = None;
         } else if Instant::now() >= end {
             self.record_pass = None;
@@ -2066,6 +2161,14 @@ impl App {
         }
     }
 
+    /// How far through the sequence it is playing, from 0 to 1.
+    fn loop_share(&self) -> f32 {
+        if !self.playing() {
+            return 0.0;
+        }
+        self.now_tick() as f32 / self.sequence().ticks().max(1) as f32
+    }
+
     /// How long the sequence is, in words.
     pub fn length_words(&self) -> String {
         match self.sequence().length {
@@ -2077,7 +2180,20 @@ impl App {
 
     /// While recording or waiting to: how far through one pass, and what to say about it.
     pub fn record_progress(&self) -> Option<(f32, String)> {
+        let on_steps = self.screen == Screen::Steps && !self.shift;
         match (self.recording, self.record_pass) {
+            (Recording::Armed, _) if self.overdub => Some((
+                0.0,
+                "Overdub: play a pad, or PLAY to count in. OVERDUB: off".into(),
+            )),
+            // On STEPS the pads set steps, so only PLAY starts the take.
+            (Recording::Armed, _) if on_steps => Some((
+                0.0,
+                format!(
+                    "PLAY counts in, then records {}. Pads set steps",
+                    self.length_words()
+                ),
+            )),
             (Recording::Armed, _) => Some((
                 0.0,
                 format!(
@@ -2085,7 +2201,7 @@ impl App {
                     self.length_words()
                 ),
             )),
-            (Recording::On, Some((start, _))) if Instant::now() < start => {
+            (Recording::On | Recording::Off, Some((start, _))) if Instant::now() < start => {
                 let beat =
                     60.0 / self.sequence().tempo * 4.0 / f64::from(self.sequence().meter.1.max(1));
                 let left = (start - Instant::now()).as_secs_f64() / beat;
@@ -2094,15 +2210,30 @@ impl App {
             (Recording::On, Some((start, end))) => {
                 let whole = (end - start).as_secs_f32().max(0.001);
                 let share = (start.elapsed().as_secs_f32() / whole).clamp(0.0, 1.0);
+                // The bar it is in, as the transport reads it, also when punched in mid-loop.
+                let ticks = self.sequence().ticks().max(1);
                 let words = match self.sequence().length {
+                    Length::Bars(bars) if self.playing() => format!(
+                        "Recording bar {} of {bars}",
+                        (self.now_tick() * bars / ticks + 1).min(bars)
+                    ),
                     Length::Bars(bars) => format!(
                         "Recording bar {} of {bars}",
                         ((share * bars as f32) as u32 + 1).min(bars)
                     ),
                     Length::Free(_) => "Recording".to_owned(),
                 };
+                let words = if on_steps {
+                    format!("{words}. Pads set steps")
+                } else {
+                    format!("{words}. It stops by itself")
+                };
                 Some((share, words))
             }
+            (Recording::Off, _) if self.overdub => Some((
+                self.loop_share(),
+                "Overdub: pads add to the beat. OVERDUB again: off".into(),
+            )),
             _ => None,
         }
     }
@@ -2199,6 +2330,12 @@ impl App {
         let beat = (now - self.taps[0]).as_secs_f64() / gaps as f64;
         let tempo = (60.0 / beat).round();
         self.set_tempo(tempo);
+        if !self.following_clock() {
+            self.say(format!(
+                "Tempo {} BPM (tap on, or wait)",
+                bpm_words(self.sequence().tempo)
+            ));
+        }
     }
 
     /// Fits the selected sound to the sequence's tempo.
@@ -2208,12 +2345,25 @@ impl App {
             .sound_of(&self.project)
             .and_then(|sound| sound.bpm)
         else {
-            self.say("This sound has no tempo to match");
+            self.say("No tempo found in it. Set its speed with SOUND SPEED");
             return;
         };
-        let speed = crate::media::tempo::fit_speed(bpm, self.sequence().tempo);
+        let tempo = self.sequence().tempo;
+        let speed = crate::media::tempo::fit_speed(bpm, tempo);
         self.edit_layer("speed", |layer| layer.speed = speed);
-        self.say(format!("Now at {} BPM", bpm_words(self.sequence().tempo)));
+        // The sound changes, not the tempo: say which, and by how much.
+        let how = if (speed - 1.0).abs() < 0.005 {
+            "already fits".to_owned()
+        } else if speed > 1.0 {
+            format!("sped up {speed:.2}x to fit")
+        } else {
+            format!("slowed to {speed:.2}x to fit")
+        };
+        self.say(format!(
+            "{} {how} {} BPM. UNDO: as it was",
+            self.name(),
+            bpm_words(tempo)
+        ));
     }
 
     pub fn set_volume(&mut self, volume: f32) {
@@ -2245,17 +2395,19 @@ impl App {
         // Waiting for the first pad, RECORD blinks; recording, it stays on.
         let record = match self.recording {
             Recording::Off => 0.0,
+            Recording::Armed if self.overdub => 0.0,
             Recording::Armed => on(blink()),
             Recording::On => 1.0,
+        };
+        // OVERDUB blinks while armed too, and stays on while it adds.
+        let overdub = match self.recording {
+            Recording::Armed => on(self.overdub && blink()),
+            _ => on(self.overdub),
         };
         // PLAY, and the metronome while it clicks, beat with the sequence.
         let beat = self.beat_glow();
         let play = beat.unwrap_or(0.0);
-        let click = match (self.click, beat) {
-            (false, _) => 0.0,
-            (true, Some(beat)) if self.recording != Recording::Off => beat,
-            (true, _) => 1.0,
-        };
+        let click = self.click_light();
         // Each screen key lights while its screen shows, so the device says where you are.
         let showing = |screen: Screen| {
             on(self.screen == screen || (screen == Screen::Mix && self.screen == Screen::Master))
@@ -2282,9 +2434,19 @@ impl App {
             ("led-fx", on(self.xy)),
             ("led-auto", on(self.auto)),
             ("led-record", record),
-            ("led-overdub", on(self.overdub)),
+            ("led-overdub", overdub),
             ("led-play", play),
         ]
+    }
+
+    /// The METRONOME light: off, steady while on, beating while it clicks. The touch
+    /// screen's button follows it too.
+    pub fn click_light(&self) -> f32 {
+        match (self.click, self.beat_glow()) {
+            (false, _) => 0.0,
+            (true, Some(beat)) if self.clicking() => beat,
+            (true, _) => 1.0,
+        }
     }
 
     /// The light of one of the sixteen pads: colour and brightness at rest.
@@ -2403,7 +2565,7 @@ impl App {
 }
 
 /// Half a second on, half off: a light waiting for you.
-fn blink() -> bool {
+pub(crate) fn blink() -> bool {
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
     START.elapsed().as_millis() % 1000 < 500
 }
@@ -2643,7 +2805,8 @@ mod light_tests {
     #[test]
     fn select_steps_the_tempo_on_its_page() {
         let mut app = app();
-        app.press(Key::Tap);
+        app.press(Key::Shift);
+        app.press(Key::Click);
         let tempo = app.sequence().tempo;
         app.turn_select(2);
         assert_eq!(app.sequence().tempo, tempo.floor() + 2.0);
@@ -2651,6 +2814,15 @@ mod light_tests {
         app.turn_select(-1);
         assert!((app.sequence().tempo - (tempo.floor() + 1.9)).abs() < 0.01);
         assert!(!app.page().hint.contains("arrows"));
+        // Pushing SELECT makes its turns tenths, and pushing again whole beats.
+        app.shift = false;
+        app.push_select();
+        assert!(app.page().hint.contains("tenths"));
+        app.turn_select(1);
+        assert!((app.sequence().tempo - (tempo.floor() + 2.0)).abs() < 0.01);
+        app.push_select();
+        app.turn_select(1);
+        assert!((app.sequence().tempo - (tempo.floor() + 3.0)).abs() < 0.01);
     }
 }
 

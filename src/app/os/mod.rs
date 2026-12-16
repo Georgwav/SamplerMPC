@@ -73,7 +73,9 @@ impl App {
 
     /// Something on the full-window screen moves by itself: a pad fading, a playhead.
     pub fn os_moving(&self) -> bool {
+        // An armed RECORD or OVERDUB blinks.
         self.playing()
+            || self.recording == Recording::Armed
             || self.play_share().is_some()
             || self
                 .lit
@@ -172,9 +174,12 @@ impl App {
             light: self.light,
             playing: self.playing(),
             armed: self.recording == Recording::Armed,
-            recording: self.recording == Recording::On || self.overdub,
+            recording: self.recording == Recording::On,
+            overdub: self.overdub,
+            blink: crate::app::blink(),
+            shift: self.shift,
             tempo: sequence.tempo,
-            click: self.click,
+            click: self.click_light() > 0.5,
             undo: (!self.past.is_empty(), !self.future.is_empty()),
             counter: self.playing().then(|| self.counter()),
             typing: self.typed_tempo().map(str::to_owned),
@@ -329,6 +334,7 @@ impl App {
             Spot::Play => self.press(Key::Play),
             Spot::Stop => self.press(Key::Stop),
             Spot::Record => self.press(Key::Record),
+            Spot::Overdub => self.press(Key::Overdub),
             Spot::Tempo => self.os_from = self.sequence().tempo,
             // A beat a click, a tenth with SHIFT held.
             Spot::TempoBy(by) => self.step_tempo(by, self.shift),

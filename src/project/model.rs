@@ -72,6 +72,63 @@ impl Project {
         id
     }
 
+    /// Brings every number read from a file back into the range the app can play, and
+    /// refuses a project whose shape is broken. A hand-edited or damaged file then opens,
+    /// or says why not, rather than crashing or hanging.
+    pub fn tidy(&mut self) -> Result<(), &'static str> {
+        use crate::media::tempo::{MAX_SPEED, MIN_SPEED};
+        let number = |x: f64, low: f64, high: f64, or: f64| {
+            if x.is_finite() {
+                x.clamp(low, high)
+            } else {
+                or
+            }
+        };
+        if self.programs.is_empty() || self.sequences.is_empty() {
+            return Err("has no pads or no sequence");
+        }
+        for program in self.programs.values_mut() {
+            program.pads.resize_with(PADS, Pad::default);
+            for pad in &mut program.pads {
+                pad.layers.truncate(MAX_LAYERS);
+                pad.inserts.truncate(MAX_INSERTS);
+                for layer in &mut pad.layers {
+                    layer.speed = number(layer.speed, MIN_SPEED, MAX_SPEED, 1.0);
+                }
+            }
+        }
+        for sequence in &mut self.sequences {
+            if sequence.tracks.is_empty() {
+                return Err("has a sequence with no tracks");
+            }
+            for track in &sequence.tracks {
+                let TrackKind::Drum(program) = track.kind;
+                if !self.programs.contains_key(&program) {
+                    return Err("has a track with no pads");
+                }
+            }
+            sequence.tempo = number(sequence.tempo, 40.0, 240.0, 120.0);
+            sequence.swing = number(sequence.swing, 0.5, 0.75, 0.5);
+            let (beats, unit) = sequence.meter;
+            // The beat unit is a whole, half, quarter... note, down to a 64th.
+            let unit = if unit.is_power_of_two() {
+                unit.min(64)
+            } else {
+                4
+            };
+            sequence.meter = (beats.clamp(1, 32), unit);
+            sequence.length = match sequence.length {
+                Length::Bars(bars) => Length::Bars(bars.clamp(1, 256)),
+                Length::Free(seconds) => Length::Free(number(seconds, 0.1, 3600.0, 4.0)),
+            };
+        }
+        for sound in self.sounds.values_mut() {
+            sound.bpm = sound.bpm.filter(|bpm| bpm.is_finite() && *bpm > 0.0);
+            sound.rate = sound.rate.max(1);
+        }
+        Ok(())
+    }
+
     pub fn add_sound(&mut self, sound: Sound) -> SoundId {
         let id = SoundId(self.new_id());
         self.sounds.insert(id, sound);

@@ -10,6 +10,10 @@ const NOTES: [&str; 12] = [
 /// match, so a 70 BPM loop fits a 140 BPM beat without sounding sped up.
 pub fn fit_speed(source: f64, target: f64) -> f64 {
     let mut ratio = target / source;
+    // A tempo of nothing, or no tempo at all, fits as it is.
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return 1.0;
+    }
     while ratio > 1.5 {
         ratio /= 2.0;
     }
@@ -57,6 +61,13 @@ pub fn note_name(semitones: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_tempo_fits_as_it_is() {
+        assert_eq!(fit_speed(0.0, 120.0), 1.0);
+        assert_eq!(fit_speed(-90.0, 120.0), 1.0);
+        assert_eq!(fit_speed(f64::NAN, 120.0), 1.0);
+    }
 
     #[test]
     fn half_and_double_time_match() {

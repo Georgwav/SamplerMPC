@@ -35,7 +35,7 @@ pub fn save(folder: &Path, project: &Project) -> io::Result<()> {
 pub fn load(folder: &Path) -> Result<Project, String> {
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
     let text = fs::read(folder.join(FILE)).map_err(|_| format!("{name} can't be opened"))?;
-    let project: Project = serde_json::from_slice(&text)
+    let mut project: Project = serde_json::from_slice(&text)
         .map_err(|_| format!("{name} is damaged or from another app"))?;
     if project.schema > SCHEMA {
         return Err(format!("{name} needs a newer version of this app"));
@@ -45,6 +45,9 @@ pub fn load(folder: &Path) -> Result<Project, String> {
     if project.sounds.values().any(|sound| escapes(&sound.file)) {
         return Err(format!("{name} uses sounds outside its folder"));
     }
+    project
+        .tidy()
+        .map_err(|why| format!("{name} is damaged: it {why}"))?;
     Ok(project)
 }
 
@@ -133,6 +136,47 @@ mod tests {
         });
         save(&home, &project).unwrap();
         assert!(load(&home).unwrap_err().contains("outside"));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn damaged_numbers_open_in_range_and_play() {
+        use crate::project::model::{Length, PADS};
+        let home = folder("damaged");
+        let mut project = Project::new("Odd");
+        let sequence = &mut project.sequences[0];
+        sequence.tempo = 0.0;
+        sequence.meter = (0, 0);
+        sequence.swing = 5.0;
+        sequence.length = Length::Bars(0);
+        project
+            .programs
+            .values_mut()
+            .for_each(|program| program.pads.truncate(3));
+        save(&home, &project).unwrap();
+        let opened = load(&home).unwrap();
+        let sequence = &opened.sequences[0];
+        assert_eq!(sequence.tempo, 40.0);
+        assert_eq!(sequence.meter, (1, 4));
+        assert_eq!(sequence.swing, 0.75);
+        assert!(sequence.ticks() > 0);
+        assert!(
+            opened
+                .programs
+                .values()
+                .all(|program| program.pads.len() == PADS)
+        );
+        crate::project::pattern::sequence(&opened, sequence, 48_000, true, &[]);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_project_with_no_sequence_says_it_is_damaged() {
+        let home = folder("hollow");
+        let mut project = Project::new("Hollow");
+        project.sequences.clear();
+        save(&home, &project).unwrap();
+        assert!(load(&home).unwrap_err().contains("damaged"));
         fs::remove_dir_all(home).unwrap();
     }
 }

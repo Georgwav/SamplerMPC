@@ -3,7 +3,7 @@
 
 mod grid;
 mod main;
-mod mixer;
+pub(super) mod mixer;
 mod program;
 mod sample;
 mod sounds;
@@ -183,6 +183,11 @@ impl App {
                 self.os_master()
             } else {
                 Vec::new()
+            },
+            out: if tab == Tab::Mixer {
+                self.os_out()
+            } else {
+                Default::default()
             },
             browser: if tab == Tab::Sounds {
                 self.os_browser()

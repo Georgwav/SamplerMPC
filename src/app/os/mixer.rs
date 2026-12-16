@@ -1,12 +1,96 @@
 //! The Mixer tab: a strip for each pad of the bank and the master effects, and what their clicks do.
 
+use std::time::Instant;
+
 use super::*;
-use crate::project::model::Pad;
-use crate::screen::os::MixStrip;
+use crate::project::model::{PADS, Pad};
+use crate::screen::os::{MixStrip, Out};
+
+/// How fast a meter falls back, in decibels a second.
+const FALL: f32 = 26.0;
+/// The quietest a meter shows, in decibels.
+const FLOOR: f32 = -48.0;
+/// How long the Too loud light stays on.
+const CLIP_HOLD: f32 = 1.5;
+/// Output this close to the top counts as too loud.
+const TOP: f32 = 0.97;
+
+/// How loud each pad and the output have been lately, falling back like a real meter.
+pub struct Meters {
+    out: [f32; 2],
+    pads: [f32; PADS],
+    clipped: Option<Instant>,
+    at: Instant,
+}
+
+impl Default for Meters {
+    fn default() -> Self {
+        Self {
+            out: [0.0; 2],
+            pads: [0.0; PADS],
+            clipped: None,
+            at: Instant::now(),
+        }
+    }
+}
+
+impl Meters {
+    /// Something still shows, so the screen keeps drawing.
+    pub fn moving(&self) -> bool {
+        self.out.iter().chain(&self.pads).any(|x| *x > 0.001)
+            || self
+                .clipped
+                .is_some_and(|at| at.elapsed().as_secs_f32() < CLIP_HOLD)
+    }
+}
+
+/// A sample's height as a share of a meter, in decibels so quiet sounds still show.
+fn meter_share(peak: f32) -> f32 {
+    if peak <= 0.0 {
+        return 0.0;
+    }
+    ((20.0 * peak.log10() - FLOOR) / -FLOOR).clamp(0.0, 1.0)
+}
 
 impl App {
+    /// Takes in what the engine heard since the last look.
+    fn read_meters(&self) {
+        let (out, pads) = self
+            .remote
+            .as_ref()
+            .map_or(([0.0; 2], [0.0; PADS]), |remote| {
+                remote.status.take_meters()
+            });
+        let mut meters = self.meters.borrow_mut();
+        let now = Instant::now();
+        let fall = 10f32.powf(-(now - meters.at).as_secs_f32() * FALL / 20.0);
+        meters.at = now;
+        for (shown, heard) in meters.out.iter_mut().zip(out) {
+            *shown = (*shown * fall).max(heard);
+        }
+        for (shown, heard) in meters.pads.iter_mut().zip(pads) {
+            *shown = (*shown * fall).max(heard);
+        }
+        if out.iter().any(|x| *x >= TOP) {
+            meters.clipped = Some(now);
+        }
+    }
+
+    pub(super) fn os_out(&self) -> Out {
+        self.read_meters();
+        let meters = self.meters.borrow();
+        Out {
+            level: self.volume,
+            meter: meters.out.map(meter_share),
+            clipped: meters
+                .clipped
+                .is_some_and(|at| at.elapsed().as_secs_f32() < CLIP_HOLD),
+        }
+    }
+
     pub(super) fn os_strips(&self) -> Vec<MixStrip> {
         let first = self.bank * PADS_PER_BANK;
+        let meters = self.meters.borrow();
         let pads = self.pads();
         (first..first + PADS_PER_BANK)
             .map(|index| {
@@ -24,6 +108,7 @@ impl App {
                     send: pad.send,
                     mute: pad.mute,
                     solo: self.solo == Some(index),
+                    meter: meter_share(meters.pads[index]),
                 }
             })
             .collect()
@@ -67,6 +152,7 @@ impl App {
                 }
             }),
             Spot::Master(index) => self.turn_master(index, across),
+            Spot::Volume => self.set_volume(hit.up(y)),
             Spot::StripMute(_) | Spot::StripSolo(_) | Spot::Strip(_) => {}
             _ => return false,
         }
@@ -102,5 +188,30 @@ mod tests {
         assert_eq!(app.selection.pad, 2);
         assert!(app.pad().is_some_and(|pad| pad.mute));
         assert!(app.os_view().hint.is_empty());
+    }
+
+    #[test]
+    fn the_master_strip_sets_the_output_level_and_lights_when_too_loud() {
+        let mut app = app();
+        let fader = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::Volume);
+        let [x, y, w, h] = fader.rect;
+        app.os_press(fader, (x + w / 2.0, y + h * 0.5));
+        assert!((app.volume - 0.5).abs() < 0.02, "{}", app.volume);
+        assert!(!app.os_view().out.clipped);
+        app.meters.borrow_mut().clipped = Some(Instant::now());
+        assert!(app.os_view().out.clipped);
+    }
+
+    #[test]
+    fn meters_read_in_decibels_and_fall_back() {
+        assert_eq!(meter_share(0.0), 0.0);
+        assert!((meter_share(1.0) - 1.0).abs() < 1e-6);
+        assert!((meter_share(10f32.powf(-24.0 / 20.0)) - 0.5).abs() < 1e-3);
+        let app = app();
+        app.meters.borrow_mut().pads[0] = 1.0;
+        app.meters.borrow_mut().at = Instant::now() - std::time::Duration::from_secs(1);
+        app.read_meters();
+        let left = app.meters.borrow().pads[0];
+        assert!(left < 0.1 && left > 0.0, "{left}");
     }
 }

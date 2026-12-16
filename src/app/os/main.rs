@@ -1,6 +1,7 @@
 //! The Main tab: the sequence, the selected pad and the sixteen pads, and what their clicks do.
 
 use super::*;
+use crate::app::Field;
 use crate::app::pages::METERS;
 use crate::project::model::PadMode;
 
@@ -18,10 +19,10 @@ impl App {
                 self.show_sequence(self.project.sequences.len() - 1);
                 self.row = 0;
             }
-            Spot::RenameSequence if self.naming.is_none() => {
-                self.naming = Some(self.sequence().name.clone());
-            }
-            Spot::RenameSequence => self.finish_naming(),
+            Spot::RenameSequence => match self.typing() {
+                Some((Field::Sequence(_), _)) => self.finish_typing(),
+                _ => self.start_typing(Field::Sequence(self.sequence().id)),
+            },
             Spot::CopySequence => {
                 let name = self.sequence().name.clone();
                 self.new_sequence(true);
@@ -79,52 +80,4 @@ impl App {
         self.send_pattern();
         self.say(format!("{name} is deleted. UNDO brings it back"));
     }
-
-    /// While renaming: what has been typed so far.
-    pub fn naming(&self) -> Option<&str> {
-        self.naming.as_deref()
-    }
-
-    /// Takes one key while the sequence is being renamed.
-    pub fn type_name(&mut self, key: NameKey) {
-        let Some(name) = &mut self.naming else {
-            return;
-        };
-        self.changed = true;
-        match key {
-            NameKey::Text(text) => {
-                for letter in text.chars().filter(|letter| !letter.is_control()) {
-                    if name.chars().count() < 24 {
-                        name.push(letter);
-                    }
-                }
-            }
-            NameKey::Erase => {
-                name.pop();
-            }
-            NameKey::Done => self.finish_naming(),
-            NameKey::Cancel => self.naming = None,
-        }
-    }
-
-    /// Keeps the name typed, unless nothing was.
-    pub fn finish_naming(&mut self) {
-        let Some(name) = self.naming.take() else {
-            return;
-        };
-        self.changed = true;
-        let name = name.trim().to_owned();
-        if !name.is_empty() && name != self.sequence().name {
-            self.edit_sequence("rename", |one| one.name = name);
-        }
-    }
-}
-
-/// A key pressed while a sequence is being renamed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NameKey {
-    Text(String),
-    Erase,
-    Done,
-    Cancel,
 }

@@ -1,23 +1,28 @@
 //! The full-window screen: what it shows, and what its clicks and drags do.
 //! What is shared by every tab lives here; each tab has its own module.
 
+mod export;
 mod grid;
 mod main;
-mod mixer;
+pub(super) mod mixer;
 mod program;
+mod project;
+mod record;
 mod sample;
 mod song;
 mod sounds;
 
+pub(super) use export::ExportChoice;
 pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
-pub use main::NameKey;
 
 use super::{App, Key, Recording, Screen};
-use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode};
+use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
-use crate::screen::os::{Chosen, Hit, Knob, PadCell, Sequence, Spot, Tab, TrackRow, Value, View};
+use crate::screen::os::{
+    Chosen, Hit, Knob, PadCell, ProjectSpot, Sequence, Spot, Tab, TrackRow, Value, View,
+};
 
 /// How long a hit stays lit on the pads, in seconds.
 const GLOW: f32 = 0.35;
@@ -36,6 +41,8 @@ fn knob(dial: &Dial) -> Knob {
 pub enum Ask {
     Nothing,
     ChooseFile,
+    /// Where the missing file of this sound is now.
+    FindFile(SoundId),
 }
 
 impl App {
@@ -142,7 +149,10 @@ impl App {
                 meter: sequence.meter,
                 swing: sequence.swing,
                 seconds: sequence.seconds(),
-                naming: self.naming.clone(),
+                naming: match self.typing() {
+                    Some((crate::app::Field::Sequence(_), words)) => Some(words.to_owned()),
+                    _ => None,
+                },
             },
             tracks: sequence
                 .tracks
@@ -169,6 +179,7 @@ impl App {
             chosen,
             grid,
             sample,
+            rec: self.os_rec(),
             pointer: self.os_pointer,
             window: self.big_screen,
             progress: self.record_progress(),
@@ -187,6 +198,19 @@ impl App {
             } else {
                 Vec::new()
             },
+            out: if tab == Tab::Mixer {
+                self.os_out()
+            } else {
+                Default::default()
+            },
+            recorded: std::array::from_fn(|knob| {
+                self.sequence()
+                    .moves
+                    .iter()
+                    .any(|one| usize::from(one.knob) == knob)
+            }),
+            echo_time: self.project.mix.echo_time,
+            xy: self.xy.then_some([self.master.filter, self.master.echo]),
             browser: if tab == Tab::Sounds {
                 self.os_browser()
             } else {
@@ -197,6 +221,10 @@ impl App {
             } else {
                 Default::default()
             },
+            export: self.os_export(),
+            project: self.os_project(),
+            project_name: self.project.name.clone(),
+            saved: self.unsaved.is_none(),
         }
     }
 
@@ -213,11 +241,15 @@ impl App {
     /// A press on the full-window screen.
     pub fn os_press(&mut self, hit: Hit, (x, y): (f32, f32)) -> Ask {
         self.changed = true;
-        // A click anywhere else keeps the name typed so far.
-        if hit.spot != Spot::RenameSequence {
-            self.finish_naming();
+        // A press anywhere else keeps what was typed, as a field does.
+        let typing_here = matches!(
+            hit.spot,
+            Spot::Search | Spot::Rename | Spot::RenameSequence | Spot::Project(ProjectSpot::Name)
+        );
+        if self.text.is_some() && !typing_here {
+            self.finish_typing();
         }
-        if self.tab_press(hit, (x, y), true) {
+        if self.project_press(hit) || self.export_press(hit) || self.tab_press(hit, (x, y), true) {
             return Ask::Nothing;
         }
         match hit.spot {
@@ -262,12 +294,19 @@ impl App {
             }
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             Spot::AddFile => return Ask::ChooseFile,
+            Spot::Export(_) => self.open_export(),
+            Spot::FindFile => {
+                if let Some(id) = self.browse_chosen() {
+                    return Ask::FindFile(id);
+                }
+            }
             // Each tab answers its own.
             _ => {
                 let _ = self.main_press(hit)
                     || self.song_press(hit)
                     || self.grid_press(hit, (x, y))
-                    || self.sample_press(hit, x);
+                    || self.sample_press(hit, x)
+                    || self.record_press(hit);
             }
         }
         Ask::Nothing
@@ -326,6 +365,15 @@ impl App {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
                 self.edit_layer("pitch", |layer| layer.semitones = semitones);
             }
+            Value::Fine => {
+                let cents = (share * 100.0 - 50.0).round() as i8;
+                self.edit_layer("fine", |layer| layer.cents = cents);
+            }
+            Value::Threshold => self.set_threshold(share),
+            Value::Sense => {
+                self.sense = share as f32;
+                self.changed = true;
+            }
             Value::Swing => {
                 let swing = 0.5 + (share * 25.0).round() / 100.0;
                 self.edit_sequence("swing", |one| one.swing = swing);
@@ -382,6 +430,28 @@ mod tests {
     pub(super) fn middle(hit: Hit) -> (f32, f32) {
         let [x, y, w, h] = hit.rect;
         (x + w / 2.0, y + h / 2.0)
+    }
+
+    #[test]
+    fn shift_repeat_keeps_a_pad_going_until_it_is_pressed_again() {
+        use crate::app::Key;
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Repeat);
+        assert!(app.latch && app.repeat.is_some());
+        app.press_pad(2, 100);
+        app.release_pad(2);
+        assert_eq!(app.latched.len(), 1);
+        app.press_pad(2, 100);
+        app.release_pad(2);
+        assert!(app.latched.is_empty());
+        app.press_pad(3, 100);
+        app.release_pad(3);
+        // Repeat off lets go of everything.
+        while app.repeat.is_some() {
+            app.press(Key::Repeat);
+        }
+        assert!(!app.latch && app.latched.is_empty());
     }
 
     #[test]
@@ -828,12 +898,12 @@ mod tests {
         assert!(delete(&mut app).is_none());
         let rename = find_on(&mut app, Tab::Main, |spot| *spot == Spot::RenameSequence);
         app.os_press(rename, middle(rename));
-        assert!(app.naming().is_some());
+        assert!(app.os_view().sequence.naming.is_some());
         for _ in 0..20 {
-            app.type_name(NameKey::Erase);
+            app.type_text(crate::app::TextKey::Erase);
         }
-        app.type_name(NameKey::Text("Verse".into()));
-        app.type_name(NameKey::Done);
+        app.type_text(crate::app::TextKey::Text("Verse".into()));
+        app.type_text(crate::app::TextKey::Done);
         assert_eq!(app.sequence().name, "Verse");
         let copy = find_on(&mut app, Tab::Main, |spot| *spot == Spot::CopySequence);
         app.os_press(copy, middle(copy));

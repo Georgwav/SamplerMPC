@@ -4,7 +4,7 @@ use super::*;
 use crate::app::pages::{PAD_PAGES, choice, share_of};
 use crate::app::{CHORDS, REPEATS, ROOTS, SCALES, TIMINGS};
 use crate::audio::engine::{Arp, Command};
-use crate::project::model::PADS;
+use crate::project::model::{EffectKind, MAX_INSERTS, PADS};
 use crate::screen::Dial;
 use crate::screen::os::{Card, Control};
 
@@ -28,6 +28,20 @@ fn choose(name: &str, names: &[&str], at: usize) -> Control {
         options: names.iter().map(|name| (*name).to_owned()).collect(),
         middle: false,
         live: true,
+    }
+}
+
+/// The effect a value on the Tone, Drive or Air card sets, if it is one.
+fn effect_at(row: usize, index: usize) -> Option<EffectKind> {
+    match (row, index) {
+        (2, 0) => Some(EffectKind::Filter),
+        (2, 1) => Some(EffectKind::Eq),
+        (3, 0) => Some(EffectKind::Crunch),
+        (3, 1) => Some(EffectKind::Punch),
+        (4, 0) => Some(EffectKind::Echo),
+        (4, 1) => Some(EffectKind::Chorus),
+        (4, 2) => Some(EffectKind::Space),
+        _ => None,
     }
 }
 
@@ -72,8 +86,20 @@ impl App {
                     .pad_dials_at(&pad, layer, row)
                     .iter()
                     .enumerate()
-                    .map(|(index, dial)| self.pad_control(row, index, dial, live))
+                    .map(|(index, dial)| {
+                        // Once the pad holds all it can, the effects it lacks rest until one is off.
+                        let room = effect_at(row, index).is_none_or(|kind| {
+                            pad.inserts.len() < MAX_INSERTS
+                                || pad.inserts.iter().any(|one| one.kind == kind)
+                        });
+                        self.pad_control(row, index, dial, live && room)
+                    })
                     .collect(),
+                note: if (2..=4).contains(&row) && live {
+                    format!("{} of {MAX_INSERTS} effects", pad.inserts.len())
+                } else {
+                    String::new()
+                },
             })
             .collect();
         if let Some(play) = cards.first_mut() {
@@ -90,6 +116,7 @@ impl App {
             .position(|(way, _)| *way == self.arp)
             .unwrap_or(0);
         cards.push(Card {
+            note: String::new(),
             name: "Notes".into(),
             shared: true,
             controls: vec![
@@ -111,12 +138,18 @@ impl App {
             .position(|(_, grid)| *grid == self.grid)
             .unwrap_or(0);
         cards.push(Card {
+            note: String::new(),
             name: "Timing".into(),
             shared: true,
             controls: vec![
                 choose("Repeat", &repeats, self.repeat.map_or(0, |at| at + 1)),
                 choose("Snap", &snaps, snap),
                 choose("Metronome", &["Off", "On"], usize::from(self.click)),
+                choose(
+                    "Let go",
+                    &["Repeat stops", "Keeps going"],
+                    usize::from(self.latch),
+                ),
             ],
         });
         cards
@@ -161,10 +194,11 @@ impl App {
                 self.send_pattern();
             }
             (false, 1) => self.grid = TIMINGS[choice(share, TIMINGS.len())].1,
-            (false, _) => {
+            (false, 2) => {
                 self.click = share > 0.5;
                 self.send_pattern();
             }
+            (false, _) => self.set_latch(share > 0.5),
         }
         self.send(Command::Arp(self.arpeggio()));
         self.changed = true;
@@ -211,7 +245,7 @@ mod tests {
         assert!(
             cards[1..]
                 .iter()
-                .filter(|card| card.name != "Notes")
+                .filter(|card| card.name != "Notes" && card.name != "Timing")
                 .all(|card| card.controls.len() == 3)
         );
         assert!(cards[..PAD_PAGES.len()].iter().all(|card| !card.shared));

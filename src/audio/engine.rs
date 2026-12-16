@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use super::master::{Chain, Echo, Master};
+use super::master::{Chain, Echo, Limiter, Master};
 use crate::project::model::{LayerPick, PADS, PadMode};
 
 pub type Frame = [f32; 2];
@@ -131,8 +131,8 @@ pub enum Command {
     /// Cuts every voice, and the sequence with them.
     Silence,
     Volume(f32),
-    /// Held pads play again every so many frames; 0 turns it off.
-    Repeat(u64),
+    /// Held pads play again on a grid; `every` 0 turns it off.
+    Repeat(Repeat),
     /// Repeat plays the held notes one after another instead of together, in this order.
     Arp(Arp),
     /// Plays something once, whatever the pads do.
@@ -144,6 +144,74 @@ pub enum Command {
     Listen(bool),
     /// Frames between the shared echo's repeats.
     EchoTime(usize),
+}
+
+/// How held pads repeat: every so many frames, swung like the sequence.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Repeat {
+    /// Frames between repeats; 0 is off.
+    pub every: f64,
+    /// Frames in two sixteenths, the pair swing works on.
+    pub pair: f64,
+    /// Where the second sixteenth of a pair falls, 0.5 for straight.
+    pub swing: f64,
+}
+
+impl Repeat {
+    /// Straight, with no swing.
+    pub fn straight(every: f64) -> Self {
+        Self {
+            every,
+            pair: 0.0,
+            swing: 0.5,
+        }
+    }
+
+    fn swings(&self) -> bool {
+        self.pair >= 1.0 && (self.swing - 0.5).abs() > 1e-3 && self.swing > 0.0 && self.swing < 1.0
+    }
+
+    /// Where a straight frame sounds once swung: every second sixteenth comes later.
+    fn swung(&self, straight: f64) -> f64 {
+        if !self.swings() {
+            return straight;
+        }
+        let into = straight.rem_euclid(self.pair) / self.pair;
+        let moved = if into < 0.5 {
+            into * 2.0 * self.swing
+        } else {
+            self.swing + (into - 0.5) * 2.0 * (1.0 - self.swing)
+        };
+        straight - straight.rem_euclid(self.pair) + moved * self.pair
+    }
+
+    /// The straight frame that sounds at a swung one.
+    fn unswung(&self, swung: f64) -> f64 {
+        if !self.swings() {
+            return swung;
+        }
+        let into = swung.rem_euclid(self.pair) / self.pair;
+        let moved = if into < self.swing {
+            into / (2.0 * self.swing)
+        } else {
+            0.5 + (into - self.swing) / (2.0 * (1.0 - self.swing))
+        };
+        swung - swung.rem_euclid(self.pair) + moved * self.pair
+    }
+
+    /// Whether a repeat falls on frame `now`, and the frames to the next one after it.
+    fn due(&self, now: u64) -> (bool, usize) {
+        let at = |step: f64| self.swung(step * self.every).round() as u64;
+        let mut step = (self.unswung(now as f64) / self.every).floor();
+        while at(step) < now {
+            step += 1.0;
+        }
+        if at(step) == now {
+            (true, (at(step + 1.0) - now).max(1) as usize)
+        } else {
+            (false, (at(step) - now).max(1) as usize)
+        }
+    }
 }
 
 /// A hit as it was really played, for recording and for the lights.
@@ -165,7 +233,6 @@ pub enum Report {
 }
 
 /// What the engine is doing right now, readable from anywhere.
-#[derive(Default)]
 pub struct Status {
     pub playing: AtomicBool,
     /// Frames into the pattern.
@@ -175,13 +242,49 @@ pub struct Status {
     pub voices: AtomicU32,
     /// The shared echo still has something to say.
     pub ringing: AtomicBool,
+    /// For the device's lights.
     peaks: [AtomicU32; 2],
+    /// For the screen's meters, which read on their own clock.
+    out_peaks: [AtomicU32; 2],
+    /// The loudest each pad has been, after its level and pan.
+    pad_peaks: [AtomicU32; PADS],
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            position: AtomicU64::new(0),
+            clock: AtomicU64::new(0),
+            voices: AtomicU32::new(0),
+            ringing: AtomicBool::new(false),
+            peaks: Default::default(),
+            out_peaks: Default::default(),
+            pad_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
+}
+
+/// Raises a shared peak to `peak` if it is louder.
+fn raise(shared: &AtomicU32, peak: f32) {
+    if peak > f32::from_bits(shared.load(Relaxed)) {
+        shared.store(peak.to_bits(), Relaxed);
+    }
 }
 
 impl Status {
     /// The loudest sample on each side since the last call.
     pub fn take_peaks(&self) -> [f32; 2] {
         [0, 1].map(|side: usize| f32::from_bits(self.peaks[side].swap(0, Relaxed)))
+    }
+
+    /// The loudest sample on each side, and from each pad, since the last call.
+    pub fn take_meters(&self) -> ([f32; 2], [f32; PADS]) {
+        let take = |shared: &AtomicU32| f32::from_bits(shared.swap(0, Relaxed));
+        (
+            [0, 1].map(|side: usize| take(&self.out_peaks[side])),
+            std::array::from_fn(|pad| take(&self.pad_peaks[pad])),
+        )
     }
 }
 
@@ -207,6 +310,8 @@ struct Voice {
     /// 1 while it sounds; falls to 0 once let go.
     fade: f32,
     fading: bool,
+    /// The loudest it has been since the meters last looked.
+    peak: f32,
 }
 
 pub struct Engine {
@@ -223,7 +328,7 @@ pub struct Engine {
     position: u64,
     next_hit: usize,
     clock: u64,
-    repeat: u64,
+    repeat: Repeat,
     repeat_from: u64,
     /// While counting in: frames into it, how long it is, frames between clicks, and beats
     /// in a bar, whose first is accented.
@@ -231,6 +336,7 @@ pub struct Engine {
     luck: u32,
     touches: Vec<(Arc<Clip>, usize)>,
     master: Chain,
+    limiter: Limiter,
     /// What the pads send to the echo, and the echo itself.
     bus: Vec<Frame>,
     echo: Echo,
@@ -320,12 +426,13 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         position: 0,
         next_hit: 0,
         clock: 0,
-        repeat: 0,
+        repeat: Repeat::default(),
         repeat_from: 0,
         count_in: (0, 0, 1, 4),
         luck: 1,
         touches: Vec::with_capacity(TOUCHES),
         master: Chain::new(rate as f32),
+        limiter: Limiter::new(rate as f32),
         bus: vec![[0.0; 2]; BUS],
         echo: Echo::new(rate as f32),
         listening: false,
@@ -384,6 +491,7 @@ impl Engine {
             }
         }
         self.master.process(output);
+        self.limiter.process(output);
         if self.listening {
             for frame in &*output {
                 let _ = self.heard.push(frame.map(soft_clip));
@@ -399,10 +507,15 @@ impl Engine {
             }
         }
         self.touch(output);
-        for (shared, peak) in self.status.peaks.iter().zip(peaks) {
-            if peak > f32::from_bits(shared.load(Relaxed)) {
-                shared.store(peak.to_bits(), Relaxed);
+        for (side, peak) in peaks.into_iter().enumerate() {
+            raise(&self.status.peaks[side], peak);
+            raise(&self.status.out_peaks[side], peak);
+        }
+        for voice in &mut self.voices {
+            if let Some(shared) = self.status.pad_peaks.get(usize::from(voice.pad)) {
+                raise(shared, voice.peak);
             }
+            voice.peak = 0.0;
         }
         self.status.playing.store(self.playing, Relaxed);
         self.status.position.store(self.position, Relaxed);
@@ -455,7 +568,7 @@ impl Engine {
 
     /// Plays held pads again if it is time; returns the frames until it next is.
     fn repeat_held(&mut self) -> usize {
-        if self.repeat == 0 || self.notes.is_empty() {
+        if self.repeat.every < 1.0 || self.notes.is_empty() {
             return usize::MAX;
         }
         let now = if self.playing {
@@ -463,13 +576,18 @@ impl Engine {
         } else {
             self.clock - self.repeat_from.min(self.clock)
         };
-        let late = now % self.repeat;
-        if late == 0 && self.arp != Arp::Off {
+        // Free of the sequence, a straight grid from the first press.
+        let (due, wait) = if self.playing {
+            self.repeat.due(now)
+        } else {
+            Repeat::straight(self.repeat.every).due(now)
+        };
+        if due && self.arp != Arp::Off {
             let next = self.arp_next();
             let (pad, velocity, tune) = self.notes.get(next).copied().unwrap_or(self.notes[0]);
             self.arp_last = Some((pad, tune));
             self.hit(pad, velocity, tune, None, LIVE);
-        } else if late == 0 {
+        } else if due {
             for pad in 0..PADS {
                 let (velocity, tune) = self.held[pad];
                 if velocity > 0 {
@@ -477,7 +595,7 @@ impl Engine {
                 }
             }
         }
-        (self.repeat - late) as usize
+        wait
     }
 
     /// Clicks the count-in when a click is due; returns the frames until the next one,
@@ -593,12 +711,12 @@ impl Engine {
                     .get(usize::from(pad))
                     .and_then(Option::as_ref)
                     .is_some_and(|sound| sound.snap);
-                if self.repeat == 0 && snap && self.playing && self.pattern.beat >= 1.0 {
+                if self.repeat.every < 1.0 && snap && self.playing && self.pattern.beat >= 1.0 {
                     self.waiting.retain(|one| (one.0, one.2) != (pad, tune));
                     if self.waiting.len() < NOTES {
                         self.waiting.push((pad, velocity, tune, false));
                     }
-                } else if self.repeat == 0 {
+                } else if self.repeat.every < 1.0 {
                     self.hit(pad, velocity, tune, None, LIVE);
                 }
             }
@@ -648,7 +766,7 @@ impl Engine {
             Command::Master(master) => self.master.set(master),
             Command::Listen(on) => self.listening = on,
             Command::EchoTime(frames) => self.echo.set_delay(frames),
-            Command::Repeat(frames) => self.repeat = frames,
+            Command::Repeat(repeat) => self.repeat = repeat,
             Command::Arp(way) => self.arp = way,
             Command::Preview(clip) => {
                 for voice in &mut self.voices {
@@ -668,6 +786,7 @@ impl Engine {
                     release_in: None,
                     fade: 1.0,
                     fading: false,
+                    peak: 0.0,
                 });
             }
             Command::Silence => {
@@ -756,6 +875,7 @@ impl Engine {
                 release_in: length.filter(|_| sound.mode == PadMode::Hold),
                 fade: 1.0,
                 fading: false,
+                peak: 0.0,
             });
         }
     }
@@ -873,6 +993,7 @@ impl Voice {
             let source = self.source();
             for side in 0..2 {
                 let sound = source[side] * self.gain[side] * self.fade;
+                self.peak = self.peak.max(sound.abs());
                 frame[side] += sound;
                 send[side] += sound * self.send;
             }
@@ -911,7 +1032,7 @@ impl Voice {
     }
 }
 
-/// Untouched up to 0.8, then rounded off: loud hits never crack, and nothing is delayed.
+/// Untouched up to 0.8, then rounded off, so whatever gets past the limiter never cracks.
 fn soft_clip(x: f32) -> f32 {
     const KNEE: f32 = 0.8;
     if x.abs() <= KNEE {
@@ -1209,6 +1330,22 @@ mod tests {
     }
 
     #[test]
+    fn the_meters_hear_each_pad_and_the_output() {
+        let (mut remote, mut engine) = with(vec![None, pad(100, PadMode::OneShot, None)]);
+        remote.send(Command::Hit {
+            pad: 1,
+            velocity: 127,
+            tune: 0,
+        });
+        run(&mut engine, 50, 50);
+        let (out, pads) = remote.status.take_meters();
+        assert!(out[0] > 0.3 && pads[1] > 0.3 && pads[0] == 0.0);
+        // Taken once; the device's own lights still get theirs.
+        assert_eq!(remote.status.take_meters().1[1], 0.0);
+        assert!(remote.status.take_peaks()[0] > 0.3);
+    }
+
+    #[test]
     fn a_hit_just_played_is_not_heard_twice() {
         let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
         remote.send(Command::Pattern(Arc::new(Pattern {
@@ -1253,7 +1390,7 @@ mod tests {
     #[test]
     fn the_arpeggio_plays_held_notes_in_turn_lowest_first() {
         let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
-        remote.send(Command::Repeat(300));
+        remote.send(Command::Repeat(Repeat::straight(300.0)));
         remote.send(Command::Arp(Arp::Up));
         for tune in [7, 0, 4] {
             remote.send(Command::Hit {
@@ -1276,7 +1413,7 @@ mod tests {
 
     fn arpeggio(way: Arp, blocks: usize) -> Vec<i8> {
         let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
-        remote.send(Command::Repeat(300));
+        remote.send(Command::Repeat(Repeat::straight(300.0)));
         remote.send(Command::Arp(way));
         for tune in [7, 0, 4] {
             remote.send(Command::Hit {
@@ -1336,7 +1473,7 @@ mod tests {
     #[test]
     fn held_pads_repeat_on_the_grid_and_are_reported() {
         let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
-        remote.send(Command::Repeat(300));
+        remote.send(Command::Repeat(Repeat::straight(300.0)));
         remote.send(Command::Play);
         run(&mut engine, 100, 100);
         remote.send(Command::Hit {
@@ -1356,6 +1493,34 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn repeats_swing_like_the_sequence() {
+        let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
+        remote.send(Command::Repeat(Repeat {
+            every: 300.0,
+            pair: 600.0,
+            swing: 0.66,
+        }));
+        remote.send(Command::Play);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        let sound = run(&mut engine, 1300, 128);
+        let found: Vec<usize> = (0..1300).filter(|&frame| sound[frame] > 0.1).collect();
+        assert_eq!(found, [0, 396, 600, 996, 1200]);
+    }
+
+    #[test]
+    fn a_triplet_repeat_keeps_its_place_without_drifting() {
+        let repeat = Repeat::straight(1000.0 / 3.0);
+        let (due, wait) = repeat.due(2000);
+        assert!(due);
+        assert_eq!(wait, 333);
+        assert_eq!(repeat.due(2001), (false, 332));
     }
 
     #[test]

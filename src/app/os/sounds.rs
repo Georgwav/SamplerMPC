@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::app::Field;
 use crate::audio::engine::{Clip, Command, Frame};
 use crate::project::model::{MAX_LAYERS, Origin, SoundId};
 use crate::screen::os::{Browser, SoundRow};
@@ -39,21 +40,36 @@ pub(in crate::app) struct Browse {
     chosen: Option<SoundId>,
     /// Waiting to be read, then heard.
     hear: Option<SoundId>,
+    /// Which order the list is in: a row of `SORTS`.
+    sort: usize,
+    /// The sound being heard, since when, how long it plays and how long it is.
+    heard: Option<(SoundId, std::time::Instant, f32, f32)>,
 }
+
+/// The orders the list can be in.
+const SORTS: [&str; 3] = ["Newest first", "A to Z", "Longest first"];
 
 impl App {
     fn browse_ids(&self) -> Vec<SoundId> {
-        self.project
+        let search = self.search.to_lowercase();
+        let mut found: Vec<_> = self
+            .project
             .sounds
             .iter()
             .rev()
             .filter(|(_, sound)| in_folder(self.browse.folder, sound.origin))
-            .map(|(id, _)| *id)
-            .collect()
+            .filter(|(_, sound)| sound.name.to_lowercase().contains(&search))
+            .collect();
+        match self.browse.sort {
+            1 => found.sort_by_key(|(_, sound)| sound.name.to_lowercase()),
+            2 => found.sort_by(|a, b| b.1.seconds().total_cmp(&a.1.seconds())),
+            _ => {}
+        }
+        found.into_iter().map(|(id, _)| *id).collect()
     }
 
     /// The chosen sound: the one clicked, if it is in the open folder, or else the folder's first.
-    fn browse_chosen(&self) -> Option<SoundId> {
+    pub(super) fn browse_chosen(&self) -> Option<SoundId> {
         let ids = self.browse_ids();
         self.browse
             .chosen
@@ -94,6 +110,27 @@ impl App {
             })
             .collect();
         self.send(Command::Preview(Arc::new(Clip(clip))));
+        let whole = audio.frames.len() as f32 / audio.rate as f32;
+        let plays = frames.len() as f32 / audio.rate as f32;
+        self.browse.heard = Some((id, std::time::Instant::now(), plays, whole));
+    }
+
+    /// Stops a sound being heard.
+    fn stop_hearing(&mut self) {
+        self.browse.heard = None;
+        self.send(Command::Preview(Arc::new(Clip(Vec::new()))));
+    }
+
+    /// How far through the sound being heard it is, while it is.
+    fn hearing(&self) -> Option<(SoundId, f32)> {
+        let (id, since, plays, whole) = self.browse.heard?;
+        let gone = since.elapsed().as_secs_f32();
+        (gone < plays).then(|| (id, gone / whole.max(0.001)))
+    }
+
+    /// A sound is being heard on the Sounds tab, so its playhead has to move.
+    pub(in crate::app) fn previewing(&self) -> bool {
+        self.os == Some(Tab::Sounds) && self.hearing().is_some()
     }
 
     /// A sound has been read: hear it if it was asked for.
@@ -122,6 +159,7 @@ impl App {
                     kind: kind(sound.origin),
                     seconds: sound.seconds(),
                     pad: pad_of(*id),
+                    missing: self.missing.contains(id),
                 }
             })
             .collect();
@@ -139,7 +177,18 @@ impl App {
             })
             .collect();
         let chosen = self.browse_chosen();
+        let typing = self.typing();
         let mut browser = Browser {
+            search: match typing {
+                Some((Field::Search, words)) => words.to_owned(),
+                _ => self.search.clone(),
+            },
+            searching: matches!(typing, Some((Field::Search, _))),
+            sort: SORTS[self.browse.sort % SORTS.len()],
+            renaming: match typing {
+                Some((Field::Sound(id), words)) if Some(id) == chosen => Some(words.to_owned()),
+                _ => None,
+            },
             folders,
             folder: self.browse.folder,
             rows,
@@ -173,18 +222,25 @@ impl App {
         ];
         about.extend(sound.bpm.map(|bpm| format!("{bpm:.0} BPM")));
         about.extend(sound.key.clone());
+        // Tempo and key take a moment: say so, so their absence is not a surprise.
+        if self.analysing.contains(&id) {
+            about.push("finding tempo and key".to_owned());
+        }
         browser.about = about.join("  ·  ");
+        browser.hearing = self
+            .hearing()
+            .filter(|(heard, _)| *heard == id)
+            .map(|(_, share)| share);
+        browser.cut = seconds > HEAR_SECONDS as f64;
+        if browser.cut {
+            browser.about += "  ·  Hear plays the first 20 s";
+        }
         let split = self
             .splitting
             .as_ref()
             .filter(|one| one.song == id && one.parts.is_none());
         browser.splitting = split.map(|one| (one.share, one.words.clone()));
-        let parts_made = self
-            .project
-            .sounds
-            .values()
-            .any(|one| matches!(one.origin, Origin::Stem { song, .. } if song == id));
-        browser.can_split = sound.origin == Origin::Song && !parts_made && split.is_none();
+        browser.can_split = self.splittable(id) && split.is_none();
         browser
     }
 
@@ -205,11 +261,11 @@ impl App {
                 let last = self.browse_ids().len().saturating_sub(1) as i32;
                 self.browse.from = (self.browse.from as i32 + by).clamp(0, last.max(0)) as usize;
             }
-            Spot::Hear if first => {
-                if let Some(id) = self.browse_chosen() {
-                    self.hear_sound(id);
-                }
-            }
+            Spot::Hear if first => match (self.browse_chosen(), self.hearing()) {
+                (Some(id), Some((heard, _))) if heard == id => self.stop_hearing(),
+                (Some(id), _) => self.hear_sound(id),
+                _ => {}
+            },
             Spot::Place if first => {
                 if let Some(id) = self.browse_chosen()
                     && self.place(id)
@@ -231,13 +287,29 @@ impl App {
                     self.add_layer(id);
                 }
             }
+            Spot::Search if first => self.start_typing(Field::Search),
+            Spot::SearchClear if first => {
+                self.text = None;
+                self.search.clear();
+            }
+            Spot::Sort if first => self.browse.sort = (self.browse.sort + 1) % SORTS.len(),
+            Spot::Rename if first => match (self.typing(), self.browse_chosen()) {
+                (Some((Field::Sound(_), _)), _) => self.finish_typing(),
+                (_, Some(id)) => self.start_typing(Field::Sound(id)),
+                _ => {}
+            },
+            Spot::Remove if first => {
+                if let Some(id) = self.browse_chosen() {
+                    self.remove_sound(id);
+                }
+            }
             Spot::Split if first => {
                 let Some(id) = self.browse_chosen() else {
                     return true;
                 };
                 if self.splitting.as_ref().is_some_and(|one| one.song == id) {
                     self.cancel_split();
-                } else if self.place(id) && self.can_split() == Some(id) {
+                } else if self.place(id) && self.splittable(id) {
                     self.start_split(id);
                 }
             }
@@ -248,6 +320,11 @@ impl App {
             | Spot::Place
             | Spot::AddLayer
             | Spot::Replace
+            | Spot::Search
+            | Spot::SearchClear
+            | Spot::Sort
+            | Spot::Rename
+            | Spot::Remove
             | Spot::Split => {}
             _ => return false,
         }
@@ -270,6 +347,7 @@ fn kind(origin: Origin) -> &'static str {
 mod tests {
     use super::super::tests::{app, find_on, middle};
     use super::*;
+    use crate::app::TextKey;
 
     #[test]
     fn sounds_sorts_into_folders_and_a_click_chooses() {
@@ -328,5 +406,81 @@ mod tests {
         let browser = app.os_browser();
         assert_eq!(browser.place, Some(pad_label(pad)));
         assert!(browser.placed);
+    }
+
+    #[test]
+    fn search_sort_rename_and_remove() {
+        let mut app = app();
+        assert!(app.project.sounds.len() > 3, "the starter kit is there");
+        let press = |app: &mut App, spot: Spot| {
+            let hit = find_on(app, Tab::Sounds, |one| *one == spot);
+            app.os_press(hit, middle(hit));
+        };
+        // Typing filters as it goes, whatever the case.
+        press(&mut app, Spot::Search);
+        app.type_text(TextKey::Text("KICK".into()));
+        let browser = app.os_browser();
+        assert!(browser.searching && !browser.rows.is_empty());
+        assert!(
+            browser
+                .rows
+                .iter()
+                .all(|row| row.name.to_lowercase().contains("kick"))
+        );
+        press(&mut app, Spot::SearchClear);
+        assert_eq!(app.os_browser().rows.len(), app.project.sounds.len());
+        // A to Z.
+        press(&mut app, Spot::Sort);
+        let names: Vec<_> = app
+            .os_browser()
+            .rows
+            .iter()
+            .map(|row| row.name.to_lowercase())
+            .collect();
+        assert!(names.is_sorted(), "{names:?}");
+        // Renaming types into the name; Return keeps it.
+        let id = app.browse_chosen().unwrap();
+        press(&mut app, Spot::Rename);
+        (0..40).for_each(|_| app.type_text(TextKey::Erase));
+        app.type_text(TextKey::Text("Boom".into()));
+        assert_eq!(app.os_browser().renaming.as_deref(), Some("Boom"));
+        app.type_text(TextKey::Done);
+        assert_eq!(app.project.sounds[&id].name, "Boom");
+        // Removing takes it off its pads too; undo brings both back.
+        let on_pads = |app: &App| {
+            app.pads()
+                .iter()
+                .filter(|pad| pad.layers.iter().any(|one| one.sound == id))
+                .count()
+        };
+        let before = on_pads(&app);
+        press(&mut app, Spot::Remove);
+        assert!(!app.project.sounds.contains_key(&id));
+        assert_eq!(on_pads(&app), 0);
+        app.undo(true);
+        assert!(app.project.sounds.contains_key(&id));
+        assert_eq!(on_pads(&app), before);
+    }
+
+    #[test]
+    fn hear_turns_into_stop_while_it_plays() {
+        let mut app = app();
+        app.os = Some(Tab::Sounds);
+        let id = app.browse_chosen().unwrap();
+        // Hear as soon as it is read.
+        app.hear_sound(id);
+        for _ in 0..500 {
+            if app.audio.contains_key(&id) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.tick();
+        }
+        app.hear_sound(id);
+        assert!(app.os_browser().hearing.is_some());
+        assert!(app.previewing());
+        let hear = find_on(&mut app, Tab::Sounds, |spot| *spot == Spot::Hear);
+        app.os_press(hear, middle(hear));
+        assert!(app.os_browser().hearing.is_none());
     }
 }

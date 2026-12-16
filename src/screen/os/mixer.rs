@@ -1,6 +1,7 @@
 //! The Mixer tab: a strip for each pad of the bank, and the master effects.
 
 use super::*;
+use crate::project::model::ECHO_TIMES;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MixStrip {
@@ -12,7 +13,24 @@ pub struct MixStrip {
     pub send: f32,
     pub mute: bool,
     pub solo: bool,
+    /// How loud it is right now, 0 silent to 1 full.
+    pub meter: f32,
+    /// The names of the effects on the pad.
+    pub effects: Vec<String>,
 }
+
+/// The device's output: its level and how loud each side is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Out {
+    pub level: f32,
+    /// Left and right, 0 silent to 1 full.
+    pub meter: [f32; 2],
+    /// It reached the top a moment ago.
+    pub clipped: bool,
+}
+
+/// Width of the Master strip at the end of the pads'.
+const OUT_W: f32 = 60.0;
 
 /// Room at the left for the names of the rows.
 const NAMES: f32 = 52.0;
@@ -32,15 +50,18 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     }
     let top = y + 44.0;
     let count = view.strips.len().max(1) as f32;
-    let strip_w = (left - NAMES - (count - 1.0) * 5.0) / count;
+    // The pads' strips, then a gap and the Master strip.
+    let strips_w = left - OUT_W - 14.0;
+    let strip_w = (strips_w - NAMES - (count - 1.0) * 5.0) / count;
     let soloing = view.strips.iter().any(|strip| strip.solo);
     // Names of the rows, once, at the left, level with what they name.
-    let (pan_y, send_y, fader_y) = (top + 46.0, top + 72.0, top + 104.0);
+    let (pan_y, send_y, fx_y, fader_y) = (top + 46.0, top + 72.0, top + 98.0, top + 130.0);
     let keys_y = y + h - 50.0;
     let fader_h = keys_y - fader_y - 30.0;
     ui.caption("PAD", x, top + 22.0, NAMES);
     ui.caption("PAN", x, pan_y + 14.0, NAMES);
     ui.caption("ECHO", x, send_y + 14.0, NAMES);
+    ui.caption("EFFECTS", x, fx_y + 15.0, NAMES);
     ui.caption("LEVEL", x, fader_y + 12.0, NAMES);
     for (index, strip) in view.strips.iter().enumerate() {
         let sx = x + NAMES + index as f32 * (strip_w + 5.0);
@@ -70,12 +91,23 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             false,
             Spot::Send(index),
         );
+        effects(
+            ui,
+            strip,
+            [sx, fx_y, strip_w, 22.0],
+            Spot::StripEffects(index),
+        );
         fader(
             ui,
             strip,
             heard,
             [sx, fader_y, strip_w, fader_h],
             Spot::Fader(index),
+        );
+        meter(
+            ui,
+            [sx + strip_w / 2.0 + 10.0, fader_y, 4.0, fader_h],
+            strip.meter,
         );
         small_key(
             ui,
@@ -92,13 +124,34 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             Spot::StripSolo(index),
         );
     }
+    out_strip(
+        ui,
+        &view.out,
+        [x + left - OUT_W, top, OUT_W, keys_y + 48.0 - top],
+        fader_y - top,
+    );
     // The sequence's tracks, and the live effects on the whole mix.
     let rx = x + w - side;
-    ui.caption("TRACKS", rx, y + 12.0, side);
+    // Rows shrink to fit the height; tracks that still do not fit are counted instead.
+    let fixed = 22.0 + 10.0 + 22.0 + 58.0;
+    let rows = view.tracks.len() + view.master.len();
+    let step = ((h - fixed) / rows.max(1) as f32).clamp(40.0, 52.0);
+    let room = ((h - fixed) / step).floor() as usize;
+    let shown = view
+        .tracks
+        .len()
+        .min(room.saturating_sub(view.master.len()).max(1));
+    let tall = step - 8.0;
+    let title = if shown < view.tracks.len() {
+        format!("TRACKS  {shown} OF {}", view.tracks.len())
+    } else {
+        "TRACKS".to_owned()
+    };
+    ui.caption(&title, rx, y + 12.0, side);
     let mut ty = y + 22.0;
-    for (index, track) in view.tracks.iter().enumerate().take(3) {
+    for (index, track) in view.tracks.iter().enumerate().take(shown) {
         ui.slide(
-            [rx, ty, side - 60.0, 44.0],
+            [rx, ty, side - 60.0, tall],
             &track.name,
             &format!("{:.0}%", track.level * 100.0),
             track.level,
@@ -107,29 +160,54 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         );
         small_key(
             ui,
-            [rx + side - 50.0, ty + 22.0, 50.0, 22.0],
+            [rx + side - 50.0, ty + tall - 22.0, 50.0, 22.0],
             "Mute",
             track.mute,
             Spot::TrackMute(index),
         );
-        ty += 52.0;
+        ty += step;
     }
     ty += 10.0;
     ui.caption("WHOLE MIX", rx, ty + 12.0, side);
     ty += 22.0;
     for (index, knob) in view.master.iter().enumerate() {
-        if ty + 44.0 > y + h {
-            break;
-        }
+        // A knob that plays back recorded moves says so, with a key to clear them.
+        let recorded = view.recorded.get(index).copied().unwrap_or(false);
+        let (name, wide) = if recorded {
+            (format!("{} \u{b7} moves", knob.name), side - 60.0)
+        } else {
+            (knob.name.clone(), side)
+        };
         ui.slide(
-            [rx, ty, side, 44.0],
-            &knob.name,
+            [rx, ty, wide, tall],
+            &name,
             &knob.value,
             knob.share,
             index,
             Spot::Master(index),
         );
-        ty += 52.0;
+        if recorded {
+            small_key(
+                ui,
+                [rx + side - 50.0, ty + tall - 22.0, 50.0, 22.0],
+                "Clear",
+                false,
+                Spot::ClearMoves(index),
+            );
+        }
+        ty += step;
+    }
+    // How far apart the echoes are, for the Echo row of every pad and the Whole Mix echo.
+    ui.caption("ECHO TIME", rx, ty + 12.0, side);
+    let key_w = (side - 2.0 * 6.0) / ECHO_TIMES.len() as f32;
+    for (index, (name, _)) in ECHO_TIMES.iter().enumerate() {
+        small_key(
+            ui,
+            [rx + index as f32 * (key_w + 6.0), ty + 22.0, key_w, 26.0],
+            name,
+            usize::from(view.echo_time) == index,
+            Spot::EchoTime(index as u8),
+        );
     }
 }
 
@@ -210,6 +288,113 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
         fader_y + fader_h + 22.0,
         14.0,
         cap,
+        0.5,
+        strip_w,
+    );
+}
+
+/// What effects a pad has: the one's name, or how many. Click to change them on the Program tab.
+fn effects(ui: &mut Ui, strip: &MixStrip, rect: [f32; 4], spot: Spot) {
+    if !strip.used {
+        return;
+    }
+    let words = match strip.effects.as_slice() {
+        [] => "None".to_owned(),
+        [one] => one.clone(),
+        all => format!("{} FX", all.len()),
+    };
+    if ui.over(rect) {
+        ui.fill(rect, RADIUS.small, ui.inks.line);
+    }
+    let ink = if strip.effects.is_empty() {
+        ui.inks.dim
+    } else {
+        ui.inks.ink
+    };
+    ui.label(&words, rect, 10.0, ink);
+    ui.hit(rect, spot);
+}
+
+/// How loud something is: a thin bar that rises from the bottom.
+fn meter(ui: &mut Ui, [x, y, w, h]: [f32; 4], share: f32) {
+    ui.fill([x, y, w, h], w / 2.0, ui.inks.tile);
+    let share = share.clamp(0.0, 1.0);
+    if share > 0.01 {
+        ui.fill(
+            [x, y + h * (1.0 - share), w, h * share],
+            w / 2.0,
+            ui.inks.dim,
+        );
+    }
+}
+
+/// The Master strip: the device's output level, a meter per side, and a light that comes on
+/// when the sound hits the top.
+fn out_strip(ui: &mut Ui, out: &Out, rect: [f32; 4], fader_from: f32) {
+    let [sx, top, strip_w, tall] = rect;
+    ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
+    let middle = sx + strip_w / 2.0;
+    ui.text(
+        "Master",
+        middle,
+        top + 15.0,
+        12.0,
+        ui.inks.ink,
+        0.5,
+        strip_w - 4.0,
+    );
+    // Lit in the accent while the sound is too loud.
+    // Says what it warns of even while it is off.
+    let light = [sx + 5.0, top + 22.0, strip_w - 10.0, 14.0];
+    if out.clipped {
+        ui.fill(light, 7.0, ui.inks.accent);
+        ui.label("Too loud", light, 9.0, ui.inks.on_accent);
+    } else {
+        ui.outline(light, 7.0, ui.inks.line, 1.0);
+        ui.label("Too loud", light, 9.0, ui.inks.dim);
+    }
+    let fader_y = top + fader_from;
+    let fader_h = top + tall - 30.0 - fader_y;
+    let level = out.level.clamp(0.0, 1.0);
+    let area = [sx, fader_y, strip_w, fader_h];
+    let over = ui.over(area);
+    if over {
+        ui.fill(area, RADIUS.small, ui.inks.tile);
+    }
+    let groove = [middle - 18.0, fader_y, 14.0, fader_h];
+    ui.fill(groove, 7.0, ui.inks.tile);
+    if level > 0.0 {
+        let filled = [
+            groove[0],
+            fader_y + fader_h * (1.0 - level),
+            14.0,
+            fader_h * level,
+        ];
+        ui.fill(filled, 7.0, ui.inks.ink);
+    }
+    for (side, share) in out.meter.iter().enumerate() {
+        meter(
+            ui,
+            [middle + 4.0 + side as f32 * 7.0, fader_y, 4.0, fader_h],
+            *share,
+        );
+    }
+    let cap_y = fader_y + fader_h * (1.0 - level);
+    let cap_h = if over { 16.0 } else { 14.0 };
+    let cap = [middle - 25.0, cap_y - cap_h / 2.0, 28.0, cap_h];
+    ui.fill(cap, RADIUS.small, ui.inks.ink);
+    ui.fill(
+        [cap[0] + 6.0, cap_y - 1.0, cap[2] - 12.0, 2.0],
+        1.0,
+        ui.inks.back,
+    );
+    ui.hit(area, Spot::Volume);
+    ui.dots(
+        &format!("{:.0}", level * 100.0),
+        middle,
+        fader_y + fader_h + 22.0,
+        14.0,
+        ui.inks.ink,
         0.5,
         strip_w,
     );

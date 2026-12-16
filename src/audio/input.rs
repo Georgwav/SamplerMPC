@@ -14,11 +14,33 @@ pub struct Input {
     _stream: cpal::Stream,
 }
 
+/// The names of the inputs that can be recorded from, the computer's own choice first.
+pub fn names() -> Vec<String> {
+    let host = cpal::default_host();
+    let first = host.default_input_device().map(|device| device.to_string());
+    let mut names: Vec<String> = first.iter().cloned().collect();
+    if let Ok(devices) = host.input_devices() {
+        for name in devices.map(|device| device.to_string()) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 impl Input {
-    pub fn open() -> Result<Self, String> {
+    /// Opens the input with this name, or the computer's own choice if there is none by it.
+    pub fn open(name: Option<&str>) -> Result<Self, String> {
         let none = || "No microphone found".to_owned();
-        let device = cpal::default_host()
-            .default_input_device()
+        let host = cpal::default_host();
+        let named = name.and_then(|name| {
+            host.input_devices()
+                .ok()?
+                .find(|device| device.to_string() == name)
+        });
+        let device = named
+            .or_else(|| host.default_input_device())
             .ok_or_else(none)?;
         let config = device.default_input_config().map_err(|_| none())?.config();
         let (rate, channels) = (config.sample_rate, usize::from(config.channels).max(1));

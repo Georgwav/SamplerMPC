@@ -89,8 +89,8 @@ const VIEW: Feel = Feel {
     damping: 22.0,
 };
 /// The connections on the back that answer a press.
-pub const PORTS: [&str; 10] = [
-    "phones", "sync", "midi-out", "midi-in", "out-l", "out-r", "in-l", "in-r", "usb", "power",
+pub const PORTS: [&str; 9] = [
+    "sync", "midi-out", "midi-in", "out-l", "out-r", "in-l", "in-r", "usb", "power",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -199,28 +199,28 @@ pub fn help(control: Control) -> &'static str {
             Key::Open(Screen::Song) => "SONG: the sequences, in the order they play",
             Key::Open(_) => "Opens a screen",
             Key::Undo => "UNDO: takes the last change back. SHIFT: redo",
-            Key::Tap => "TAP: press it in time to set the tempo. SHIFT: match the sound's tempo",
-            Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: back",
+            Key::Tap => "TAP TEMPO: press it in time to set the tempo. SHIFT: match the sound's tempo",
+            Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: the ones before",
             Key::Repeat => "REPEAT: hold a pad and it repeats in time",
-            Key::Levels => "16 LEVELS: the pads play this sound from soft to hard",
+            Key::Levels => "SOFT TO HARD: the 16 pads play this sound, from soft to hard",
             Key::Notes => "NOTES: the pads play this sound as a scale. SHIFT: chords",
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
-            Key::Erase => "ERASE: press a pad to erase its hits. SHIFT + pad: clear it",
+            Key::Erase => "ERASE: press a pad to erase its hits. SHIFT: clear the pad itself",
             Key::Record => "RECORD: records one pass of the sequence, from the first pad you play",
             Key::Overdub => {
                 "OVERDUB: adds to what is there, every time round, until you press it again"
             }
             Key::Stop => "STOP: stops. Press twice to silence everything",
             Key::Play => "PLAY: plays the sequence. SHIFT: hear the selected sound",
-            Key::Shift => "SHIFT: the orange names on the keys",
+            Key::Shift => "SHIFT: press it, then a key, for that key's orange name",
             Key::Back => "Back",
-            Key::Fx => "XY FX: hold pads to sweep the filter and echo",
-            Key::Auto => "AUTO: record knob moves too. SHIFT: clear them",
-            Key::Full => "FULL LEVEL: every hit at full strength",
-            Key::Tc => "TIMING: what recorded hits snap to. SHIFT: swing",
-            Key::Seq => "SEQ: the next sequence. SHIFT: a copy of this one",
+            Key::Fx => "FX PADS: the pads sweep the filter and echo while you hold them",
+            Key::Auto => "KNOB REC: records your knob moves too. SHIFT: clear them",
+            Key::Full => "ALWAYS HARD: every hit at full strength, however you hit",
+            Key::Tc => "SNAP: what recorded hits snap to. SHIFT: swing",
+            Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new one, copied from this",
             Key::Copy => "COPY: press a pad to copy the selected pad to it",
-            Key::Click => "CLICK: a metronome while you record",
+            Key::Click => "METRONOME: a click while you record",
         },
         Control::Pad(_) => "A pad. Higher up plays harder",
         Control::Knob(VOLUME) => "VOLUME: how loud everything is",
@@ -234,7 +234,15 @@ pub fn help(control: Control) -> &'static str {
         Control::Setting(2) => "LIGHTS: the device's lights, dim or bright",
         Control::Setting(3) => "SCREEN: a dark screen or a light one",
         Control::Setting(_) => "ZOOM: the touch screen opens on the device, or fills the window",
-        Control::Port(_) => "Shows what is connected",
+        Control::Port(port) => match PORTS[port] {
+            "sync" => "SYNC: the device's own clock, or follow a MIDI clock",
+            "midi-out" | "midi-in" => "MIDI: notes and clock, in and out",
+            "out-l" | "out-r" => "OUT: where the sound plays. Click to see which output",
+            "in-l" | "in-r" => "IN: what SAMPLE records from. Click to see which input",
+            "usb" => "USB: opens this project's folder",
+            "power" => "POWER: quits",
+            _ => "Shows what is connected",
+        },
     }
 }
 
@@ -781,7 +789,7 @@ mod tests {
             ),
             (
                 View::Back,
-                ["port-gain", "port-usb", "port-power", "port-phones"]
+                ["port-gain", "port-usb", "port-power", "port-out-l"]
                     .map(String::from)
                     .to_vec(),
             ),

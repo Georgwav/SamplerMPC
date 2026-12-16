@@ -51,6 +51,8 @@ pub struct KitPad {
     pub choke: Option<u8>,
     /// Played by hand while the sequence runs, it waits for the next beat.
     pub snap: bool,
+    /// How much softer a soft hit is, 0 to 1.
+    pub dynamics: f32,
     pub level: f32,
     pub pan: f32,
     pub send: f32,
@@ -64,6 +66,7 @@ impl Default for KitPad {
             mode: PadMode::default(),
             choke: None,
             snap: false,
+            dynamics: 1.0,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -228,6 +231,7 @@ pub enum Report {
     },
     Release {
         pad: u8,
+        tune: i8,
         clock: u64,
     },
 }
@@ -730,7 +734,7 @@ impl Engine {
                     *held = still.map_or((0, 0), |note| (note.1, note.2));
                 }
                 let clock = self.clock;
-                let _ = self.reports.push(Report::Release { pad, clock });
+                let _ = self.reports.push(Report::Release { pad, tune, clock });
                 for voice in &mut self.voices {
                     if voice.pad == pad && voice.tune == tune && voice.held {
                         voice.fading = true;
@@ -860,7 +864,8 @@ impl Engine {
                 continue;
             }
             self.make_room();
-            let level = sound.level * track_level * layer.gain * f32::from(velocity) / 127.0;
+            let soft = 1.0 - f32::from(velocity) / 127.0;
+            let level = sound.level * track_level * layer.gain * (1.0 - sound.dynamics * soft);
             let side = |share: f32| level * share * std::f32::consts::SQRT_2;
             self.voices.push(Voice {
                 clip: Arc::clone(&layer.clip),
@@ -1058,6 +1063,7 @@ mod tests {
             mode,
             choke,
             snap: false,
+            dynamics: 1.0,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -1521,6 +1527,21 @@ mod tests {
         assert!(due);
         assert_eq!(wait, 333);
         assert_eq!(repeat.due(2001), (false, 332));
+    }
+
+    #[test]
+    fn with_no_dynamics_a_soft_hit_is_as_loud_as_a_hard_one() {
+        for (dynamics, soft) in [(1.0, 0.25), (0.0, 0.5)] {
+            let flat = pad(100, PadMode::OneShot, None).map(|pad| KitPad { dynamics, ..pad });
+            let (mut remote, mut engine) = with(vec![flat]);
+            remote.send(Command::Hit {
+                pad: 0,
+                velocity: 64,
+                tune: 0,
+            });
+            let sound = run(&mut engine, 10, 10);
+            assert!((sound[5] - soft).abs() < 0.01, "{dynamics}: {}", sound[5]);
+        }
     }
 
     #[test]

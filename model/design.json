@@ -97,7 +97,8 @@
       "dishInset": 0.16,
       "lightWidth": 0.56,
       "lightHeight": 0.085,
-      "lightFromTop": 0.32
+      "lightFromTop": 0.32,
+      "secondSize": 0.21
     },
     "frameCorner": 0.9,
     "frameHeight": 1.9,
@@ -120,6 +121,7 @@
     "engrave": 0.08,
     "engraveLip": 0.03,
     "engraveBold": 0.03,
+    "rimMark": 0.26,
     "signature": {
       "$comment": "The maker's signature, engraved left of the SAMPLER MPC logo with its baseline on the logo's. The image is drawn once and kept in device/signature.png; baseline is where the name sits, from the image's top.",
       "image": "signature.png",
@@ -209,7 +211,7 @@
         "corner": 0.22,
         "depth": 0.05
       },
-      "labelSize": 0.15,
+      "labelSize": 0.19,
       "labelUp": 0.4,
       "portDown": 0.17
     },
@@ -271,8 +273,8 @@
       "sweep": 240,
       "knobShift": -0.5,
       "nameFrom": 0.8,
-      "nameSize": 0.14,
-      "endsSize": 0.085
+      "nameSize": 0.18,
+      "endsSize": 0.11
     },
     "speaker": {
       "$comment": "The speaker at the left end of the front wall: a pill of drilled holes, largest in the middle, finer towards the ends. cm, x in grid steps.",
@@ -286,6 +288,10 @@
   "material": {
     "cap": {
       "roughness": 0.55
+    },
+    "foot": {
+      "$comment": "Soft rubber feet: a dull sheen, not flat black.",
+      "roughness": 0.62
     },
     "frame": {
       "$comment": "Bead-blasted anodised aluminium: a satin sheen that shows the studio's soft lights as gradients, with a fine even sparkle of grain.",
@@ -312,7 +318,9 @@
     },
     "glass": {
       "roughness": 0.35,
-      "coat": 0.15
+      "coat": 0.15,
+      "$comment": "The screen's cover glass: reflection is how strongly it mirrors the studio (by Fresnel, so mostly at glancing angles); the panel under it stays black.",
+      "reflection": 0.6
     },
     "table": {
       "$comment": "Poured concrete, painted by the shader: tile is how many metres before the pattern repeats; tone its mean grey; clouds and mottle how strongly the large and middle patches show. Kept quiet, so it reads as stone at low angles rather than rippling.",
@@ -321,6 +329,12 @@
       "tone": 0.6,
       "clouds": 0.09,
       "mottle": 0.08
+    },
+    "occlusion": {
+      "$comment": "Contact shade baked into the model's vertices: how dark the gaps between caps, the wells round knobs and the sockets get. distance: how far round a point is looked at for something blocking the studio, m; strength: how much of the bake the app shows, 0 to 1.",
+      "distance": 0.012,
+      "samples": 256,
+      "strength": 0.85
     },
     "satin": {
       "roughness": 0.42,
@@ -395,8 +409,15 @@
       }
     ],
     "environmentIntensity": 1.0,
-    "exposure": 0.82,
-    "keyLight": 1.4,
-    "fillLight": 0.15
+    "exposure": 0.87,
+    "keyLight": 1.8,
+    "fillLight": 0.15,
+    "room": 0.22,
+    "pool": {
+      "$comment": "The pool of light the lamps make on the table: size in metres from the device's centre, edge how bright the table stays far away.",
+      "size": 0.8,
+      "edge": 0.5
+    },
+    "contrast": 0.35
   }
 }

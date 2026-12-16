@@ -388,7 +388,14 @@ impl App {
             self.say("A pad holds eight layers");
             return;
         }
-        self.edit_pad("layer", |pad| pad.layers.push(layer));
+        // Layers split soft to hard stay split, with room made for the new one at the top.
+        self.edit_pad("layer", |pad| {
+            let was_split = super::pages::split(pad);
+            pad.layers.push(layer);
+            if was_split {
+                super::pages::split_evenly(pad);
+            }
+        });
         self.selection.layer = self.pad().map_or(0, |pad| pad.layers.len() - 1);
         self.say(format!(
             "Layer {} of pad {}",
@@ -619,6 +626,8 @@ impl App {
     }
 
     pub(super) fn follow_take(&mut self) {
+        /// Seconds.
+        const LONGEST_TAKE: f64 = 30.0 * 60.0;
         let Some(take) = &mut self.take else { return };
         let mut new = match &mut take.input {
             Some(input) => {
@@ -656,7 +665,10 @@ impl App {
         }
         self.changed |= !new.is_empty();
         take.frames.append(&mut new);
-        if let Some(limit) = take.limit.filter(|limit| take.frames.len() >= *limit) {
+        // A take with no bar count still ends: half an hour of stereo is about 700 MB.
+        let longest = (LONGEST_TAKE * f64::from(take.rate)) as usize;
+        let limit = take.limit.unwrap_or(longest).min(longest);
+        if take.frames.len() >= limit {
             take.frames.truncate(limit);
             self.end_take();
         }

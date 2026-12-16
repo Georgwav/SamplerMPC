@@ -164,8 +164,11 @@ pub fn write_as(path: &Path, audio: &[Frame], rate: u32, depth: Depth) -> io::Re
     let part = path.with_extension("part");
     let mut file = BufWriter::new(File::create(&part)?);
     let width = depth.bytes();
+    // A WAV says its size in 32 bits, header included: past about 4 GB it would lie.
     let bytes = u32::try_from(audio.len() * 2 * usize::from(width))
-        .map_err(|_| io::Error::other("it is too long for one WAV file"))?;
+        .ok()
+        .filter(|bytes| bytes.checked_add(36).is_some())
+        .ok_or_else(|| io::Error::other("it is too long for one WAV file"))?;
     file.write_all(b"RIFF")?;
     file.write_all(&(bytes + 36).to_le_bytes())?;
     file.write_all(b"WAVEfmt ")?;

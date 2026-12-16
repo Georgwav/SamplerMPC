@@ -33,6 +33,10 @@ fn tidy(tempo: f64) -> f64 {
 impl App {
     /// Sets the tempo, kept in range and to a tenth of a beat.
     pub fn set_tempo(&mut self, tempo: f64) {
+        if self.following_clock() {
+            self.say("SYNC follows the MIDI clock, so its tempo is used");
+            return;
+        }
         let tempo = tidy(tempo);
         if tempo != self.sequence().tempo {
             self.edit_sequence("tempo", |one| one.tempo = tempo);
@@ -93,6 +97,21 @@ impl App {
             _ => {}
         }
         self.changed = true;
+    }
+
+    /// Stops typing because another key was pressed: sets what was typed only if it is
+    /// already a tempo, so a stray digit never moves the tempo to the slowest.
+    pub fn leave_typing_tempo(&mut self) {
+        let in_range = self
+            .typing_tempo
+            .as_deref()
+            .and_then(|typed| typed.trim_end_matches('.').parse::<f64>().ok())
+            .is_some_and(|tempo| (SLOWEST..=FASTEST).contains(&tempo));
+        if in_range {
+            self.finish_typing_tempo();
+        } else if self.typing_tempo.take().is_some() {
+            self.changed = true;
+        }
     }
 
     /// Sets what was typed, if it is a tempo, and stops typing.
@@ -186,6 +205,33 @@ mod tests {
     }
 
     #[test]
+    fn a_stray_digit_left_behind_never_moves_the_tempo() {
+        let mut app = app();
+        let was = app.sequence().tempo;
+        type_in(&mut app, "1");
+        app.leave_typing_tempo();
+        assert_eq!(app.sequence().tempo, was);
+        assert_eq!(app.typed_tempo(), None);
+        type_in(&mut app, "97");
+        app.leave_typing_tempo();
+        assert_eq!(app.sequence().tempo, 97.0);
+    }
+
+    #[test]
+    fn closing_the_screen_or_leaving_the_tempo_page_stops_typing() {
+        let mut app = app();
+        app.open_os();
+        type_in(&mut app, "1");
+        app.close_os();
+        assert_eq!(app.typed_tempo(), None);
+        app.screen = super::super::Screen::Tempo;
+        type_in(&mut app, "1");
+        app.screen = super::super::Screen::Home;
+        app.tick();
+        assert_eq!(app.typed_tempo(), None);
+    }
+
+    #[test]
     fn steps_are_whole_beats_and_fine_steps_tenths() {
         let mut app = app();
         app.set_tempo(120.4);
@@ -229,5 +275,17 @@ mod tests {
     fn a_tempo_reads_with_a_fraction_only_when_it_has_one() {
         assert_eq!(bpm_words(120.0), "120");
         assert_eq!(bpm_words(92.5), "92.5");
+    }
+
+    #[test]
+    fn shift_and_metronome_open_the_tempo_page() {
+        let mut app = app();
+        let click = app.click;
+        app.press(super::super::Key::Shift);
+        app.press(super::super::Key::Click);
+        assert_eq!(app.screen, super::super::Screen::Tempo);
+        assert_eq!(app.click, click, "SHIFT leaves the click as it was");
+        let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
+        assert_eq!(names, ["Tempo", "Swing", "Bars"]);
     }
 }

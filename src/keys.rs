@@ -151,6 +151,22 @@ mod tests {
     fn no_computer_key_does_two_things() {
         let mut codes: Vec<_> = all().map(|one| one.code).collect();
         codes.extend(PADS.iter().map(|(code, _)| *code));
+        // The knobs, VOLUME and SELECT have keys of their own too (see `label`).
+        codes.extend([
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+            KeyCode::Digit8,
+            KeyCode::Digit9,
+            KeyCode::Digit0,
+            KeyCode::Minus,
+            KeyCode::Equal,
+            KeyCode::ArrowUp,
+            KeyCode::ArrowDown,
+            KeyCode::ArrowLeft,
+            KeyCode::ArrowRight,
+            KeyCode::Enter,
+        ]);
         let count = codes.len();
         codes.sort_by_key(|code| format!("{code:?}"));
         codes.dedup();

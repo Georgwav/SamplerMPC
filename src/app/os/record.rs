@@ -6,7 +6,7 @@ use crate::screen::os::{Rec, RecState};
 
 impl App {
     /// The inputs there are, read once and again whenever a take starts.
-    fn input_names(&mut self) -> Vec<String> {
+    pub(in crate::app) fn input_names(&mut self) -> Vec<String> {
         self.inputs
             .get_or_insert_with(crate::audio::input::names)
             .clone()

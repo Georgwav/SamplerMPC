@@ -276,28 +276,64 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             ui.inks.tile
         };
         ui.fill(rect, RADIUS.medium, mix(base, color, pad.lit * 0.8));
-        if pad.used && !pad.mute {
-            ui.fill([px + 10.0, py + 10.0, 14.0, 4.0], 2.0, color);
-            velocity_cue(ui, rect, color, pad.lit);
+        // 16 Levels: each pad is filled as far up as it plays hard.
+        if let Some(level) = pad.level.filter(|_| pad.used) {
+            let tall = ph * level;
+            let fill = mix(base, color, 0.22 + pad.lit * 0.5);
+            ui.fill(
+                [px, py + ph - tall, pw, tall],
+                RADIUS.medium.min(tall / 2.0),
+                fill,
+            );
+            if tall > RADIUS.medium * 2.0 && tall < ph - 1.0 {
+                ui.fill([px, py + ph - tall, pw, RADIUS.medium], 0.0, fill);
+            }
         }
-        if view.pad == Some(index) {
+        if pad.used && !pad.mute {
+            // With Repeat on, the mark says how often a held pad repeats.
+            match &view.repeat {
+                Some(rate) => {
+                    let small = (size * 0.12).clamp(10.0, 12.0);
+                    ui.text(
+                        rate,
+                        px + 10.0,
+                        py + 10.0 + small,
+                        small,
+                        color,
+                        0.0,
+                        pw * 0.5,
+                    );
+                }
+                None => ui.fill([px + 10.0, py + 10.0, 14.0, 4.0], 2.0, color),
+            }
+            if pad.level.is_none() {
+                velocity_cue(ui, rect, color, pad.lit, view.full);
+            }
+        }
+        // With Notes or Levels on, every pad plays the selected sound: no pad is picked out,
+        // and the pad numbers give way to what each one plays.
+        let own = pad.plays.is_none();
+        if own && view.pad == Some(index) {
             ui.outline(rect, RADIUS.medium, ui.inks.ink, 2.5);
         }
         let label = format!("{}{:02}", char::from(b'A' + view.bank as u8), index + 1);
         let small = (size * 0.13).clamp(10.0, 13.0);
-        ui.text(
-            &label,
-            px + pw - 10.0,
-            py + 10.0 + small,
-            small,
-            ui.inks.dim,
-            1.0,
-            pw,
-        );
+        if own {
+            ui.text(
+                &label,
+                px + pw - 10.0,
+                py + 10.0 + small,
+                small,
+                ui.inks.dim,
+                1.0,
+                pw,
+            );
+        }
         let ink = if pad.used { ui.inks.ink } else { ui.inks.dim };
-        let name = match (pad.used, pad.mute) {
-            (false, _) => "Empty",
-            (true, true) => "Muted",
+        let name = match (pad.used, pad.mute, &pad.plays) {
+            (false, _, _) => "Empty",
+            (true, true, _) => "Muted",
+            (_, _, Some(plays)) => plays.as_str(),
             _ => pad.name.as_str(),
         };
         let size_name = (size * 0.15).clamp(11.0, 15.0);
@@ -323,11 +359,17 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 
 /// Under the pointer, a pad fills up to where it would be hit and says how hard:
 /// higher up plays harder, which the pad now shows instead of a line of help.
-fn velocity_cue(ui: &mut Ui, [px, py, pw, ph]: [f32; 4], color: Color, lit: f32) {
+/// With Always Hard on, every spot plays full.
+fn velocity_cue(ui: &mut Ui, [px, py, pw, ph]: [f32; 4], color: Color, lit: f32, full: bool) {
     let Some((_, at)) = ui.pointer.filter(|_| ui.over([px, py, pw, ph])) else {
         return;
     };
-    let up = (1.0 - (at - py) / ph).clamp(0.0, 1.0);
+    let up = if full {
+        1.0
+    } else {
+        (1.0 - (at - py) / ph).clamp(0.0, 1.0)
+    };
+    let at = if full { py } else { at };
     let tall = ph * up;
     if tall > 1.0 {
         let fill = mix(ui.inks.line, color, 0.35 + lit * 0.45);

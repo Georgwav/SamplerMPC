@@ -511,7 +511,11 @@ for sx in (-1, 1):
     for sy in (-1, 1):
         screw(sx * (W / 2 - FEET["inset"] - 1.55), sy * (H / 2 - FEET["inset"] - 1.55))
 # The name, small, along the front edge.
-under_cuts.append(under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, 0.2, COVER_LOW - 1, COVER_LOW + 0.025, LABEL_FONT))
+name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, 0.3, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
+# Its cut is filled light, so it reads on the dark metal.
+name_cut.data.materials.clear()
+name_cut.data.materials.append(PRINT_ON_METAL)
+under_cuts.append(name_cut)
 corner_feet()
 GROUND = BOTTOM - FEET["height"]
 
@@ -534,6 +538,25 @@ subtract(frame, pocket)
 remember("frame", prism("pocket", LEFT, TOPY - ROWS * G, LEFT + COLS * G, TOPY, FLOOR_Z - 0.01, FLOOR_Z + 0.01, POCKET, corner=0.3, edge=0))
 LOGO_RIGHT, LOGO_Y, LOGO_SIZE = W / 2 - FRAME - 0.1, -H / 2 + FRAME_BOTTOM / 2, 0.42
 engrave(frame, "frame", lambda z0, z1: solid_text("SAMPLER MPC", LOGO_RIGHT, LOGO_Y, LOGO_SIZE, z0, z1, align="RIGHT"), PRINT_ON_METAL, top=RIM_Z)
+
+
+def rim_mark(words, y, down, ink):
+    """An arrow and a word on the rim, pointing over the edge to the wall a click there leads to."""
+    size = SHAPE["rimMark"]
+    x = LEFT + 0.3
+
+    def arrow(z0, z1):
+        tip = -1 if down else 1
+        half = size * 0.45
+        return extrude("arrow", [(x - half, y - tip * half * 0.6), (x + half, y - tip * half * 0.6), (x, y + tip * half * 0.8)], z0, z1, PRINT)
+
+    engrave(frame, "frame", arrow, ink, top=RIM_Z)
+    engrave(frame, "frame", lambda z0, z1: solid_text(words, x + size * 0.7, y, size, z0, z1, align="LEFT"), ink, top=RIM_Z)
+
+
+# Light on the front band, which faces away from the lamps; dark on the back band, which faces them.
+rim_mark("SETTINGS", LOGO_Y, down=True, ink=PRINT_ON_METAL)
+rim_mark("PORTS", TOPY + (FRAME - SHAPE["topFillet"]) / 2, down=False, ink=PRINT)
 
 
 def signature():
@@ -881,6 +904,8 @@ subtract(frame, bpy.context.object, finish=True)
 # SHIFT's own name and every SHIFT function share one colour, so the link reads at a glance.
 PRINT_SHIFT = mat("print_shift", RED, rough=0.55)
 KEY_SHAPE = SHAPE["key"]
+# What a key does with SHIFT: big enough to read at a glance from the playing view.
+SECOND_SIZE = KEY_SHAPE["secondSize"]
 
 
 def fit(words, size, width):
@@ -941,14 +966,14 @@ def key(ident, c, r, w, h, words, dot=None, light=False, glyph=None, accent=Fals
         if second:
             split = start + (x1 - 0.2 - start) * 0.55
             legend(words, (start + split) / 2, cy, 0.27, ink, split - start)
-            legend(second, (split + x1 - 0.2) / 2, cy, 0.17, shift_ink, x1 - 0.2 - split)
+            legend(second, (split + x1 - 0.2) / 2, cy, SECOND_SIZE, shift_ink, x1 - 0.2 - split)
         else:
             legend(words, (start + x1 - 0.2) / 2, cy, 0.27, ink, x1 - 0.2 - start)
     else:
         legend(words, cx, cy - (0.15 if dot or light else 0), 0.3 if h > 1 else 0.27, ink)
     if second and h > 1:
         # What it does with Shift held.
-        legend(second, cx, y0 + (0.3 if glyph else 0.42), 0.17, shift_ink)
+        legend(second, cx, y0 + (0.3 if glyph else 0.42), SECOND_SIZE, shift_ink)
     if dot:
         carve(lambda z0, z1: cylinder("dot", cx, cy + 0.3, 0.1, z0, z1, PRINT, edge=0, verts=48), mat("dot" + dot, dot, rough=0.55), cx, cy + 0.3)
     if light:
@@ -1039,6 +1064,8 @@ def knob(ident, c, r, size, words, small=False, push=False):
     groove.scale = (0.09 * M, body_r * 0.85 * M, 0.16 * M)
     bpy.ops.object.transform_apply(scale=True)
     subtract(top, groove)
+    # The groove is filled dark, so where the knob points reads from across the room.
+    pointer = prism(f"{name}-pointer", cx - 0.04, kcy + body_r * 0.2, cx + 0.04, kcy + body_r * 0.72, CAP_Z + 1.25 - 0.077, CAP_Z + 1.25 - 0.012, PRINT_DARK, corner=0.04, edge=0)
     if push:
         # A shallow dish in the middle says it can be pushed.
         bpy.ops.mesh.primitive_uv_sphere_add(segments=64, ring_count=32, radius=1.0, location=(cx * M, kcy * M, (CAP_Z + 1.25 + 1.2 - 0.07) * M))
@@ -1046,6 +1073,7 @@ def knob(ident, c, r, size, words, small=False, push=False):
         dish.scale = (body_r * 0.55 * 3.2 * M, body_r * 0.55 * 3.2 * M, 1.2 * M)
         subtract(top, dish)
     remember(name, top)
+    remember(name, pointer)
     # A smooth tall body, with a fine grip band just under the top.
     remember(name, cylinder("body", cx, kcy, body_r, CAP_Z - 0.28, CAP_Z + 0.62, DISC, edge=0.03, segments=3))
     remember(name, knurl("grip", cx, kcy, body_r * 1.004, CAP_Z + 0.6, CAP_Z + 1.04, DISC, ridges=90, depth=0.018))
@@ -1053,7 +1081,7 @@ def knob(ident, c, r, size, words, small=False, push=False):
     if "default" in spec:
         share = (spec["default"] - spec["min"]) / (spec["max"] - spec["min"])
         a = math.radians(-150 + 300 * share)
-        reach = well_r + 0.24
+        reach = well_r + 0.15
         engrave(plate, f"plate-{ident}", lambda z0, z1: cylinder("default", cx + math.sin(a) * reach, kcy + math.cos(a) * reach, 0.07, z0, z1, PRINT, edge=0, verts=32), PRINT)
     if words:
         engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(words, cx, y0 + 0.36, 0.27, z0, z1), PRINT)
@@ -1116,24 +1144,27 @@ key("erase", 2.5, 18, 2.5, 2, "ERASE", light=True, second="CLEAR PAD")
 # SHIFT's name is printed in the same orange as every SHIFT function, so the two read as one.
 key("shift", 0, 20, 5, 2, "SHIFT", light=True, ink=PRINT_SHIFT)
 
-# Right block, a row per job, named for what they do: effects, how hard, what the pads play, timing.
+# Right block, a row per job. The top three rows all change what the pads do (while held, how hard,
+# what they play); the fourth is about recording: knob moves and timing.
 key("fx", 17, 2, 2.5, 2, "FX PADS", light=True)
-key("auto", 19.5, 2, 2.5, 2, "KNOB REC", light=True, second="CLEAR")
+key("repeat", 19.5, 2, 2.5, 2, "REPEAT", light=True)
 key("full", 17, 4, 2.5, 2, "ALWAYS HARD", light=True)
 key("levels", 19.5, 4, 2.5, 2, "SOFT TO HARD", light=True)
 key("bank", 17, 6, 2.5, 2, "BANK", light=True, second="PREV")
 key("notes", 19.5, 6, 2.5, 2, "NOTES", light=True, second="CHORDS")
-key("repeat", 17, 8, 2.5, 2, "REPEAT", light=True)
+key("auto", 17, 8, 2.5, 2, "KNOB REC", light=True, second="CLEAR")
 key("tc", 19.5, 8, 2.5, 2, "SNAP", light=True, second="SWING")
 knob("select", 17, 10, 5, "SELECT · PUSH", small=True, push=True)
 # Tempo sits right above the transport: tap it in, hear it while you record.
 key("tap", 17, 15, 2.5, 2, "TAP TEMPO", second="MATCH")
-key("click", 19.5, 15, 2.5, 2, "METRONOME", light=True)
+key("click", 19.5, 15, 2.5, 2, "METRONOME", second="TEMPO", light=True)
 key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True)
 key("overdub", 19.5, 17, 2.5, 2.5, "OVERDUB", light=True, glyph=dub_glyph)
 key("stop", 17, 19.5, 2.5, 2.5, "STOP", glyph=stop_glyph)
 key("play", 19.5, 19.5, 2.5, 2.5, "PLAY", light=True, glyph=play_glyph, second="PREVIEW")
 
+# The computer key for each pad id, as in src/keys.rs PADS: keep the two in step.
+PAD_KEYS = "ZXCVASDFQWER1234"
 # pads, top row first: 1 2 3 4 / Q W E R / A S D F / Z X C V (pad ids 12-15, 8-11, 4-7, 0-3)
 for ri in range(4):
     for ci in range(4):
@@ -1149,6 +1180,8 @@ for ri in range(4):
         scoop.scale = (3.4 * M, 3.4 * M, 3.0 * M)
         subtract(obj, scoop)
         led(name, f"led-pad-{pad_id}", x1 - 0.36, y1 - 0.36, r=0.13)
+        # The computer key that plays it, small in the other top corner.
+        engrave(obj, name, lambda z0, z1, k=PAD_KEYS[pad_id], x=x0 + 0.45, y=y1 - 0.45: solid_text(k, x, y, 0.26, z0, z1), PRINT_SOFT)
 
 
 # Move it all so the feet stand on the table.
@@ -1156,9 +1189,34 @@ for o in list(bpy.context.scene.objects):
     if o.parent is None:
         o.location.z -= GROUND * M
 
+def bake_occlusion():
+    """Bakes how open the studio is to every vertex into its colour, so the app can shade the gaps
+    between caps, the wells round knobs and the sockets as a real object is shaded there."""
+    spec = MATERIAL["occlusion"]
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = spec["samples"]
+    world = bpy.data.worlds.new("bake")
+    world.light_settings.distance = spec["distance"]
+    scene.world = world
+    scene.render.bake.target = "VERTEX_COLORS"
+    # The cut-up body is spanned by long slivers, which would smear the bake, and the knobs' fine
+    # grip ridges would flicker dark and light: they stay unshaded.
+    skip = ("screen", "signature", "frame", "fader_plate", "port-gain")
+    meshes = [o for o in scene.objects if o.type == "MESH" and o.name not in skip and not o.name.startswith("knob-")]
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in meshes:
+        layer = o.data.color_attributes.new("occlusion", "FLOAT_COLOR", "POINT")
+        o.data.color_attributes.active_color = layer
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    bpy.ops.object.bake(type="AO")
+
+
 if not RENDER:
     finalize()
-    bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_apply=True, export_yup=True, export_extras=True, export_cameras=False, export_lights=False)
+    bake_occlusion()
+    bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_apply=True, export_yup=True, export_extras=True, export_cameras=False, export_lights=False, export_vertex_color="ACTIVE")
     sys.exit(0)
 
 # ---------- render (design previews only) ----------

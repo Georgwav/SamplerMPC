@@ -5,11 +5,12 @@ use std::sync::Arc;
 use super::*;
 use crate::app::Field;
 use crate::audio::engine::{Clip, Command, Frame};
+use crate::media::files::Audio;
 use crate::project::model::{MAX_LAYERS, Origin, SoundId};
 use crate::screen::os::{Browser, SoundRow};
 
 /// The folders of the Sounds tab, and which sounds each holds.
-const FOLDERS: [&str; 6] = ["All", "Kits", "Songs", "Parts", "Takes", "Files"];
+const FOLDERS: [&str; 7] = ["All", "Kits", "Songs", "Parts", "Takes", "Files", "Library"];
 /// The longest a sound plays when heard in Sounds.
 const HEAR_SECONDS: usize = 20;
 
@@ -20,11 +21,13 @@ fn in_folder(folder: usize, origin: Origin) -> bool {
         3 => matches!(origin, Origin::Stem { .. }),
         4 => origin == Origin::Take,
         5 => origin == Origin::File,
+        // The Library holds sounds from outside the project.
+        super::shelf::LIBRARY => false,
         _ => true,
     }
 }
 
-fn pad_label(pad: usize) -> String {
+pub(super) fn pad_label(pad: usize) -> String {
     format!(
         "{}{:02}",
         char::from(b'A' + (pad / PADS_PER_BANK) as u8),
@@ -96,8 +99,17 @@ impl App {
             return;
         };
         self.browse.hear = None;
+        let plays = self.audition(&audio);
+        let whole = audio.frames.len() as f32 / audio.rate as f32;
+        self.browse.heard = Some((id, std::time::Instant::now(), plays, whole));
+    }
+
+    /// Plays audio as it is, from the start, for at most `HEAR_SECONDS`. Gives back how long.
+    pub(super) fn audition(&mut self, audio: &Audio) -> f32 {
         let frames = &audio.frames[..audio.frames.len().min(audio.rate as usize * HEAR_SECONDS)];
-        let Some(&last) = frames.last() else { return };
+        let Some(&last) = frames.last() else {
+            return 0.0;
+        };
         let step = f64::from(audio.rate) / f64::from(self.rate);
         let count = (frames.len() as f64 / step) as usize;
         let clip: Vec<Frame> = (0..count)
@@ -110,9 +122,11 @@ impl App {
             })
             .collect();
         self.send(Command::Preview(Arc::new(Clip(clip))));
-        let whole = audio.frames.len() as f32 / audio.rate as f32;
-        let plays = frames.len() as f32 / audio.rate as f32;
-        self.browse.heard = Some((id, std::time::Instant::now(), plays, whole));
+        frames.len() as f32 / audio.rate as f32
+    }
+
+    pub(super) fn browse_folder(&self) -> usize {
+        self.browse.folder
     }
 
     /// Stops a sound being heard.
@@ -160,6 +174,7 @@ impl App {
                     seconds: sound.seconds(),
                     pad: pad_of(*id),
                     missing: self.missing.contains(id),
+                    from: None,
                 }
             })
             .collect();
@@ -167,12 +182,15 @@ impl App {
             .iter()
             .enumerate()
             .map(|(folder, name)| {
-                let count = self
-                    .project
-                    .sounds
-                    .values()
-                    .filter(|sound| in_folder(folder, sound.origin))
-                    .count();
+                let count = match folder {
+                    super::shelf::LIBRARY => self.shelf.sounds.len(),
+                    _ => {
+                        let sounds = self.project.sounds.values();
+                        sounds
+                            .filter(|sound| in_folder(folder, sound.origin))
+                            .count()
+                    }
+                };
                 (*name, count)
             })
             .collect();
@@ -201,6 +219,9 @@ impl App {
                 .is_some_and(|pad| pad.layers.len() == 1 && Some(pad.layers[0].sound) == chosen),
             ..Browser::default()
         };
+        if self.browse.folder == super::shelf::LIBRARY {
+            return self.shelf_browser(browser);
+        }
         let Some(id) = chosen.filter(|id| self.project.sounds.contains_key(id)) else {
             return browser;
         };
@@ -250,6 +271,9 @@ impl App {
             Spot::Folder(folder) if first => {
                 self.browse.folder = folder;
                 self.browse.from = 0;
+                if folder == super::shelf::LIBRARY {
+                    self.fill_shelf();
+                }
             }
             Spot::Sound(place) if first => {
                 if let Some(id) = self.browse_ids().get(place).copied() {

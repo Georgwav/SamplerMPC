@@ -207,7 +207,7 @@ impl App {
     }
 
     /// Trims to a point, pulled to the nearest beat when Snap is on.
-    fn trim_snapped(&mut self, end: bool, share: f32) {
+    pub(in crate::app) fn trim_snapped(&mut self, end: bool, share: f32) {
         let share = if self.snap {
             let sound = self.selection.sound_of(&self.project).cloned();
             let layer = self.selection.layer_of(&self.project);
@@ -231,7 +231,7 @@ impl App {
     }
 
     /// Saves the part that plays, as it sounds, as a sound of its own on the next empty pad.
-    fn keep_edit(&mut self) {
+    pub(in crate::app) fn keep_edit(&mut self) {
         let Some(layer) = self.selection.layer_of(&self.project).cloned() else {
             return;
         };
@@ -299,7 +299,7 @@ impl App {
     }
 
     /// A frame of the selected sound at a share of it, on a quiet zero crossing.
-    fn frame_at(&self, share: f32) -> Option<(SoundId, u64, u64)> {
+    pub(in crate::app) fn frame_at(&self, share: f32) -> Option<(SoundId, u64, u64)> {
         let layer = self.selection.layer_of(&self.project)?;
         let audio = self.audio.get(&layer.sound)?;
         let frame = (share.clamp(0.0, 1.0) * audio.frames.len() as f32) as usize;
@@ -315,7 +315,7 @@ impl App {
     }
 
     /// A cut where the strip under the wave was clicked, unless it is too near another.
-    fn add_cut(&mut self, share: f32) {
+    pub(in crate::app) fn add_cut(&mut self, share: f32) {
         let Some((sound, frame, shortest)) = self.frame_at(share) else {
             return;
         };
@@ -354,7 +354,7 @@ impl App {
         }
     }
 
-    fn remove_cut(&mut self, index: usize) {
+    pub(in crate::app) fn remove_cut(&mut self, index: usize) {
         let Some(sound) = self
             .selection
             .layer_of(&self.project)

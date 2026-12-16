@@ -8,9 +8,7 @@ use crate::screen::os::{Grid, GridTool, Keys};
 
 /// Keys of the piano roll the grid shows at once.
 pub(super) const KEYS: i8 = 16;
-const NOTE_NAMES: [&str; 12] = [
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-];
+use crate::media::tempo::NOTES as NOTE_NAMES;
 /// The lowest and highest note the piano roll can show, from the sound itself.
 const LOWEST: i32 = -36;
 const HIGHEST: i32 = 36;
@@ -405,7 +403,7 @@ impl App {
     }
 
     /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
-    fn grid_tool(&mut self, tool: GridTool) {
+    pub(in crate::app) fn grid_tool(&mut self, tool: GridTool) {
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
         let (cell, snap) = (self.cell_ticks(), self.grid);
         let ticks = self.sequence().ticks().max(1);

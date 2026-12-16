@@ -389,7 +389,7 @@ impl App {
     }
 
     /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
-    fn grid_tool(&mut self, tool: GridTool) {
+    pub(in crate::app) fn grid_tool(&mut self, tool: GridTool) {
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
         let (cell, snap) = (self.cell_ticks(), self.grid);
         let ticks = self.sequence().ticks().max(1);

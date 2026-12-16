@@ -31,14 +31,17 @@ const PAD: (Feel, f64, f64) = (
     0.0022,
     0.7,
 );
-const KNOB: (Feel, f64, f64) = (
+/// SELECT's push, the only knob that presses in: a little deeper than a key, as its dish says.
+const PUSH: (Feel, f64, f64) = (
     Feel {
         stiffness: 3400.0,
         damping: 88.0,
     },
-    0.001,
-    0.4,
+    0.0018,
+    0.5,
 );
+/// How much brighter a knob's ring or the fader's dots glow while held.
+const HELD_GLOW: f32 = 1.6;
 const TURN: Feel = Feel {
     stiffness: 1500.0,
     damping: 70.0,
@@ -156,6 +159,8 @@ pub struct Stage {
     min: Vec3,
     max: Vec3,
     screen: (Vec3, Vec3),
+    /// The knob or fader held in the hand, which glows brighter while it is.
+    held: Option<Control>,
     /// Steps Select has been turned; it goes round for ever.
     pub selected: i32,
     /// The body's own extent, without the knobs and jacks standing off it.
@@ -205,7 +210,9 @@ pub fn help(control: Control) -> &'static str {
         Control::Key(key) => match key {
             Key::Open(Screen::Sounds) => "SOUNDS: everything you added. Drop a song to split it",
             Key::Open(Screen::Sample) => "SAMPLE: record from your input or the device itself",
-            Key::Open(Screen::Chop) => "CHOP: cut the sound into pieces for the pads",
+            Key::Open(Screen::Chop) => {
+                "CHOP: trim, chop, reverse and cut the sound. Turn SELECT for each"
+            }
             Key::Open(Screen::Pad) => "PAD: how this pad plays. SHIFT: loop it",
             Key::Open(Screen::Steps) => "STEPS: the pads become steps of the bar",
             Key::Open(Screen::Mix) => "MIX: level, pan and echo per pad. SHIFT: master effects",
@@ -217,10 +224,12 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: the ones before",
             Key::Repeat => {
-                "REPEAT: hold a pad and it repeats in time. SHIFT: it keeps going once let go"
+                "REPEAT: hold a pad and it repeats; the knobs pick how fast. SHIFT: it keeps going"
             }
             Key::Levels => "SOFT TO HARD: the 16 pads play this sound, from soft to hard",
-            Key::Notes => "NOTES: the pads play this sound as a scale. SHIFT: chords",
+            Key::Notes => {
+                "NOTES: the pads play a scale; the knobs pick scale, key, octave. SHIFT: chords"
+            }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
             Key::Erase => "ERASE: press a pad to erase its hits. SHIFT: clear the pad itself",
             Key::Record => "RECORD: records one pass of the sequence, from the first pad you play",
@@ -236,8 +245,10 @@ pub fn help(control: Control) -> &'static str {
             Key::Full => "ALWAYS HARD: every hit at full strength, however you hit",
             Key::Tc => "SNAP: what recorded hits snap to. SHIFT: swing",
             Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new one, copied from this",
-            Key::Copy => "COPY: press a pad to copy the selected pad to it",
-            Key::Click => "METRONOME: a click while you record",
+            Key::Copy => {
+                "COPY: press a pad to copy the selected pad to it. SHIFT: double the sequence"
+            }
+            Key::Click => "METRONOME: a click while you record. SHIFT: tempo, swing and bars",
         },
         Control::Pad(_) => "A pad. Higher up plays harder. Option with its key: a soft hit",
         Control::Knob(VOLUME) => "VOLUME: how loud everything is",
@@ -328,8 +339,9 @@ impl Stage {
                 let (feel, depth, kick) = match target.control {
                     Control::Key(_) | Control::Setting(_) => KEY,
                     Control::Pad(_) => PAD,
-                    Control::Knob(_) => KNOB,
-                    Control::Fader | Control::Screen | Control::Port(_) => {
+                    Control::Knob(SELECT) => PUSH,
+                    // The others only turn: pressing them in would promise a push they don't have.
+                    Control::Knob(_) | Control::Fader | Control::Screen | Control::Port(_) => {
                         return None;
                     }
                 };
@@ -388,6 +400,7 @@ impl Stage {
             max: model.max,
             screen,
             selected: 0,
+            held: None,
             frame: model
                 .parts
                 .iter()
@@ -562,6 +575,9 @@ impl Stage {
     }
 
     pub fn press(&mut self, control: Control, down: bool, now: f64) {
+        if matches!(control, Control::Knob(_) | Control::Fader) {
+            self.held = down.then_some(control);
+        }
         for target in self
             .targets
             .iter()
@@ -616,10 +632,15 @@ impl Stage {
         }
         for dot in 0..3 {
             let share = app.level() * 3.0 - dot as f32;
+            let held = if self.held == Some(Control::Fader) {
+                HELD_GLOW
+            } else {
+                1.0
+            };
             self.light(
                 &format!("led-level-{dot}"),
                 *WARM,
-                share.clamp(0.0, 1.0) * 0.9,
+                share.clamp(0.0, 1.0) * 0.9 * held,
             );
         }
     }
@@ -737,7 +758,12 @@ impl Stage {
                     .inverse()
                     .transform_point3((part.min + part.max) / 2.0);
                 let color = [COLORS[2], COLORS[1], COLORS[0], *WARM][knob];
-                let strength = if self.bright { 1.1 } else { 0.5 };
+                let held = if self.held == Some(Control::Knob(knob)) {
+                    HELD_GLOW
+                } else {
+                    1.0
+                };
+                let strength = if self.bright { 1.1 } else { 0.5 } * held;
                 state.glow = color.extend((share * 40.0).clamp(0.0, 1.0) * strength);
                 state.ring = Vec4::new(centre.x, centre.z, share, SWEEP);
             } else if part.name == "fader-cap" {
@@ -866,6 +892,37 @@ mod tests {
                 .unwrap_or_else(|| panic!("{step} {a} {b}"));
             assert!(matches!(touch.control, Control::Pad(5 | 6)), "{step}");
         }
+    }
+
+    #[test]
+    fn only_select_presses_in() {
+        let stage = Stage::new(&Model::load().unwrap());
+        let pressable = |knob| {
+            stage
+                .targets
+                .iter()
+                .any(|t| t.control == Control::Knob(knob) && stage.presses.contains_key(&t.part))
+        };
+        assert!(pressable(SELECT));
+        for knob in [0, 1, 2, VOLUME] {
+            assert!(!pressable(knob), "{}", KNOBS[knob]);
+        }
+    }
+
+    #[test]
+    fn a_held_knob_glows_brighter() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        stage.turns[VOLUME] = Spring::at(0.5);
+        let ring = stage
+            .parts
+            .iter()
+            .position(|part| part.name == "ring-volume")
+            .unwrap();
+        let before = stage.states()[ring].glow.w;
+        stage.press(Control::Knob(VOLUME), true, 0.0);
+        assert!(stage.states()[ring].glow.w > before);
+        stage.press(Control::Knob(VOLUME), false, 0.1);
+        assert_eq!(stage.states()[ring].glow.w, before);
     }
 
     #[test]

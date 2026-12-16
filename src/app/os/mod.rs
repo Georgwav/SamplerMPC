@@ -153,6 +153,13 @@ impl App {
             pads: cells,
             pad: (self.selection.pad / PADS_PER_BANK == self.bank)
                 .then_some(self.selection.pad % PADS_PER_BANK),
+            banks: std::array::from_fn(|bank| {
+                self.pads()
+                    .iter()
+                    .skip(bank * PADS_PER_BANK)
+                    .take(PADS_PER_BANK)
+                    .any(|pad| !pad.layers.is_empty())
+            }),
             chosen,
             grid,
             sample,
@@ -340,6 +347,28 @@ mod tests {
     pub(super) fn middle(hit: Hit) -> (f32, f32) {
         let [x, y, w, h] = hit.rect;
         (x + w / 2.0, y + h / 2.0)
+    }
+
+    #[test]
+    fn the_bank_keys_show_which_banks_have_sounds() {
+        use crate::project::model::{Layer, Origin, Sound, SoundId};
+        let mut app = app();
+        let sound = Sound {
+            name: String::new(),
+            file: String::new(),
+            frames: 100,
+            rate: 48_000,
+            bpm: None,
+            key: None,
+            origin: Origin::File,
+        };
+        app.select(2 * PADS_PER_BANK + 5);
+        app.edit_pad("test", |pad| {
+            pad.layers = vec![Layer::whole(SoundId(99), &sound)]
+        });
+        let banks = app.os_view().banks;
+        assert!(banks[2]);
+        assert!(!banks[7]);
     }
 
     #[test]

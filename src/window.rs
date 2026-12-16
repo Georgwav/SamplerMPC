@@ -1006,7 +1006,8 @@ impl Desk {
             if !event.repeat {
                 self.stage.press(Control::Pad(pad), down, self.now());
                 if down {
-                    self.app.press_pad(pad, 110)
+                    self.app
+                        .press_pad(pad, keys::velocity(self.modifiers.alt_key()))
                 } else {
                     self.app.release_pad(pad)
                 }

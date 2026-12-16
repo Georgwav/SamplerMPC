@@ -47,6 +47,8 @@ pub struct KitPad {
     pub pick: LayerPick,
     pub mode: PadMode,
     pub choke: Option<u8>,
+    /// Played by hand while the sequence runs, it waits for the next beat.
+    pub snap: bool,
     pub level: f32,
     pub pan: f32,
     pub send: f32,
@@ -59,6 +61,7 @@ impl Default for KitPad {
             pick: LayerPick::default(),
             mode: PadMode::default(),
             choke: None,
+            snap: false,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -220,6 +223,9 @@ pub struct Engine {
     /// The note the arpeggio played last, and whether it is on its way down.
     arp_last: Option<(u8, i8)>,
     arp_falling: bool,
+    /// Hits of pads that wait for the beat: pad, velocity, tuning, and whether
+    /// they were let go before it came.
+    waiting: Vec<(u8, u8, i8, bool)>,
     volume: f32,
     target_volume: f32,
 }
@@ -307,6 +313,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         arp: Arp::Off,
         arp_last: None,
         arp_falling: false,
+        waiting: Vec::with_capacity(NOTES),
         volume: 1.0,
         target_volume: 1.0,
     };
@@ -337,6 +344,7 @@ impl Engine {
             let mut block = (output.len() - done).min(self.repeat_held());
             if self.playing {
                 block = block.min(self.start_due_hits());
+                block = block.min(self.start_waiting());
             }
             self.render(&mut output[done..done + block]);
             done += block;
@@ -416,6 +424,31 @@ impl Engine {
         (self.repeat - late) as usize
     }
 
+    /// Starts the hits waiting for the beat once it comes; returns the frames until it does.
+    fn start_waiting(&mut self) -> usize {
+        let beat = self.pattern.beat;
+        if self.waiting.is_empty() || beat < 1.0 {
+            return usize::MAX;
+        }
+        let into = self.position as f64 % beat;
+        if into >= 1.0 {
+            return ((beat - into).ceil() as usize).max(1);
+        }
+        let short = (beat / 4.0) as u64;
+        while let Some((pad, velocity, tune, let_go)) = self.waiting.pop() {
+            self.hit(pad, velocity, tune, None);
+            // Let go before the beat: a held pad still sounds, for a sixteenth.
+            if let_go {
+                for voice in &mut self.voices {
+                    if voice.pad == pad && voice.tune == tune && voice.held && !voice.fading {
+                        voice.release_in = Some(short);
+                    }
+                }
+            }
+        }
+        beat.ceil() as usize
+    }
+
     /// Starts everything that falls on this very frame; returns the frames until the next event.
     fn start_due_hits(&mut self) -> usize {
         if self.position >= self.pattern.length {
@@ -474,11 +507,25 @@ impl Engine {
                         .partition_point(|note| (note.0, note.2) < (pad, tune));
                     self.notes.insert(at, (pad, velocity, tune));
                 }
-                if self.repeat == 0 {
+                let snap = self
+                    .kit
+                    .0
+                    .get(usize::from(pad))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|sound| sound.snap);
+                if self.repeat == 0 && snap && self.playing && self.pattern.beat >= 1.0 {
+                    self.waiting.retain(|one| (one.0, one.2) != (pad, tune));
+                    if self.waiting.len() < NOTES {
+                        self.waiting.push((pad, velocity, tune, false));
+                    }
+                } else if self.repeat == 0 {
                     self.hit(pad, velocity, tune, None);
                 }
             }
             Command::Release { pad, tune } => {
+                for one in &mut self.waiting {
+                    one.3 |= (one.0, one.2) == (pad, tune);
+                }
                 self.notes.retain(|note| (note.0, note.2) != (pad, tune));
                 let still = self.notes.iter().find(|note| note.0 == pad);
                 if let Some(held) = self.held.get_mut(usize::from(pad)) {
@@ -501,6 +548,7 @@ impl Engine {
             }
             Command::Stop => {
                 self.playing = false;
+                self.waiting.clear();
                 for voice in &mut self.voices {
                     voice.fading |= voice.looped || voice.held;
                 }
@@ -781,6 +829,7 @@ mod tests {
             pick: LayerPick::Velocity,
             mode,
             choke,
+            snap: false,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -1051,6 +1100,37 @@ mod tests {
         assert_eq!(arpeggio(Arp::UpDown, 15), [0, 4, 7, 4, 0, 4, 7]);
         let random = arpeggio(Arp::Random, 15);
         assert!(random.len() >= 6 && random.iter().all(|tune| [0, 4, 7].contains(tune)));
+    }
+
+    #[test]
+    fn a_pad_set_to_the_beat_waits_for_it_while_the_sequence_plays() {
+        let snapped = pad(100, PadMode::OneShot, None).map(|pad| KitPad { snap: true, ..pad });
+        let (mut remote, mut engine) = with(vec![snapped]);
+        remote.send(Command::Pattern(Arc::new(Pattern {
+            hits: Vec::new(),
+            length: 4000,
+            beat: 1000.0,
+        })));
+        remote.send(Command::Play);
+        run(&mut engine, 300, 100);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        let sound = run(&mut engine, 800, 64);
+        // Silent until the beat at frame 1000, which is 700 frames on.
+        assert!(sound[..700].iter().all(|x| x.abs() < 1e-6));
+        assert!(sound[700] > 0.4);
+        // Stopped, it plays at once again.
+        remote.send(Command::Stop);
+        run(&mut engine, 200, 100);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        assert!(run(&mut engine, 10, 10)[0] > 0.4);
     }
 
     #[test]

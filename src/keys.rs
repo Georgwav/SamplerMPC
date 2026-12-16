@@ -26,6 +26,15 @@ pub const PADS: [(KeyCode, &str); 16] = [
     (KeyCode::Digit4, "4"),
 ];
 
+/// How hard a pad key plays: as a firm hit, or soft with Option held.
+pub const HARD: u8 = 110;
+pub const SOFT: u8 = 60;
+
+/// The strength of a hit from a pad key.
+pub fn velocity(soft: bool) -> u8 {
+    if soft { SOFT } else { HARD }
+}
+
 /// One device key on the computer keyboard.
 pub struct Shortcut {
     pub code: KeyCode,

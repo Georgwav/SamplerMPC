@@ -221,8 +221,7 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let bank_wide = (wide - 7.0 * 5.0) / 8.0;
     for bank in 0..8 {
         let rect = [left + bank as f32 * (bank_wide + 5.0), y, bank_wide, 34.0];
-        let name = char::from(b'A' + bank as u8).to_string();
-        ui.button(rect, &name, bank == view.bank, Spot::Bank(bank));
+        ui.bank_key(rect, bank, view);
     }
     let top = y + 36.0 + GAP;
     for (index, pad) in view.pads.iter().enumerate().take(16) {

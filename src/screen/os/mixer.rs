@@ -26,12 +26,10 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     ui.caption("BANK", x, y + 21.0, NAMES);
     let key_w = ((left - NAMES - 7.0 * 6.0) / 8.0).min(44.0);
     for bank in 0..8 {
-        let name = char::from(b'A' + bank as u8).to_string();
-        ui.button(
+        ui.bank_key(
             [x + NAMES + bank as f32 * (key_w + 6.0), y, key_w, 32.0],
-            &name,
-            view.bank == bank,
-            Spot::Bank(bank),
+            bank,
+            view,
         );
     }
     let top = y + 44.0;

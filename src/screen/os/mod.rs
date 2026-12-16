@@ -541,30 +541,6 @@ impl Ui {
         );
         self.hit(rect, spot);
     }
-
-    /// A thin bar set by dragging across it, for the Mixer's narrow strips.
-    fn bar(&mut self, rect: [f32; 4], share: f32, color: Color, middle: bool, spot: Spot) {
-        let [x, y, w, h] = rect;
-        let thick = if self.over(rect) { 6.0 } else { 4.0 };
-        let line = [x, y + h / 2.0 - thick / 2.0, w, thick];
-        self.fill(line, thick / 2.0, self.inks.line);
-        let share = share.clamp(0.0, 1.0);
-        let (from, to) = if middle {
-            (share.min(0.5), share.max(0.5))
-        } else {
-            (0.0, share)
-        };
-        if to > from {
-            self.fill(
-                [x + w * from, line[1], w * (to - from), thick],
-                thick / 2.0,
-                color,
-            );
-        }
-        let at = x + w * share;
-        self.fill([at - 1.5, y + 2.0, 3.0, h - 4.0], 1.5, color);
-        self.hit(rect, spot);
-    }
 }
 
 /// The wave's outline between two shares of it, above and below its middle line.

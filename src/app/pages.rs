@@ -16,6 +16,8 @@ use crate::screen::{Body, Dial, Page, Popup, Run, Spot, Strip, Transport};
 
 const BARS: usize = 220;
 /// How long a turned knob's value stays big on the screen.
+/// The popup for the PAD LEVEL fader; 0-2 are the knobs, 3 the volume.
+pub(super) const FADER: usize = 4;
 pub(super) const POPUP: std::time::Duration = std::time::Duration::from_millis(1200);
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 /// Chops a part a beat long, at the sound's own tempo.
@@ -69,6 +71,15 @@ pub(super) fn percent(share: f32) -> String {
 }
 
 /// Which of `count` choices a share of a turn stands for.
+/// A speed as short as it reads: "1x", "1.5x", "0.75x".
+fn times_words(speed: f64) -> String {
+    let words = format!("{speed:.2}");
+    format!("{}x", words.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// Bars run 1, 2, 4 … 64: seven choices on the Bars knob.
+const BAR_CHOICES: usize = 7;
+
 pub(super) fn choice(share: f64, count: usize) -> usize {
     (share * (count - 1) as f64).round() as usize
 }
@@ -158,7 +169,7 @@ impl App {
                         big: every,
                         small: small.into(),
                     },
-                    "REPEAT again: off",
+                    "Swing is the beat's, as on TEMPO. REPEAT again: off",
                 )
             }
             Screen::Chop => {
@@ -355,6 +366,7 @@ impl App {
             popup: self.popup(),
             light: self.light,
             back: self.screen != Screen::Home,
+            saved: self.save_state(),
             zoomed: self.zoomed,
             pointer: self.pointer,
             banner: self.banner(),
@@ -410,7 +422,16 @@ impl App {
         let (knob, _) = self.popup.filter(|(_, at)| at.elapsed() < POPUP)?;
         let (name, value, share) = match self.dials().get(knob) {
             Some(dial) => (dial.name.to_owned(), dial.value.clone(), dial.share),
-            None => ("Volume".to_owned(), percent(self.volume), self.volume),
+            None if knob == FADER => (
+                format!(
+                    "Pad {}{:02} level",
+                    bank_letter(self.selection.pad / PADS_PER_BANK),
+                    self.selection.pad % PADS_PER_BANK + 1
+                ),
+                percent(self.level()),
+                self.level(),
+            ),
+            None => ("Main volume".to_owned(), percent(self.volume), self.volume),
         };
         Some(Popup {
             name,
@@ -895,7 +916,11 @@ impl App {
             Length::Bars(bars) => bars,
             Length::Free(_) => 1,
         };
-        let bars_dial = dial("Bars", bars.to_string(), share_of(bars.ilog2() as usize, 5));
+        let bars_dial = dial(
+            "Bars",
+            bars.to_string(),
+            share_of(bars.ilog2() as usize, BAR_CHOICES),
+        );
         match self.screen {
             Screen::Sample => {
                 let start = match self.threshold {
@@ -960,12 +985,12 @@ impl App {
             Screen::Home | Screen::Sounds | Screen::Beats => {
                 let space = amount(&pad, EffectKind::Space);
                 let Some(layer) = layer else {
-                    return ["Speed", "Pitch", "Space"].map(|name| dial(name, "-", 0.0));
+                    return ["Sound speed", "Pitch", "Space"].map(|name| dial(name, "-", 0.0));
                 };
                 [
                     dial(
-                        "Speed",
-                        format!("{:.2}x", layer.speed),
+                        "Sound speed",
+                        times_words(layer.speed),
                         (layer.speed.log2() + 2.0) / 4.0,
                     ),
                     dial(
@@ -983,7 +1008,7 @@ impl App {
             Screen::Steps => match self.step() {
                 Some(step) => [
                     dial(
-                        "Loud",
+                        "Strength",
                         step.velocity.to_string(),
                         f64::from(step.velocity) / 127.0,
                     ),
@@ -998,12 +1023,12 @@ impl App {
                         share_of(usize::from(step.ratchet) - 1, 8),
                     ),
                 ],
-                None => ["Loud", "Chance", "Roll"].map(|name| dial(name, "-", 0.0)),
+                None => ["Strength", "Chance", "Roll"].map(|name| dial(name, "-", 0.0)),
             },
             Screen::Mix => [
-                dial("Level", percent(pad.level), pad.level.into()),
+                dial("Pad level", percent(pad.level), pad.level.into()),
                 dial("Pan", pan(pad.pan), f64::from(pad.pan + 1.0) / 2.0),
-                dial("Echo", percent(pad.send), pad.send.into()),
+                dial("To echo", percent(pad.send), pad.send.into()),
             ],
             Screen::Song => {
                 let times = self.times(sequence.id);
@@ -1205,14 +1230,15 @@ impl App {
             }
             return;
         }
-        let bars = 1 << choice(share, 5);
+        let bars = 1 << choice(share, BAR_CHOICES);
         match (self.screen, index) {
             (Screen::Sample, 0) => {
                 self.set_from(share);
                 self.changed = true;
             }
             (Screen::Sample, 1) => {
-                self.threshold = (QUIETEST * (1.0 - share as f32)).round();
+                // Plus zero, so the top reads "0 dB", not "-0 dB".
+                self.threshold = (QUIETEST * (1.0 - share as f32)).round() + 0.0;
                 self.changed = true;
             }
             (Screen::Sample, _) => {
@@ -1340,7 +1366,7 @@ impl App {
             "Pitch" => 48.0,
             "Parts" => PARTS.len() as f64 - 1.0,
             "Time" => 2.0,
-            "Bars" => 4.0,
+            "Bars" => (BAR_CHOICES - 1) as f64,
             "Mode" => 2.0,
             "Group" => 8.0,
             "Warp" | "Click" | "What" | "Files" => 1.0,
@@ -1359,12 +1385,12 @@ impl App {
     pub fn reset_dial(&mut self, index: usize) {
         let share = match self.dials()[index].name {
             "Start" if self.screen == Screen::Sample => 1.0 / 3.0,
-            "Speed" | "Pitch" | "Pan" | "Filter" | "Tilt" | "Fine" | "Gain" => 0.5,
+            "Sound speed" | "Pitch" | "Pan" | "Filter" | "Tilt" | "Fine" | "Gain" => 0.5,
             "Tempo" => 0.4,
-            "Level" => 0.9,
-            "Loud" => 100.0 / 127.0,
+            "Pad level" => 0.9,
+            "Strength" => 100.0 / 127.0,
             "Chance" | "End" => 1.0,
-            "Bars" => 0.25,
+            "Bars" => share_of(1, BAR_CHOICES),
             "Fade in" | "Fade out" => 0.06,
             _ => 0.0,
         };
@@ -1487,6 +1513,14 @@ impl App {
     // ---------- the Select knob and the screen itself ----------
 
     /// How many things Select moves through here.
+    /// Keeps SELECT on a row that still exists after a list got shorter.
+    pub(super) fn clamp_row(&mut self) {
+        let count = self.count();
+        if count > 0 && self.row >= count {
+            self.row = count - 1;
+        }
+    }
+
     fn count(&self) -> usize {
         match self.screen {
             Screen::Pad => PAD_PAGES.len() + 1,
@@ -1545,6 +1579,13 @@ impl App {
 
     /// Pushes Select. True if a file should be chosen.
     pub fn push_select(&mut self) -> bool {
+        let choose = self.push_select_here();
+        // A tapped SHIFT works once, as it does with the keys.
+        self.shift &= self.shift_held;
+        choose
+    }
+
+    fn push_select_here(&mut self) -> bool {
         self.changed = true;
         match self.screen {
             Screen::Home if self.splitting_here().is_some() => self.cancel_split(),
@@ -1619,6 +1660,7 @@ impl App {
                     .tracks
                     .iter_mut()
                     .for_each(|track| track.events.clear());
+                sequence.moves.clear();
             }
             project.sequences.push(sequence);
         });
@@ -1645,7 +1687,8 @@ impl App {
                     self.select(self.bank * PADS_PER_BANK + item);
                 }
                 Screen::Steps => {
-                    self.move_to(self.row / PADS_PER_BANK * PADS_PER_BANK + item);
+                    let per = self.bar_steps().max(1);
+                    self.move_to(self.row / per * per + item);
                     self.toggle_step(100);
                 }
                 Screen::Pad => self.move_to(item),

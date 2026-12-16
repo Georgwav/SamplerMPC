@@ -61,6 +61,12 @@ impl App {
         self.os = None;
         // The BPM being typed is on the screen that just closed.
         self.typing_tempo = None;
+        // A name being typed is kept as typed, and keys play pads again. Sheets close too.
+        self.finish_typing();
+        self.project_sheet = None;
+        if !self.exporting() {
+            self.export_choice.open = false;
+        }
         self.os_pointer = None;
         self.changed = true;
     }
@@ -269,7 +275,7 @@ impl App {
             export: self.os_export(),
             project: self.os_project(),
             project_name: self.project.name.clone(),
-            saved: self.unsaved.is_none(),
+            saved: self.save_state(),
             banner: self.banner(),
             placing: self.placing.is_some(),
         }
@@ -315,6 +321,11 @@ impl App {
         match hit.spot {
             Spot::Tab(tab) => self.os = Some(tab),
             Spot::Close => self.close_os(),
+            // "Play song" while one sequence plays: the song starts, rather than all stopping.
+            Spot::Play if self.os == Some(Tab::Song) && self.playing() && !self.song => {
+                self.press(Key::Play);
+                self.press(Key::Play);
+            }
             Spot::Play => self.press(Key::Play),
             Spot::Stop => self.press(Key::Stop),
             Spot::Record => self.press(Key::Record),
@@ -341,7 +352,10 @@ impl App {
                     track.mute = !track.mute;
                 }
             }),
-            Spot::Bank(bank) => self.bank = bank,
+            // The selected pad moves along, as with the BANK key.
+            Spot::Bank(bank) => {
+                self.select(bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK)
+            }
             // Higher up on a pad is harder, as on the device.
             Spot::Pad(pad) | Spot::Row(pad) => {
                 let velocity = crate::screen::os::pad_velocity(hit.up(y));
@@ -1007,7 +1021,10 @@ mod tests {
             app.os_press(key, middle(key));
             let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
             let [lx, ly, _, lh] = lane.rect;
-            app.os_press(lane, (lx + 1.0, ly + lh * (1.0 - share)));
+            // Where a bar that full has its handle, as drawn.
+            let y = ly + lh - 2.0 - share * (lh - 18.0);
+            assert!((crate::screen::os::lane_level(lane.rect, y) - share).abs() < 1e-4);
+            app.os_press(lane, (lx + 1.0, y));
             app.os_release(lane);
         }
         let event = first(&app);

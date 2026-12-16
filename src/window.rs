@@ -631,7 +631,7 @@ impl Desk {
             }
             Control::Knob(SELECT) => {}
             Control::Knob(knob) => self.app.set_dial(knob, share),
-            _ => self.app.set_level(share as f32),
+            _ => self.app.set_fader(share as f32),
         }
         if self.reading(control) != before {
             self.detent();
@@ -1101,6 +1101,18 @@ impl Desk {
             return;
         };
         let down = event.state == ElementState::Pressed;
+        // A pad key let go while Cmd/Ctrl is down or words are typed still lets its pad go.
+        let busy = self.modifiers.super_key()
+            || self.modifiers.control_key()
+            || self.app.typing().is_some();
+        if !down
+            && busy
+            && let Some(pad) = keys::pad(code)
+        {
+            self.stage.press(Control::Pad(pad), false, self.now());
+            self.app.release_pad(pad);
+            return;
+        }
         // Command keys belong to the menu bar.
         #[cfg(target_os = "macos")]
         if self.modifiers.super_key() {

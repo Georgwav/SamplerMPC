@@ -218,8 +218,12 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Open(Screen::Pad) => "PAD: how this pad plays. SHIFT: loop it",
             Key::Open(Screen::Steps) => "STEPS: the pads become steps of the bar",
-            Key::Open(Screen::Mix) => "MIX: level, pan and echo per pad. SHIFT: master effects",
-            Key::Open(Screen::Song) => "SONG: the sequences, in the order they play",
+            Key::Open(Screen::Mix) => {
+                "MIX: each pad's level (as PAD LEVEL), pan and echo. SHIFT: master"
+            }
+            Key::Open(Screen::Song) => {
+                "SONG: the sequences, in the order they play. SHIFT: save now"
+            }
             Key::Open(_) => "Opens a screen",
             Key::Undo => "UNDO: takes the last change back",
             Key::Redo => "REDO: brings back what UNDO took",
@@ -251,7 +255,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Fx => "FX PADS: the pads sweep the filter and echo while you hold them",
             Key::Auto => "KNOB REC: records your knob moves too. SHIFT: clear them",
             Key::Full => "ALWAYS HARD: every hit at full strength, however you hit",
-            Key::Tc => "SNAP: what recorded hits snap to. SHIFT: swing",
+            Key::Tc => "SNAP: what recorded hits snap to. SHIFT: the beat's swing",
             Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new one, copied from this",
             Key::Copy => {
                 "COPY: press a pad to copy the selected pad to it. SHIFT: double the sequence"
@@ -265,11 +269,13 @@ pub fn help(control: Control) -> &'static str {
                 "A pad. Higher up plays harder. Alt with its key: a soft hit"
             }
         }
-        Control::Knob(VOLUME) => "VOLUME: how loud everything is",
+        Control::Knob(VOLUME) => "MAIN VOLUME: how loud everything is. PAD LEVEL sets one pad",
         Control::Knob(SELECT) => "SELECT: turn to move, push to choose",
         Control::Knob(GAIN) => "REC GAIN: how loud the input records",
         Control::Knob(_) => "Drag up or down. The screen names what it changes",
-        Control::Fader => "PAD LEVEL: how loud the selected pad is",
+        Control::Fader => {
+            "PAD LEVEL: how loud the selected pad is, in the mix. MAIN VOLUME sets all"
+        }
         Control::Screen => "Click what you want. The corner button opens the touch screen",
         Control::Setting(0) => "KEY SOUNDS: the keys and knobs click when you use them",
         Control::Setting(1) => "TRACKPAD: your trackpad ticks as knobs turn",

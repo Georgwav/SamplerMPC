@@ -82,12 +82,16 @@ impl App {
                 self.text = None;
                 if field == Field::Search {
                     self.search.clear();
+                    self.searched();
                 }
             }
         }
         // The search filters while it is typed.
-        if let Some((Field::Search, words)) = &self.text {
+        if let Some((Field::Search, words)) = &self.text
+            && *words != self.search
+        {
             self.search = words.clone();
+            self.searched();
         }
         self.changed = true;
     }

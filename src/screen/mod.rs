@@ -51,6 +51,8 @@ pub struct Page {
     pub light: bool,
     /// The title leads back: not on Home.
     pub back: bool,
+    /// Whether the work is kept: "Saved", "Saving" or "Not saved".
+    pub saved: &'static str,
     /// The camera is down over the screen.
     pub zoomed: bool,
     /// Where the pointer rests on the screen, 0 to 1 across and down.
@@ -451,7 +453,9 @@ pub fn draw(page: &Page) -> Vec<u8> {
         );
         // The knobs mean something else on most pages, so their names read first.
         let name = if page.shift { inks.accent } else { inks.ink };
-        canvas.text(dial.name, (x, 552.0), 42.0, name, 0.0, room * 0.5);
+        // A long name takes what a short value leaves, never less than half.
+        let name_room = (room - measure(&DOTS, &dial.value, 56.0) - 20.0).max(room * 0.5);
+        canvas.text(dial.name, (x, 552.0), 42.0, name, 0.0, name_room);
         canvas.write(
             &DOTS,
             &dial.value,
@@ -459,7 +463,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
             56.0,
             inks.ink,
             1.0,
-            room - measure(&TEXT, dial.name, 42.0).min(room * 0.5) - 20.0,
+            room - measure(&TEXT, dial.name, 42.0).min(name_room) - 20.0,
         );
     }
     canvas.pixels.take()
@@ -484,14 +488,27 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
     canvas.write(&DOTS, &page.title, (x, 74.0), 64.0, inks.ink, 0.0, room);
     let wide = measure(&DOTS, &page.title, 64.0).min(room);
     let left = room - wide - 24.0;
+    // Small, after the title: that the work is kept. Everything saves by itself.
+    let mut after = x + wide + 24.0;
     if !page.subject.is_empty() && left > 80.0 {
+        canvas.text(&page.subject, (after, 72.0), 40.0, inks.dim, 0.0, left);
+        after += measure(&TEXT, &page.subject, 40.0).min(left) + 28.0;
+    }
+    let saved_room = x + room - after - 30.0;
+    if !page.saved.is_empty() && saved_room >= measure(&TEXT, page.saved, 28.0) {
+        let mark = if page.saved == "Saved" {
+            inks.dim
+        } else {
+            inks.accent
+        };
+        canvas.rounded([after, 50.0, 12.0, 12.0], 6.0, mark, None);
         canvas.text(
-            &page.subject,
-            (x + wide + 24.0, 72.0),
-            40.0,
+            page.saved,
+            (after + 20.0, 66.0),
+            28.0,
             inks.dim,
             0.0,
-            left,
+            saved_room,
         );
     }
     if hover == Some(Spot::Note) {
@@ -1036,6 +1053,7 @@ mod tests {
             popup: None,
             light: false,
             back: true,
+            saved: "Saved",
             zoomed: false,
             pointer: Some((0.5, 0.5)),
             banner: None,

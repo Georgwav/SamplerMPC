@@ -37,7 +37,37 @@ use crate::project::{pattern, store};
 /// Changes to the same thing this close together are one step of undo.
 const ONE_EDIT: Duration = Duration::from_millis(900);
 const SAVE_AFTER: Duration = Duration::from_millis(700);
+const SAVE_RETRY: Duration = Duration::from_secs(10);
 const MOST_UNDO: usize = 200;
+/// Edits made by a press, not a turn: never joined with the one before.
+const STEPWISE: &[&str] = &[
+    "add",
+    "chop",
+    "clear row",
+    "copy",
+    "delete sequence",
+    "double",
+    "erase",
+    "find file",
+    "fix timing",
+    "fx",
+    "hit again",
+    "hits",
+    "layer",
+    "loop",
+    "mute",
+    "normalise",
+    "remove",
+    "rename",
+    "replace",
+    "reverse",
+    "sequence",
+    "sound",
+    "split",
+    "step",
+    "track mute",
+    "tracks",
+];
 const MESSAGE: Duration = Duration::from_secs(4);
 /// How long a knob you let go of stays yours before recorded moves take it back.
 const HOLD: Duration = Duration::from_millis(400);
@@ -340,8 +370,11 @@ pub struct App {
     outline: Option<Outline>,
     past: Vec<Project>,
     future: Vec<Project>,
-    last_edit: Option<(&'static str, Instant)>,
+    /// The last edit: what, on which pad and sequence, and when. Knob turns join it.
+    last_edit: Option<(&'static str, Selection, Instant)>,
     unsaved: Option<Instant>,
+    /// The last save went wrong; it is tried again.
+    save_failed: bool,
     /// Files of a drop of many: how many are in, how many could not be read, how many in all.
     adding: (usize, usize),
     adding_failed: usize,
@@ -533,6 +566,7 @@ impl App {
             future: Vec::new(),
             last_edit: None,
             unsaved: None,
+            save_failed: false,
             adding: (0, 0),
             adding_failed: 0,
             row: 0,
@@ -748,18 +782,24 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let same = self
-            .last_edit
-            .is_some_and(|(last, at)| last == what && now - at < ONE_EDIT);
+        // Only turns and drags join up: each press is its own step, and so is another pad.
+        let here = self.selection;
+        let same = !STEPWISE.contains(&what)
+            && self.last_edit.is_some_and(|(last, on, at)| {
+                last == what
+                    && (on.pad, on.sequence, on.layer) == (here.pad, here.sequence, here.layer)
+                    && now - at < ONE_EDIT
+            });
         if !same {
             self.past.push(before);
             if self.past.len() > MOST_UNDO {
                 self.past.remove(0);
             }
         }
-        self.last_edit = Some((what, now));
+        self.last_edit = Some((what, here, now));
         self.future.clear();
         self.sync();
+        self.clamp_row();
         self.unsaved = Some(now);
     }
 
@@ -851,6 +891,8 @@ impl App {
     }
 
     pub fn undo(&mut self, back: bool) {
+        let old_pads = self.pads().to_vec();
+        let old_sequences = self.project.sequences.clone();
         let (from, to) = if back {
             (&mut self.past, &mut self.future)
         } else {
@@ -872,21 +914,49 @@ impl App {
         to.push(std::mem::replace(&mut self.project, project));
         self.project.mix = mix;
         self.last_edit = None;
+        // What changed comes into view, so the undo is seen: its sequence, then its pad.
+        if self.project.sequences.len() == old_sequences.len()
+            && let Some(at) = (self.project.sequences.iter())
+                .zip(&old_sequences)
+                .position(|(new, old)| new != old)
+        {
+            self.selection.sequence = at;
+        }
         self.selection.sequence = self
             .selection
             .sequence
             .min(self.project.sequences.len() - 1);
         self.selection.track = self.selection.track.min(self.sequence().tracks.len() - 1);
         self.selection.layer = 0;
+        let mut place = String::new();
+        if let Some(pad) = (self.pads().iter().zip(&old_pads)).position(|(new, old)| new != old) {
+            self.select(pad);
+            place = format!(" on pad {}", self.pad_name());
+        }
         self.sync();
+        self.clamp_row();
         self.unsaved = Some(Instant::now());
-        self.say(if back { "Undone" } else { "Redone" });
+        let done = if back { "Undone" } else { "Redone" };
+        self.say(format!("{done}{place}"));
+    }
+
+    /// Whether the work is kept, in a word: it saves by itself, and every screen says so.
+    pub fn save_state(&self) -> &'static str {
+        match (self.save_failed, self.unsaved) {
+            (true, _) => "Not saved",
+            (false, Some(_)) => "Saving",
+            (false, None) => "Saved",
+        }
     }
 
     pub fn save(&mut self) {
         self.unsaved = None;
-        if let Err(error) = store::save(&self.folder, &self.project) {
+        let saved = store::save(&self.folder, &self.project);
+        self.save_failed = saved.is_err();
+        if let Err(error) = saved {
             self.say(format!("Not saved: {error}"));
+            // Still unsaved: try again in a while rather than wait for the next edit.
+            self.unsaved = Some(Instant::now() + SAVE_RETRY);
         }
     }
 
@@ -1399,6 +1469,8 @@ impl App {
         } else {
             self.play_pad(pad, index, velocity);
         }
+        // A tapped SHIFT works once, as it does with the keys.
+        self.shift &= self.shift_held;
     }
 
     fn play_pad(&mut self, pad: usize, index: usize, velocity: u8) {
@@ -1571,6 +1643,7 @@ impl App {
             self.row = index;
         }
         self.sync();
+        self.clamp_row();
         self.send_pattern();
         self.say(format!(
             "{} of {}: {}",
@@ -1678,6 +1751,16 @@ impl App {
                     };
                 });
             }
+            // SHIFT + SONG = SAVE: it saves by itself too, this makes sure and says so.
+            (Key::Open(Screen::Song), true) => {
+                self.save();
+                if !self.save_failed {
+                    self.say(format!(
+                        "{} is saved. It also saves by itself",
+                        self.project.name
+                    ));
+                }
+            }
             (Key::Open(screen), shift) => {
                 let screen = match screen {
                     Screen::Mix if shift => Screen::Master,
@@ -1734,7 +1817,10 @@ impl App {
                     .find(|swing| *swing > now + 0.001)
                     .unwrap_or(SWINGS[0]);
                 self.edit_sequence("swing", |one| one.swing = swing);
-                self.say(format!("Swing {:.0}%", swing * 100.0));
+                self.say(format!(
+                    "Swing {:.0}% for the whole beat, as on TEMPO",
+                    swing * 100.0
+                ));
             }
             (Key::Seq, false) => {
                 let next = (self.selection.sequence + 1) % self.project.sequences.len();
@@ -2043,6 +2129,12 @@ impl App {
             } else {
                 Screen::Home
             };
+            // SELECT lands on the sequence that plays, not on the row it had there.
+            self.row = if self.screen == Screen::Song {
+                self.selection.sequence
+            } else {
+                0
+            };
         } else {
             self.stop();
             self.send(Command::Silence);
@@ -2129,6 +2221,13 @@ impl App {
 
     pub fn set_level(&mut self, level: f32) {
         self.edit_pad("level", |pad| pad.level = level.clamp(0.0, 1.0));
+    }
+
+    /// The PAD LEVEL fader: the selected pad's level, named on the screen as it moves.
+    pub fn set_fader(&mut self, level: f32) {
+        self.set_level(level);
+        self.popup = Some((pages::FADER, Instant::now()));
+        self.changed = true;
     }
 
     /// Every light on the keys: its name and how bright. Its colour is its meaning, set in
@@ -2541,5 +2640,133 @@ mod light_tests {
         app.turn_select(-1);
         assert!((app.sequence().tempo - (tempo.floor() + 1.9)).abs() < 0.01);
         assert!(!app.page().hint.contains("arrows"));
+    }
+}
+
+#[cfg(test)]
+mod swarm_tests {
+    use super::*;
+    use crate::project::model::{Length, Move};
+
+    fn app() -> App {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-swarm-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: worker::Wake = Arc::new(|| {});
+        App::new(&home, None, 48_000, &wake)
+    }
+
+    #[test]
+    fn the_bars_knob_keeps_a_32_bar_sequence() {
+        let mut app = app();
+        app.sequence_mut_for_test().length = Length::Bars(32);
+        app.screen = Screen::Tempo;
+        let share = app.dials()[2].share;
+        app.set_dial(2, f64::from(share));
+        assert_eq!(app.sequence().length, Length::Bars(32));
+        app.set_dial(2, 1.0);
+        assert_eq!(app.sequence().length, Length::Bars(64));
+    }
+
+    #[test]
+    fn a_new_sequence_has_no_recorded_knob_moves() {
+        let mut app = app();
+        app.sequence_mut_for_test().moves.push(Move {
+            tick: 0,
+            knob: 0,
+            value: 0.2,
+        });
+        app.new_sequence(false);
+        assert!(app.project.sequences.last().unwrap().moves.is_empty());
+        assert_eq!(app.project.sequences[0].moves.len(), 1);
+    }
+
+    #[test]
+    fn shrinking_bars_keeps_select_inside_the_sequence() {
+        let mut app = app();
+        app.sequence_mut_for_test().length = Length::Bars(4);
+        app.press(Key::Open(Screen::Steps));
+        app.row = 60;
+        app.edit_sequence("bars", |one| one.length = Length::Bars(1));
+        assert!(app.row < 16, "{}", app.row);
+    }
+
+    #[test]
+    fn back_from_beats_lands_on_the_playing_sequence() {
+        let mut app = app();
+        app.press(Key::Open(Screen::Song));
+        app.screen = Screen::Beats;
+        app.row = 5;
+        app.press(Key::Back);
+        assert_eq!(app.screen, Screen::Song);
+        assert_eq!(app.row, app.selection.sequence);
+    }
+
+    #[test]
+    fn shift_song_saves_and_every_screen_says_so() {
+        let mut app = app();
+        app.set_level(0.3);
+        assert_eq!(app.page().saved, "Saving");
+        app.press(Key::Shift);
+        app.press(Key::Open(Screen::Song));
+        assert_eq!(app.page().saved, "Saved");
+        assert_ne!(app.screen, Screen::Song);
+    }
+
+    #[test]
+    fn the_fader_names_the_pad_it_sets() {
+        let mut app = app();
+        app.set_fader(0.5);
+        let popup = app.page().popup.unwrap();
+        assert_eq!(popup.name, "Pad A01 level");
+        assert_eq!(popup.value, "50%");
+    }
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::*;
+
+    fn app() -> App {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-undo-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: worker::Wake = Arc::new(|| {});
+        App::new(&home, None, 48_000, &wake)
+    }
+
+    #[test]
+    fn each_press_is_its_own_undo_step() {
+        let mut app = app();
+        app.select(0);
+        app.edit_pad("mute", |pad| pad.mute = true);
+        app.select(1);
+        app.edit_pad("mute", |pad| pad.mute = true);
+        app.undo(true);
+        assert!(app.pads()[0].mute);
+        assert!(!app.pads()[1].mute);
+        app.undo(true);
+        assert!(!app.pads()[0].mute);
+    }
+
+    #[test]
+    fn a_turn_joins_up_but_not_across_pads() {
+        let mut app = app();
+        app.select(0);
+        app.set_level(0.5);
+        app.set_level(0.4);
+        app.select(1);
+        app.set_level(0.3);
+        app.undo(true);
+        assert_eq!(app.pads()[0].level, 0.4);
+        app.undo(true);
+        assert_ne!(app.pads()[0].level, 0.4);
+        assert_ne!(app.pads()[0].level, 0.5);
     }
 }

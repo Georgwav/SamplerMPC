@@ -53,6 +53,12 @@ pub(in crate::app) struct Browse {
 const SORTS: [&str; 3] = ["Newest first", "A to Z", "Longest first"];
 
 impl App {
+    /// A new search shows its matches from the first, in both lists.
+    pub(in crate::app) fn searched(&mut self) {
+        self.browse.from = 0;
+        (self.shelf.from, self.shelf.chosen) = (0, 0);
+    }
+
     fn browse_ids(&self) -> Vec<SoundId> {
         let search = self.search.to_lowercase();
         let mut found: Vec<_> = self
@@ -315,6 +321,7 @@ impl App {
             Spot::SearchClear if first => {
                 self.text = None;
                 self.search.clear();
+                self.searched();
             }
             Spot::Sort if first => self.browse.sort = (self.browse.sort + 1) % SORTS.len(),
             Spot::Rename if first => match (self.typing(), self.browse_chosen()) {

@@ -62,7 +62,7 @@ fn finish(mut audio: Vec<Frame>, layer: &Layer, inserts: &[Effect], rate: u32) -
         gain *= (PEAK / peak.max(1e-6)).min(MOST_GAIN);
     }
     let length = audio.len();
-    let frames = |seconds: f32| ((seconds * rate as f32) as usize).clamp(1, length);
+    let frames = |seconds: f32| ((seconds * rate as f32) as usize).max(1).min(length);
     let (fade_in, fade_out) = (frames(layer.fade_in), frames(layer.fade_out));
     for (index, frame) in audio.iter_mut().enumerate() {
         let rise = ((index + 1) as f32 / fade_in as f32).min(1.0);

@@ -334,7 +334,8 @@ impl App {
     /// Tempo and key arrive a moment after the sound; they are no step of undo.
     pub(super) fn analysed(&mut self, id: SoundId, bpm: Option<f64>, key: Option<String>) {
         self.analysing.remove(&id);
-        for project in self.past.iter_mut().chain([&mut self.project]) {
+        let stacks = self.past.iter_mut().chain(self.future.iter_mut());
+        for project in stacks.chain([&mut self.project]) {
             if let Some(sound) = project.sounds.get_mut(&id) {
                 (sound.bpm, sound.key) = (bpm, key.clone());
             }
@@ -717,8 +718,16 @@ impl App {
         self.fresh.clear();
         self.sounding.clear();
         self.held.clear();
+        self.latched.clear();
+        self.xy_held.clear();
+        // Jobs for the old project went with its worker; so do their counts and cuts.
+        (self.adding, self.adding_failed) = ((0, 0), 0);
+        self.marks = None;
+        *self.chopped.borrow_mut() = None;
+        self.text = None;
         (self.outline, self.last_edit, self.played) = (None, None, None);
         self.screen = Screen::Home;
+        self.row = 0;
         self.sync();
         self.mix_from_project();
         // Opened last is what opens next time.

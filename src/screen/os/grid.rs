@@ -1,4 +1,7 @@
 //! The Grid tab: the step grid of the sixteen pads, or the piano roll of one.
+//! Every control says what it does by how it looks: a cell shows the hit a click will add,
+//! a row shows it plays, the lane's bars have handles to pull, and keys that can't do
+//! anything right now are drawn faint and can't be pressed.
 
 use super::*;
 
@@ -26,60 +29,23 @@ pub struct Keys {
     /// From the top row down.
     pub names: Vec<String>,
     pub color: u8,
+    /// Whether the notes can go an octave lower, or higher.
+    pub lower: bool,
+    pub higher: bool,
 }
+
+/// The row of keys above the grid: a caption over each group, as on the Main tab.
+const HEAD: f32 = 52.0;
+const KEY: f32 = 34.0;
 
 pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let grid = &view.grid;
     let names = (w * 0.15).clamp(110.0, 160.0);
     let keys = grid.keys.as_ref();
-    if keys.is_some() {
-        ui.button([x, y, 92.0, 34.0], "Lower", false, Spot::Octave(-1));
-        ui.button([x + 98.0, y, 92.0, 34.0], "Higher", false, Spot::Octave(1));
-        ui.label(
-            &format!("{}  {}", view.chosen.label, view.chosen.name),
-            [x + 196.0, y, 106.0, 34.0],
-            13.0,
-            ui.inks.dim,
-        );
-    } else {
-        for bank in 0..8 {
-            let rect = [x + bank as f32 * 38.0, y, 34.0, 34.0];
-            let name = char::from(b'A' + bank as u8).to_string();
-            ui.button(rect, &name, bank == view.bank, Spot::Bank(bank));
-        }
-    }
-    ui.button(
-        [x + 8.0 * 38.0 + 6.0, y, 76.0, 34.0],
-        "Notes",
-        keys.is_some(),
-        Spot::Notes,
-    );
-    // The length and the paging at the right.
-    let right = x + w;
-    let bars = match view.sequence.bars {
-        Some(1) => "1 bar".to_owned(),
-        Some(bars) => format!("{bars} bars"),
-        None => "Free".to_owned(),
-    };
-    ui.button([right - 34.0, y, 34.0, 34.0], "+", false, Spot::Bars(1));
-    ui.label(&bars, [right - 118.0, y, 84.0, 34.0], 15.0, ui.inks.ink);
-    ui.button([right - 152.0, y, 34.0, 34.0], "-", false, Spot::Bars(-1));
-    if grid.total > grid.steps && grid.bar > 0 {
-        let first = grid.from / grid.bar + 1;
-        let last = (grid.from + grid.steps).div_ceil(grid.bar);
-        let at = right - 172.0;
-        ui.button([at - 34.0, y, 34.0, 34.0], ">", false, Spot::Page(1));
-        ui.label(
-            &format!("Bars {first}-{last}"),
-            [at - 132.0, y, 98.0, 34.0],
-            13.0,
-            ui.inks.dim,
-        );
-        ui.button([at - 166.0, y, 34.0, 34.0], "<", false, Spot::Page(-1));
-    }
+    head(ui, view, [x, y, w]);
     let lane = (h * 0.16).clamp(48.0, 84.0);
-    let top = y + 34.0 + GAP;
-    let tall = h - 34.0 - GAP - lane - 10.0;
+    let top = y + HEAD + 10.0;
+    let tall = h - HEAD - 10.0 - lane - 10.0;
     let row = tall / 16.0;
     let cells = [x + names, top, w - names, tall];
     let step_w = cells[2] / grid.steps.max(1) as f32;
@@ -96,112 +62,113 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             mix(ui.inks.back, ui.inks.accent, 0.3),
         );
     }
+    let row_color = |index: usize| {
+        pad_color(
+            keys.map_or(view.pads.get(index).map_or(0, |pad| pad.color), |keys| {
+                keys.color
+            }),
+        )
+    };
     for (index, hits) in grid.hits.iter().enumerate().take(16) {
         let ry = top + index as f32 * row;
-        let pad = &view.pads[index];
-        let color = pad_color(keys.map_or(pad.color, |keys| keys.color));
+        let color = row_color(index);
         let name_rect = [x, ry, names - 8.0, row];
-        if let Some(keys) = keys {
-            // A key of the piano roll: black keys darker, each plays its note.
+        let face = [x, ry + 1.0, names - 8.0, row - 2.0];
+        let size = (row * 0.6).clamp(9.5, 14.0);
+        let base = ry + row / 2.0 + size * 0.36;
+        let over = ui.over(name_rect);
+        // Each row's name plays it: shown by a play mark when the pointer is on it.
+        let (black, ink) = if let Some(keys) = keys {
+            // A key of the piano roll, black keys darker.
             let name = keys.names.get(index).map_or("", String::as_str);
             let black = name.contains('#');
-            let fill = if ui.over(name_rect) {
-                ui.inks.line
-            } else if black {
-                ui.inks.back
-            } else {
-                ui.inks.tile
+            let fill = match (over, black) {
+                (true, _) => ui.inks.line,
+                (false, true) => ui.inks.back,
+                (false, false) => ui.inks.tile,
             };
-            ui.fill([x, ry + 1.0, names - 8.0, row - 2.0], radius + 2.0, fill);
-            let size = (row * 0.6).clamp(9.5, 14.0);
+            ui.fill(face, radius + 2.0, fill);
             let ink = if black { ui.inks.dim } else { ui.inks.ink };
-            ui.text(
-                name,
-                x + 10.0,
-                ry + row / 2.0 + size * 0.36,
-                size,
-                ink,
-                0.0,
-                names - 20.0,
-            );
+            ui.text(name, x + 10.0, base, size, ink, 0.0, names - 40.0);
             ui.hit(name_rect, Spot::Key(index));
-            for (step, level) in hits.iter().enumerate() {
-                let sx = cells[0] + step as f32 * step_w;
-                let cell = [sx + 1.5, ry + 1.5, step_w - 3.0, row - 3.0];
-                let fill = if *level > 0.0 {
-                    mix(ui.inks.back, color, 0.4 + 0.6 * level)
-                } else if black {
-                    mix(ui.inks.back, ui.inks.tile, 0.5)
-                } else if grid.beat > 0 && (grid.from + step).is_multiple_of(grid.beat) {
-                    mix(ui.inks.tile, ui.inks.line, 0.55)
-                } else {
-                    ui.inks.tile
-                };
-                ui.fill(cell, radius, fill);
+            (black, ink)
+        } else {
+            let pad = &view.pads[index];
+            let chosen = view.pad == Some(index);
+            if chosen {
+                ui.fill(face, radius + 2.0, ui.inks.ink);
+            } else if over {
+                ui.fill(face, radius + 2.0, ui.inks.line);
             }
-            continue;
-        }
-        let chosen = view.pad == Some(index);
-        if chosen {
+            let ink = match (chosen, pad.used) {
+                (true, _) => ui.inks.back,
+                (false, true) => ui.inks.ink,
+                _ => ui.inks.dim,
+            };
+            // The pad's colour, swelling with a ring while it plays.
+            let dot = (row * 0.18).min(4.5);
+            let (cx, cy) = (x + 8.0 + dot, ry + row / 2.0);
+            if pad.lit > 0.05 && pad.used {
+                let ring = dot + 2.0 + 2.0 * pad.lit;
+                ui.outline(
+                    [cx - ring, cy - ring, ring * 2.0, ring * 2.0],
+                    ring,
+                    mix(ui.inks.back, color, pad.lit),
+                    1.5,
+                );
+            }
             ui.fill(
-                [x, ry + 1.0, names - 8.0, row - 2.0],
-                radius + 2.0,
-                ui.inks.ink,
+                [cx - dot, cy - dot, dot * 2.0, dot * 2.0],
+                dot,
+                if pad.used { color } else { ui.inks.line },
             );
-        } else if ui.over(name_rect) {
-            ui.fill(
-                [x, ry + 1.0, names - 8.0, row - 2.0],
-                radius + 2.0,
-                ui.inks.line,
+            let label = format!(
+                "{:02} {}",
+                index + 1,
+                if pad.used { pad.name.as_str() } else { "" }
             );
-        }
-        let ink = match (chosen, pad.used) {
-            (true, _) => ui.inks.back,
-            (false, true) => ui.inks.ink,
-            _ => ui.inks.dim,
+            ui.text(&label, x + 18.0, base, size, ink, 0.0, names - 48.0);
+            // A muted pad says so where its play mark goes.
+            if pad.mute && !over {
+                ui.text("M", x + names - 22.0, base, size * 0.9, ink, 0.5, 14.0);
+            }
+            ui.hit(name_rect, Spot::Row(index));
+            (false, ink)
         };
-        let dot = (row * 0.18).min(4.5);
-        let lit = mix(color, rgb(0xFFFFFF), pad.lit * 0.7);
-        ui.fill(
-            [x + 8.0, ry + row / 2.0 - dot, dot * 2.0, dot * 2.0],
-            dot,
-            if pad.used { lit } else { ui.inks.line },
-        );
-        let size = (row * 0.6).clamp(9.5, 14.0);
-        let label = format!(
-            "{:02} {}",
-            index + 1,
-            if pad.used { pad.name.as_str() } else { "" }
-        );
-        ui.text(
-            &label,
-            x + 18.0,
-            ry + row / 2.0 + size * 0.36,
-            size,
-            ink,
-            0.0,
-            names - 32.0,
-        );
-        ui.hit(name_rect, Spot::Row(index));
+        if over {
+            let (cx, cy, half) = (
+                x + names - 22.0,
+                ry + row / 2.0,
+                (row * 0.2).clamp(3.5, 5.5),
+            );
+            ui.path(
+                &[
+                    (cx - half * 0.8, cy - half),
+                    (cx + half, cy),
+                    (cx - half * 0.8, cy + half),
+                ],
+                ink,
+                None,
+            );
+        }
+        let muted = keys.is_none() && view.pads[index].mute;
         for (step, level) in hits.iter().enumerate() {
             let sx = cells[0] + step as f32 * step_w;
             let cell = [sx + 1.5, ry + 1.5, step_w - 3.0, row - 3.0];
-            if *level > 0.0 {
-                let fill = if pad.mute {
+            let fill = if *level > 0.0 {
+                if muted {
                     ui.inks.dim
                 } else {
                     mix(ui.inks.back, color, 0.4 + 0.6 * level)
-                };
-                ui.fill(cell, radius, fill);
+                }
+            } else if black {
+                mix(ui.inks.back, ui.inks.tile, 0.5)
+            } else if grid.beat > 0 && (grid.from + step).is_multiple_of(grid.beat) {
+                mix(ui.inks.tile, ui.inks.line, 0.55)
             } else {
-                let beat = grid.beat > 0 && (grid.from + step).is_multiple_of(grid.beat);
-                let empty = if beat {
-                    mix(ui.inks.tile, ui.inks.line, 0.55)
-                } else {
-                    ui.inks.tile
-                };
-                ui.fill(cell, radius, empty);
-            }
+                ui.inks.tile
+            };
+            ui.fill(cell, radius, fill);
         }
     }
     // A line at the start of every bar.
@@ -215,60 +182,244 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         from: grid.from,
         steps: grid.steps,
     };
+    // The cell under the pointer shows what a click does: a faint hit where there is none,
+    // an emptied cell ringed in its colour where there is one.
     if let Some((px, py)) = ui.pointer
         && inside(cells, px, py)
         && let Some((row_at, step)) = (Hit { rect: cells, spot }).cell(px, py)
     {
         let sx = cells[0] + (step - grid.from) as f32 * step_w;
         let cell = [
-            sx + 0.5,
-            top + row_at as f32 * row + 0.5,
-            step_w - 1.0,
-            row - 1.0,
+            sx + 1.5,
+            top + row_at as f32 * row + 1.5,
+            step_w - 3.0,
+            row - 3.0,
         ];
-        ui.outline(cell, radius, ui.inks.ink, 1.5);
+        let color = row_color(row_at);
+        let there = grid
+            .hits
+            .get(row_at)
+            .and_then(|hits| hits.get(step - grid.from))
+            .is_some_and(|level| *level > 0.0);
+        if there {
+            ui.fill(cell, radius, ui.inks.tile);
+            ui.outline(cell, radius, color, 1.5);
+        } else {
+            ui.fill(cell, radius, mix(ui.inks.tile, color, 0.45));
+        }
     }
     ui.hit(cells, spot);
-    // How hard each hit of the selected pad is: bars to pull up and down.
-    let lane_rect = [cells[0], top + tall + 10.0, cells[2], lane];
-    ui.outline(lane_rect, 8.0, ui.inks.line, 1.5);
-    ui.caption("HOW HARD", x, lane_rect[1] + 14.0, names - 12.0);
-    if !grid.lane.is_empty() {
-        ui.text(
-            &view.chosen.label,
-            x,
-            lane_rect[1] + 34.0,
-            13.0,
-            ui.inks.ink,
-            0.0,
-            names - 12.0,
+    velocity_lane(
+        ui,
+        view,
+        [cells[0], top + tall + 10.0, cells[2], lane],
+        [x, names],
+    );
+}
+
+/// The keys above the grid, each group named above it: what the rows are, the bank or the
+/// octave, which bars are shown, and how long the sequence is.
+fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
+    let grid = &view.grid;
+    let top = y + 18.0;
+    let caption = y + 10.0;
+    let narrow = w < 720.0;
+    // Pads or Notes: both shown, the one on screen filled in.
+    let switch_w = if narrow { 112.0 } else { 136.0 };
+    ui.caption("ROWS", x, caption, switch_w);
+    switch(ui, [x, top, switch_w, KEY], grid.keys.is_some());
+    let left = x + switch_w + GAP;
+    // From the right: the length, then the bars shown.
+    let right = x + w;
+    let length = [right - 152.0, top, 152.0, KEY];
+    ui.caption("LENGTH", length[0], caption, length[2]);
+    let bars = view.sequence.bars;
+    let words = match bars {
+        Some(1) => "1 bar".to_owned(),
+        Some(bars) => format!("{bars} bars"),
+        None => "Free".to_owned(),
+    };
+    stepper(
+        ui,
+        length,
+        &words,
+        (bars != Some(1), Spot::Bars(-1)),
+        (bars != Some(64), Spot::Bars(1)),
+    );
+    let mut end = length[0] - GAP;
+    if grid.total > grid.steps && grid.bar > 0 {
+        let first = grid.from / grid.bar + 1;
+        let last = (grid.from + grid.steps).div_ceil(grid.bar);
+        let wide = if narrow { 72.0 } else { 152.0 };
+        let shown = [end - wide, top, wide, KEY];
+        ui.caption("BARS SHOWN", shown[0], caption, wide);
+        let words = if narrow {
+            String::new()
+        } else if first == last {
+            format!("{first}")
+        } else {
+            format!("{first}–{last}")
+        };
+        stepper(
+            ui,
+            shown,
+            &words,
+            (grid.from > 0, Spot::Page(-1)),
+            (grid.from + grid.steps < grid.total, Spot::Page(1)),
         );
-        let color = pad_color(match keys {
-            Some(keys) => keys.color,
-            None => view.pad.map_or(0, |pad| view.pads[pad].color),
-        });
-        for (step, level) in grid.lane.iter().enumerate() {
-            if *level > 0.0 {
-                let sx = cells[0] + step as f32 * step_w;
-                let bar = (lane - 12.0) * level;
-                let bw = (step_w * 0.45).max(2.0);
-                let rect = [
-                    sx + (step_w - bw) / 2.0,
-                    lane_rect[1] + lane - 6.0 - bar,
-                    bw,
-                    bar,
-                ];
-                ui.fill(rect, bw.min(4.0) / 2.0, color);
+        end = shown[0] - GAP;
+    }
+    match &grid.keys {
+        Some(keys) => {
+            // The octave shown, lowest to highest note, with a key either side to move it.
+            let octave = [left, top, 34.0 * 2.0 + 104.0, KEY];
+            ui.caption("NOTES SHOWN", left, caption, octave[2]);
+            let range = match (keys.names.last(), keys.names.first()) {
+                (Some(low), Some(high)) => format!("{low}–{high}"),
+                _ => String::new(),
+            };
+            stepper(
+                ui,
+                octave,
+                &range,
+                (keys.lower, Spot::Octave(-1)),
+                (keys.higher, Spot::Octave(1)),
+            );
+        }
+        None => {
+            ui.caption("BANK", left, caption, 60.0);
+            let each = ((end - left) / 8.0 - 4.0).clamp(16.0, KEY);
+            for bank in 0..8 {
+                let rect = [left + bank as f32 * (each + 4.0), top, each, KEY];
+                let name = char::from(b'A' + bank as u8).to_string();
+                ui.button(rect, &name, bank == view.bank, Spot::Bank(bank));
             }
         }
     }
-    ui.hit(
-        [lane_rect[0], lane_rect[1] + 6.0, lane_rect[2], lane - 12.0],
-        Spot::Lane {
-            from: grid.from,
-            steps: grid.steps,
-        },
+}
+
+/// Pads or Notes as two halves of one key: the half shown is filled in, the other one switches.
+fn switch(ui: &mut Ui, rect: [f32; 4], notes: bool) {
+    let [x, y, w, h] = rect;
+    ui.outline(rect, 12.0, ui.inks.line, 2.0);
+    let half = w / 2.0;
+    for (index, name) in ["Pads", "Notes"].into_iter().enumerate() {
+        let side = [x + half * index as f32, y, half, h];
+        let on = (index == 1) == notes;
+        let inner = [side[0] + 3.0, y + 3.0, half - 6.0, h - 6.0];
+        let ink = if on {
+            ui.fill(inner, 9.0, ui.inks.ink);
+            ui.inks.back
+        } else {
+            if ui.over(side) {
+                ui.fill(inner, 9.0, ui.inks.line);
+            }
+            ui.hit(side, Spot::Notes);
+            ui.inks.ink
+        };
+        ui.label(name, side, 14.0, ink);
+    }
+}
+
+/// A value between a key to lower it and a key to raise it.
+/// A key that can't move the value any further is drawn faint and does nothing.
+fn stepper(
+    ui: &mut Ui,
+    [x, y, w, h]: [f32; 4],
+    words: &str,
+    (down, lower): (bool, Spot),
+    (up, higher): (bool, Spot),
+) {
+    let (less, more) = match lower {
+        Spot::Page(_) => ("<", ">"),
+        _ => ("-", "+"),
+    };
+    step_key(ui, [x, y, KEY, h], less, down, lower);
+    ui.label(words, [x + KEY, y, w - KEY * 2.0, h], 15.0, ui.inks.ink);
+    step_key(ui, [x + w - KEY, y, KEY, h], more, up, higher);
+}
+
+fn step_key(ui: &mut Ui, rect: [f32; 4], words: &str, enabled: bool, spot: Spot) {
+    if enabled {
+        ui.button(rect, words, false, spot);
+    } else {
+        let faint = mix(ui.inks.line, ui.inks.back, 0.4);
+        ui.outline(rect, 12.0, faint, 2.0);
+        ui.label(words, rect, 15.0, mix(ui.inks.dim, ui.inks.back, 0.5));
+    }
+}
+
+/// How hard each hit of the selected pad is: a bar per hit with a handle on top to pull it
+/// up or down. The value under the pointer is shown as a number.
+fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2]) {
+    let grid = &view.grid;
+    let [lx, ly, lw, lh] = lane;
+    let step_w = lw / grid.steps.max(1) as f32;
+    ui.outline(lane, 8.0, ui.inks.line, 1.5);
+    ui.caption("HOW HARD", x, ly + 14.0, names - 12.0);
+    ui.text(
+        &view.chosen.label,
+        x,
+        ly + 34.0,
+        13.0,
+        ui.inks.ink,
+        0.0,
+        names - 12.0,
     );
+    let color = pad_color(match &grid.keys {
+        Some(keys) => keys.color,
+        None => view.pad.map_or(0, |pad| view.pads[pad].color),
+    });
+    let spot = Spot::Lane {
+        from: grid.from,
+        steps: grid.steps,
+    };
+    let inner = [lx, ly + 6.0, lw, lh - 12.0];
+    let under = ui
+        .pointer
+        .filter(|(px, py)| inside(inner, *px, *py))
+        .and_then(|(px, py)| (Hit { rect: inner, spot }).cell(px, py))
+        .map(|(_, step)| step - grid.from);
+    if grid.lane.iter().all(|level| *level <= 0.0) {
+        ui.label(
+            &format!("{} has no hits in these bars", view.chosen.label),
+            lane,
+            13.0,
+            ui.inks.dim,
+        );
+    }
+    for (step, level) in grid.lane.iter().enumerate() {
+        if *level <= 0.0 {
+            continue;
+        }
+        let over = under == Some(step);
+        let sx = lx + step as f32 * step_w;
+        let room = lh - 24.0;
+        let bar = room * level;
+        let bw = (step_w * 0.3).clamp(2.0, 4.0);
+        let cx = sx + step_w / 2.0;
+        let head = ly + lh - 8.0 - bar;
+        ui.fill([cx - bw / 2.0, head, bw, bar], bw / 2.0, color);
+        let knob = (step_w * 0.3).clamp(3.0, 6.0) + if over { 2.0 } else { 0.0 };
+        ui.fill(
+            [cx - knob, head - knob, knob * 2.0, knob * 2.0],
+            knob,
+            color,
+        );
+        if over {
+            let number = format!("{:.0}", level * 127.0);
+            ui.dots(
+                &number,
+                x,
+                ly + lh - 8.0,
+                20.0,
+                ui.inks.ink,
+                0.0,
+                names - 12.0,
+            );
+        }
+    }
+    ui.hit(inner, spot);
 }
 
 #[cfg(test)]
@@ -289,5 +440,49 @@ mod tests {
         assert_eq!(cells.cell(x + w - 1.0, y + h - 1.0), Some((15, 31)));
         let step = w / 32.0;
         assert_eq!(cells.cell(x + step * 4.5, y + h / 16.0 * 2.5), Some((2, 4)));
+    }
+
+    fn spots(view: &View) -> Vec<Spot> {
+        let (_, hits) = draw(view, (1080, 800), 1.0);
+        hits.into_iter().map(|hit| hit.spot).collect()
+    }
+
+    #[test]
+    fn only_the_view_not_shown_can_be_switched_to() {
+        let pads = view(Tab::Grid);
+        assert_eq!(
+            spots(&pads).iter().filter(|s| **s == Spot::Notes).count(),
+            1
+        );
+        let mut notes = pads.clone();
+        notes.grid.keys = Some(Keys {
+            names: vec!["C3".into(); 16],
+            lower: true,
+            higher: true,
+            ..Keys::default()
+        });
+        assert_eq!(
+            spots(&notes).iter().filter(|s| **s == Spot::Notes).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn keys_that_can_not_go_further_can_not_be_pressed() {
+        let mut shown = view(Tab::Grid);
+        shown.sequence.bars = Some(1);
+        shown.grid.total = 128;
+        shown.grid.from = 0;
+        let here = spots(&shown);
+        assert!(!here.contains(&Spot::Bars(-1)) && here.contains(&Spot::Bars(1)));
+        assert!(!here.contains(&Spot::Page(-1)) && here.contains(&Spot::Page(1)));
+        shown.grid.keys = Some(Keys {
+            names: vec!["C3".into(); 16],
+            lower: false,
+            higher: true,
+            ..Keys::default()
+        });
+        let here = spots(&shown);
+        assert!(!here.contains(&Spot::Octave(-1)) && here.contains(&Spot::Octave(1)));
     }
 }

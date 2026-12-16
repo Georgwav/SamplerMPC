@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// The pads' corners: the design's medium radius (`os.radius.medium` in model/design.json).
-const PAD_RADIUS: f32 = 14.0;
-
 /// How hard a click on a pad plays it: soft at the bottom, full at the top, as on the device.
 pub fn pad_velocity(up: f32) -> u8 {
     (52.0 + up.clamp(0.0, 1.0) * 75.0) as u8
@@ -234,19 +231,19 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             size,
         ];
         let [px, py, pw, ph] = rect;
-        let color = pad_color(pad.color);
+        let color = pad_color(pad.color, ui.inks.light);
         let base = if ui.over(rect) {
             ui.inks.line
         } else {
             ui.inks.tile
         };
-        ui.fill(rect, PAD_RADIUS, mix(base, color, pad.lit * 0.8));
+        ui.fill(rect, RADIUS.medium, mix(base, color, pad.lit * 0.8));
         if pad.used && !pad.mute {
             ui.fill([px + 10.0, py + 10.0, 14.0, 4.0], 2.0, color);
             velocity_cue(ui, rect, color, pad.lit);
         }
         if view.pad == Some(index) {
-            ui.outline(rect, PAD_RADIUS, ui.inks.ink, 2.5);
+            ui.outline(rect, RADIUS.medium, ui.inks.ink, 2.5);
         }
         let label = format!("{}{:02}", char::from(b'A' + view.bank as u8), index + 1);
         let small = (size * 0.13).clamp(10.0, 13.0);
@@ -289,7 +286,7 @@ fn velocity_cue(ui: &mut Ui, [px, py, pw, ph]: [f32; 4], color: Color, lit: f32)
     let tall = ph * up;
     if tall > 1.0 {
         let fill = mix(ui.inks.line, color, 0.35 + lit * 0.45);
-        let radius = PAD_RADIUS.min(tall / 2.0);
+        let radius = RADIUS.medium.min(tall / 2.0);
         ui.fill([px, py + ph - tall, pw, tall], radius, fill);
         // A level top edge, as a liquid fills: square off the top corners.
         if tall > radius * 2.0 && tall < ph - 1.0 {

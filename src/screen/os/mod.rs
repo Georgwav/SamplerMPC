@@ -2,7 +2,7 @@
 //! It looks like the device's screen and is drawn on it, or over the whole window.
 //! Everything is laid out in points and drawn at any pixel density.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
@@ -291,6 +291,7 @@ fn inside([left, top, wide, tall]: [f32; 4], x: f32, y: f32) -> bool {
 
 /// The device screen's own colours, and a few made from them.
 struct Palette {
+    light: bool,
     back: Color,
     /// A faint fill for things that can be pressed.
     tile: Color,
@@ -305,6 +306,7 @@ struct Palette {
 fn palette(light: bool) -> Palette {
     let inks = inks(light);
     Palette {
+        light,
         tile: mix(inks.back, inks.ink, if light { 0.05 } else { 0.085 }),
         back: inks.back,
         line: inks.line,
@@ -319,9 +321,13 @@ fn palette(light: bool) -> Palette {
     }
 }
 
-/// The pads' own colours, as on the device: orange, green, blue, white.
-fn pad_color(color: u8) -> Color {
-    rgb(design::color(&design::pad(usize::from(color))))
+/// The pads' own colours, as on the device: orange, green, blue, white; in the screen's
+/// theme, so the white pad doesn't vanish on the light screen.
+fn pad_color(color: u8, light: bool) -> Color {
+    rgb(design::color(&design::pad_on_screen(
+        usize::from(color),
+        light,
+    )))
 }
 
 fn mix(a: Color, b: Color, t: f32) -> Color {
@@ -334,6 +340,18 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     )
     .unwrap_or(a)
 }
+
+/// The design's corners (`os.radius` in model/design.json): small for keys inside a
+/// strip or a card, medium for keys, pads, fields and the boxes round things.
+struct Radius {
+    small: f32,
+    medium: f32,
+}
+
+static RADIUS: LazyLock<Radius> = LazyLock::new(|| Radius {
+    small: design::number("os.radius.small"),
+    medium: design::number("os.radius.medium"),
+});
 
 const TOP_BAR: f32 = 64.0;
 const STATUS: f32 = 34.0;
@@ -514,13 +532,13 @@ impl Ui {
     /// Draws a key's face and gives back the colour for what goes on it.
     fn face(&mut self, rect: [f32; 4], on: bool) -> Color {
         if on {
-            self.fill(rect, 12.0, self.inks.ink);
+            self.fill(rect, RADIUS.medium, self.inks.ink);
             return self.inks.back;
         }
         if self.over(rect) {
-            self.fill(rect, 12.0, self.inks.line);
+            self.fill(rect, RADIUS.medium, self.inks.line);
         }
-        self.outline(rect, 12.0, self.inks.line, 2.0);
+        self.outline(rect, RADIUS.medium, self.inks.line, 2.0);
         self.inks.ink
     }
 
@@ -547,7 +565,7 @@ impl Ui {
     ) {
         let [x, y, w, h] = rect;
         let over = self.over(rect);
-        let color = dial_color(color);
+        let color = dial_color(color, self.inks.light);
         self.text(name, x, y + 16.0, 14.0, self.inks.dim, 0.0, w * 0.5);
         self.dots(value, x + w, y + 18.0, 22.0, self.inks.ink, 1.0, w * 0.5);
         let thick = if over { 7.0 } else { 4.5 };
@@ -699,7 +717,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         };
         let ink = ui.face(rect, on && spot == Spot::Play);
         if on && spot == Spot::Record {
-            ui.fill(rect, 12.0, ui.inks.accent);
+            ui.fill(rect, RADIUS.medium, ui.inks.accent);
         }
         let (cx, cy) = (rect[0] + 25.0, y + h / 2.0);
         match spot {
@@ -734,14 +752,14 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     // typing it shows the digits with a cursor, so it needs no line of help.
     let typing = view.typing.as_deref();
     if ui.over(number) || typing.is_some() {
-        ui.fill(number, 12.0, ui.inks.line);
+        ui.fill(number, RADIUS.medium, ui.inks.line);
     }
     let edge = if typing.is_some() {
         ui.inks.accent
     } else {
         ui.inks.line
     };
-    ui.outline(number, 12.0, edge, 2.0);
+    ui.outline(number, RADIUS.medium, edge, 2.0);
     let tempo = match typing {
         Some(typed) => format!("{typed}_"),
         None if view.tempo.fract().abs() < 0.05 => format!("{:.0}", view.tempo),
@@ -774,9 +792,9 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
 fn zoom_button(ui: &mut Ui, rect: [f32; 4]) {
     let [x, y, w, h] = rect;
     if ui.over(rect) {
-        ui.fill(rect, 12.0, ui.inks.line);
+        ui.fill(rect, RADIUS.medium, ui.inks.line);
     }
-    ui.outline(rect, 12.0, ui.inks.dim, 2.0);
+    ui.outline(rect, RADIUS.medium, ui.inks.dim, 2.0);
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     let (reach, arm) = (3.5, 6.5);
     let ink = ui.inks.ink;

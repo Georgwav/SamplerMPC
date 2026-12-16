@@ -148,7 +148,7 @@ fn pad_picker(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 }
 
 fn card_at(ui: &mut Ui, card: &Card, number: usize, rect: [f32; 4]) {
-    ui.outline(rect, 14.0, ui.inks.line, 1.5);
+    ui.outline(rect, RADIUS.medium, ui.inks.line, 1.5);
     let [cx, cy, cw, ch] = rect;
     ui.caption(&card.name.to_uppercase(), cx + 14.0, cy + 20.0, cw - 28.0);
     let rows = card.controls.len().max(3) as f32;
@@ -175,7 +175,7 @@ impl Ui {
         let ink = if live {
             self.face(rect, false)
         } else {
-            self.outline(rect, 6.0, self.inks.line, 1.5);
+            self.outline(rect, RADIUS.small, self.inks.line, 1.5);
             self.inks.line
         };
         let [x, y, w, h] = rect;
@@ -240,17 +240,17 @@ impl Ui {
         let count = control.options.len();
         let each = w / count as f32;
         let chosen = control.at();
-        self.outline(rect, 6.0, self.inks.line, 1.5);
+        self.outline(rect, RADIUS.small, self.inks.line, 1.5);
         for (pick, option) in control.options.iter().enumerate() {
             let cell = [x + pick as f32 * each, y, each, h];
             let ink = if !control.live {
                 self.inks.line
             } else if pick == chosen {
-                self.fill(cell, 6.0, self.inks.ink);
+                self.fill(cell, RADIUS.small, self.inks.ink);
                 self.inks.back
             } else {
                 if self.over(cell) {
-                    self.fill(cell, 6.0, self.inks.tile);
+                    self.fill(cell, RADIUS.small, self.inks.tile);
                 }
                 self.inks.ink
             };
@@ -320,7 +320,7 @@ impl Ui {
         let live = control.live;
         let over = live && self.over(rect);
         let color = if live {
-            dial_color(color)
+            dial_color(color, self.inks.light)
         } else {
             self.inks.line
         };

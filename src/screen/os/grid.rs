@@ -62,11 +62,13 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             mix(ui.inks.back, ui.inks.accent, 0.3),
         );
     }
+    let light = ui.inks.light;
     let row_color = |index: usize| {
         pad_color(
             keys.map_or(view.pads.get(index).map_or(0, |pad| pad.color), |keys| {
                 keys.color
             }),
+            light,
         )
     };
     for (index, hits) in grid.hits.iter().enumerate().take(16) {
@@ -300,18 +302,18 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
 /// Pads or Notes as two halves of one key: the half shown is filled in, the other one switches.
 fn switch(ui: &mut Ui, rect: [f32; 4], notes: bool) {
     let [x, y, w, h] = rect;
-    ui.outline(rect, 12.0, ui.inks.line, 2.0);
+    ui.outline(rect, RADIUS.medium, ui.inks.line, 2.0);
     let half = w / 2.0;
     for (index, name) in ["Pads", "Notes"].into_iter().enumerate() {
         let side = [x + half * index as f32, y, half, h];
         let on = (index == 1) == notes;
         let inner = [side[0] + 3.0, y + 3.0, half - 6.0, h - 6.0];
         let ink = if on {
-            ui.fill(inner, 9.0, ui.inks.ink);
+            ui.fill(inner, RADIUS.medium - 3.0, ui.inks.ink);
             ui.inks.back
         } else {
             if ui.over(side) {
-                ui.fill(inner, 9.0, ui.inks.line);
+                ui.fill(inner, RADIUS.medium - 3.0, ui.inks.line);
             }
             ui.hit(side, Spot::Notes);
             ui.inks.ink
@@ -343,7 +345,7 @@ fn step_key(ui: &mut Ui, rect: [f32; 4], words: &str, enabled: bool, spot: Spot)
         ui.button(rect, words, false, spot);
     } else {
         let faint = mix(ui.inks.line, ui.inks.back, 0.4);
-        ui.outline(rect, 12.0, faint, 2.0);
+        ui.outline(rect, RADIUS.medium, faint, 2.0);
         ui.label(words, rect, 15.0, mix(ui.inks.dim, ui.inks.back, 0.5));
     }
 }
@@ -354,7 +356,7 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
     let grid = &view.grid;
     let [lx, ly, lw, lh] = lane;
     let step_w = lw / grid.steps.max(1) as f32;
-    ui.outline(lane, 8.0, ui.inks.line, 1.5);
+    ui.outline(lane, RADIUS.medium, ui.inks.line, 1.5);
     ui.caption("HOW HARD", x, ly + 14.0, names - 12.0);
     ui.text(
         &view.chosen.label,
@@ -365,10 +367,13 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
         0.0,
         names - 12.0,
     );
-    let color = pad_color(match &grid.keys {
-        Some(keys) => keys.color,
-        None => view.pad.map_or(0, |pad| view.pads[pad].color),
-    });
+    let color = pad_color(
+        match &grid.keys {
+            Some(keys) => keys.color,
+            None => view.pad.map_or(0, |pad| view.pads[pad].color),
+        },
+        ui.inks.light,
+    );
     let spot = Spot::Lane {
         from: grid.from,
         steps: grid.steps,

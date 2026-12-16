@@ -423,7 +423,11 @@ impl ApplicationHandler<Event> for Desk {
 impl Desk {
     fn menu(&mut self, events: &ActiveEventLoop, action: Action) {
         match action {
-            Action::NewProject => self.app.choose_project(0),
+            Action::NewProject => {
+                self.app.choose_project(0);
+                self.app.open_project_sheet(true);
+            }
+            Action::ProjectSheet => self.app.open_project_sheet(false),
             Action::OpenProject(row) => self.app.choose_project(row),
             Action::AddSounds => self.choose_file(),
             Action::Save => {

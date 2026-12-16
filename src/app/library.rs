@@ -140,6 +140,54 @@ impl App {
         self.say(format!("The project is called {new}"));
     }
 
+    /// Copies the project, sounds and all, and opens the copy.
+    pub fn duplicate_project(&mut self) {
+        if self.splitting.is_some() || self.exporting() {
+            return self.say("Copy it once the split or export is done");
+        }
+        self.save();
+        let copy = store::free_name(&self.home, &format!("{} copy", self.project.name), "");
+        if let Err(error) = store::copy(&self.folder, &copy) {
+            let _ = std::fs::remove_dir_all(&copy);
+            return self.say(format!("Not copied: {error}"));
+        }
+        let name = copy
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut project = self.project.clone();
+        project.name = name;
+        self.open_project(copy, project);
+    }
+
+    /// Moves the project's folder to the Trash, and opens the one changed before it.
+    pub(super) fn trash_project(&mut self) {
+        if self.splitting.is_some() || self.exporting() {
+            return self.say("Throw it away once the split or export is done");
+        }
+        let name = self.project.name.clone();
+        if let Err(error) = store::trash(&self.folder) {
+            return self.say(format!("Not moved to the Trash: {error}"));
+        }
+        let next = store::latest(&self.home).and_then(|folder| {
+            let project = store::load(&folder).ok()?;
+            Some((folder, project))
+        });
+        let (folder, project) = next.unwrap_or_else(|| {
+            let folder = store::free_name(&self.home, "Beat", "");
+            let project = fresh(&folder);
+            (folder, project)
+        });
+        // So opening the next one saves nothing back into the thrown-away folder.
+        (self.folder, self.project) = (folder.clone(), project.clone());
+        self.open_project(folder, project);
+        self.say(format!(
+            "{name} is in the Trash. {} is open",
+            self.project.name
+        ));
+    }
+
     // ---------- missing files ----------
 
     /// Notes which sounds have no file where the project says, so they can be found again.

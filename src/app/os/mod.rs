@@ -6,6 +6,7 @@ mod grid;
 mod main;
 pub(super) mod mixer;
 mod program;
+mod project;
 mod sample;
 mod sounds;
 
@@ -17,7 +18,9 @@ use grid::KEY_HELD;
 use super::{App, Key, Recording, Screen};
 use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
-use crate::screen::os::{Chosen, Hit, Knob, PadCell, Sequence, Spot, Tab, TrackRow, Value, View};
+use crate::screen::os::{
+    Chosen, Hit, Knob, PadCell, ProjectSpot, Sequence, Spot, Tab, TrackRow, Value, View,
+};
 
 /// How long a hit stays lit on the pads, in seconds.
 const GLOW: f32 = 0.35;
@@ -199,6 +202,7 @@ impl App {
                 Default::default()
             },
             export: self.os_export(),
+            project: self.os_project(),
         }
     }
 
@@ -216,10 +220,14 @@ impl App {
     pub fn os_press(&mut self, hit: Hit, (x, y): (f32, f32)) -> Ask {
         self.changed = true;
         // A press anywhere else keeps what was typed, as a field does.
-        if self.text.is_some() && !matches!(hit.spot, Spot::Search | Spot::Rename) {
+        let typing_here = matches!(
+            hit.spot,
+            Spot::Search | Spot::Rename | Spot::Project(ProjectSpot::Name)
+        );
+        if self.text.is_some() && !typing_here {
             self.finish_typing();
         }
-        if self.export_press(hit) || self.tab_press(hit, (x, y), true) {
+        if self.project_press(hit) || self.export_press(hit) || self.tab_press(hit, (x, y), true) {
             return Ask::Nothing;
         }
         match hit.spot {

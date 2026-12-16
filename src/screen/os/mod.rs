@@ -16,6 +16,7 @@ mod grid;
 mod main;
 mod mixer;
 mod program;
+mod project;
 mod sample;
 mod sounds;
 
@@ -24,6 +25,7 @@ pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_words};
 pub use main::pad_velocity;
 pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
+pub use project::{ProjectSpot, ProjectView};
 pub use sample::Sample;
 pub use sounds::{Browser, SoundRow};
 
@@ -104,6 +106,8 @@ pub struct View {
     pub browser: Browser,
     /// The export sheet, over everything, while it is open.
     pub export: Option<ExportView>,
+    /// The project sheet, over everything, while it is open.
+    pub project: Option<ProjectView>,
 }
 
 /// One value on a card, set by dragging along it.
@@ -272,6 +276,7 @@ pub enum Spot {
     /// Choose where the chosen sound's missing file is now.
     FindFile,
     Export(ExportSpot),
+    Project(ProjectSpot),
     /// The search field over the sounds, and the key that empties it.
     Search,
     SearchClear,
@@ -689,6 +694,9 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     status(&mut ui, view, wide, tall);
     if let Some(export) = &view.export {
         export::sheet(&mut ui, export, wide, tall);
+    }
+    if let Some(project) = &view.project {
+        project::sheet(&mut ui, project, wide, tall);
     }
     (ui.canvas.pixels.take(), ui.hits)
 }

@@ -402,6 +402,26 @@ fn a_missing_file_is_noticed_and_found_again() {
 }
 
 #[test]
+fn a_project_is_renamed_and_copied_with_its_folder() {
+    use samplermpc::app::TextKey;
+    let mut player = Player::new("rename");
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(3, 100);
+    player.app.open_project_sheet(true);
+    player.app.type_text(TextKey::Text("Night drive".into()));
+    player.app.type_text(TextKey::Done);
+    assert_eq!(player.app.project.name, "Night drive");
+    assert!(player.home.join("Night drive/project.json").is_file());
+    assert!(!player.home.join("Beat").exists());
+    let events = player.events();
+    player.app.duplicate_project();
+    assert_eq!(player.app.project.name, "Night drive copy");
+    assert_eq!(player.events(), events);
+    assert!(player.home.join("Night drive copy/project.json").is_file());
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn export_writes_the_mix_and_every_pad() {
     let mut player = Player::new("export");
     player.tap(0);

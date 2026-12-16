@@ -210,6 +210,8 @@ pub struct App {
     missing: HashSet<SoundId>,
     /// Words being typed, and what they go into.
     text: Option<(Field, String)>,
+    /// The project sheet, while it is open: whether Move to Trash has been pressed once.
+    project_sheet: Option<bool>,
     /// What the Sounds tab is filtered by.
     search: String,
     /// The export sheet and what it is set to.
@@ -362,6 +364,7 @@ impl App {
             export_choice: os::ExportChoice::default(),
             text: None,
             search: String::new(),
+            project_sheet: None,
             clips: HashMap::new(),
             asked: HashSet::new(),
             last: HashMap::new(),

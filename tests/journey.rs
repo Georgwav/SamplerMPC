@@ -449,11 +449,14 @@ fn the_extra_keys_do_their_jobs() {
     assert_eq!(player.app.selection.sequence, 1);
     player.app.press(Key::Seq);
     assert_eq!(player.app.selection.sequence, 0);
-    // Click and copy light while on.
-    player.app.press(Key::Click);
+    // The click is on from the start, so a first recording has a beat to follow; it and
+    // copy light while on.
+    assert!(lit(&player, "led-click"));
     player.app.press(Key::Copy);
     assert!(lit(&player, "led-click") && lit(&player, "led-copy"));
     player.app.press(Key::Copy);
+    player.app.press(Key::Click);
+    assert!(!lit(&player, "led-click"));
     // The XY pad moves the master filter and echo while held, then lets them go.
     player.app.press(Key::Fx);
     player.app.press_pad(15, 100);

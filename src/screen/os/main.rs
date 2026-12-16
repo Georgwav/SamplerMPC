@@ -270,8 +270,15 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             size_name,
             ink,
             0.0,
-            pw - 20.0,
+            pw - 20.0 - (size * 0.2).clamp(18.0, 24.0),
         );
+        // The computer key that plays it, as a small key in the corner.
+        if let Some((_, key)) = crate::keys::PADS.get(index) {
+            let cap = (size * 0.2).clamp(18.0, 24.0);
+            let rect = [px + pw - cap - 8.0, py + ph - cap - 8.0, cap, cap];
+            ui.outline(rect, 6.0, ui.inks.line, 1.5);
+            ui.label(key, rect, cap * 0.55, ui.inks.dim);
+        }
         ui.hit(rect, Spot::Pad(index));
     }
 }

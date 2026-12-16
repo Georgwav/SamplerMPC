@@ -35,7 +35,7 @@ pub use song::{SongPart, SongView};
 pub use sounds::{Browser, SoundRow};
 
 use grid::grid_page;
-use kit::{KEY_TEXT, key_radius};
+use kit::{KEY_H, KEY_TEXT, key_radius};
 use main::main_page;
 use mixer::mixer_page;
 use program::program_page;
@@ -811,7 +811,7 @@ fn xy_card(ui: &mut Ui, [filter, echo]: [f32; 2], [x, y, w, h]: [f32; 4]) {
     ui.outline(card, RADIUS.medium, ui.inks.accent, 2.0);
     ui.hit(card, Spot::XyCard);
     ui.caption("FX PADS", cx + 14.0, cy + 22.0, cw - 80.0);
-    let done = [cx + cw - 64.0, cy + 8.0, 52.0, 22.0];
+    let done = [cx + cw - 64.0, cy + 8.0, 52.0, KEY_H.small];
     if ui.over(done) {
         ui.fill(done, RADIUS.small, ui.inks.line);
     }
@@ -927,7 +927,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         x += width + 24.0 * fit;
     }
     // From the right: the zoom button that leads back, the transport, then the tempo.
-    let (y, h) = (12.0, 42.0);
+    let (y, h) = (12.0, KEY_H.large);
     let mut right = wide - EDGE;
     let close = [right - h, y, h, h];
     zoom_button(ui, close);

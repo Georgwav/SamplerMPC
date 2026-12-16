@@ -88,7 +88,7 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         ("Delete", one.count > 1, Spot::DeleteSequence),
     ];
     for (index, (words, enabled, spot)) in keys.into_iter().enumerate() {
-        let rect = [x + index as f32 * (third + GAP), top, third, 30.0];
+        let rect = [x + index as f32 * (third + GAP), top, third, KEY_H.medium];
         if enabled {
             ui.button(rect, words, naming && index == 0, spot);
         } else {
@@ -103,21 +103,26 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     ui.caption("LENGTH", x, top + 10.0, half);
     ui.caption("METER", x + half + GAP, top + 10.0, half);
     top += 18.0;
-    ui.button([x, top, 34.0, 36.0], "-", false, Spot::Bars(-1));
+    ui.button([x, top, 34.0, KEY_H.medium], "-", false, Spot::Bars(-1));
     let bars = match one.bars {
         Some(1) => "1 bar".to_owned(),
         Some(bars) => format!("{bars} bars"),
         None => "Free".to_owned(),
     };
-    ui.label(&bars, [x + 34.0, top, half - 68.0, 36.0], 15.0, ui.inks.ink);
+    ui.label(
+        &bars,
+        [x + 34.0, top, half - 68.0, KEY_H.medium],
+        15.0,
+        ui.inks.ink,
+    );
     ui.button(
-        [x + half - 34.0, top, 34.0, 36.0],
+        [x + half - 34.0, top, 34.0, KEY_H.medium],
         "+",
         false,
         Spot::Bars(1),
     );
     ui.button(
-        [x + half + GAP, top, half, 36.0],
+        [x + half + GAP, top, half, KEY_H.medium],
         &format!("{}/{}", one.meter.0, one.meter.1),
         false,
         Spot::Meter,
@@ -142,14 +147,14 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         if top + 36.0 > y + h {
             break;
         }
-        let rect = [x, top, w - 62.0, 36.0];
+        let rect = [x, top, w - 62.0, KEY_H.medium];
         let ink = ui.face(rect, index == view.track);
         ui.text(&track.name, x + 12.0, top + 23.5, 15.0, ink, 0.0, w * 0.45);
         let hits = format!("{} hits", track.hits);
         ui.text(&hits, x + w - 74.0, top + 23.5, 12.5, ink, 1.0, w * 0.3);
         ui.hit(rect, Spot::Track(index));
         ui.button(
-            [x + w - 56.0, top, 56.0, 36.0],
+            [x + w - 56.0, top, 56.0, KEY_H.medium],
             "Mute",
             track.mute,
             Spot::TrackMute(index),
@@ -173,20 +178,16 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     );
     if !chosen.used {
         // An empty pad offers the one thing to do with it.
+        let keys = ui.empty_state(
+            [x, y + 52.0, w],
+            "No sound yet",
+            "Choose one, or drop a file on the pad",
+        );
         ui.button(
-            [x, y + 58.0, w, 40.0],
+            [x, keys, w, KEY_H.medium],
             "Choose a sound",
             false,
             Spot::Tab(Tab::Sounds),
-        );
-        ui.text(
-            "or drop a file on the pad",
-            x + w / 2.0,
-            y + 120.0,
-            13.0,
-            ui.inks.dim,
-            0.5,
-            w,
         );
         return;
     }
@@ -231,9 +232,13 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         .iter()
         .position(|mode| *mode == chosen.mode)
         .unwrap_or(0);
-    ui.segments([x, top, w, 36.0], &modes, at, (true, 15.0), |index| {
-        Some(Spot::Mode(index))
-    });
+    ui.segments(
+        [x, top, w, KEY_H.medium],
+        &modes,
+        at,
+        (true, 15.0),
+        |index| Some(Spot::Mode(index)),
+    );
     top += 36.0 + 12.0;
     // Whether it is heard at all: a switch of its own, not a fourth way to play.
     if top + 54.0 > y + h {
@@ -246,7 +251,7 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     } else {
         "Mute this pad"
     };
-    ui.button([x, top, w, 36.0], words, chosen.mute, Spot::Mute);
+    ui.button([x, top, w, KEY_H.medium], words, chosen.mute, Spot::Mute);
 }
 
 /// The sixteen pads of a bank, with the bank keys above.
@@ -258,7 +263,12 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let left = x + (w - wide) / 2.0;
     let bank_wide = (wide - 7.0 * 5.0) / 8.0;
     for bank in 0..8 {
-        let rect = [left + bank as f32 * (bank_wide + 5.0), y, bank_wide, 34.0];
+        let rect = [
+            left + bank as f32 * (bank_wide + 5.0),
+            y,
+            bank_wide,
+            KEY_H.medium,
+        ];
         ui.bank_key(rect, bank, view);
     }
     let top = y + 36.0 + GAP;

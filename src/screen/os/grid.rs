@@ -78,8 +78,7 @@ pub struct Keys {
 }
 
 /// The row of keys above the grid: a caption over each group, as on the Main tab.
-const HEAD: f32 = 52.0;
-const KEY: f32 = 34.0;
+const HEAD: f32 = 54.0;
 /// The edit row under it: the snap, then keys for the selected pad's hits.
 const TOOLS: f32 = 30.0;
 
@@ -339,7 +338,7 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     let switch_w = if narrow { 112.0 } else { 136.0 };
     ui.caption("ROWS", x, caption, switch_w);
     ui.segments(
-        [x, top, switch_w, KEY],
+        [x, top, switch_w, KEY_H.medium],
         &["Pads", "Notes"],
         usize::from(grid.keys.is_some()),
         (true, 14.0),
@@ -348,7 +347,7 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     let left = x + switch_w + GAP;
     // From the right: the length, then the bars shown.
     let right = x + w;
-    let length = [right - 152.0, top, 152.0, KEY];
+    let length = [right - 152.0, top, 152.0, KEY_H.medium];
     ui.caption("LENGTH", length[0], caption, length[2]);
     let bars = view.sequence.bars;
     let words = match bars {
@@ -365,7 +364,7 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     );
     // Swing, between a key for less and one for more; the off-beat hits lean later with it.
     let swing_w = if narrow { 112.0 } else { 136.0 };
-    let swing = [length[0] - GAP - swing_w, top, swing_w, KEY];
+    let swing = [length[0] - GAP - swing_w, top, swing_w, KEY_H.medium];
     ui.caption("SWING", swing[0], caption, swing_w);
     stepper(
         ui,
@@ -379,7 +378,7 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
         let first = grid.from / grid.bar + 1;
         let last = (grid.from + grid.steps).div_ceil(grid.bar);
         let wide = if narrow { 72.0 } else { 152.0 };
-        let shown = [end - wide, top, wide, KEY];
+        let shown = [end - wide, top, wide, KEY_H.medium];
         ui.caption("BARS SHOWN", shown[0], caption, wide);
         let words = if narrow {
             String::new()
@@ -400,7 +399,7 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     match &grid.keys {
         Some(keys) => {
             // The octave shown, lowest to highest note, with a key either side to move it.
-            let octave = [left, top, 34.0 * 2.0 + 104.0, KEY];
+            let octave = [left, top, 34.0 * 2.0 + 104.0, KEY_H.medium];
             ui.caption("NOTES SHOWN", left, caption, octave[2]);
             let range = match (keys.names.last(), keys.names.first()) {
                 (Some(low), Some(high)) => format!("{low}–{high}"),
@@ -416,9 +415,9 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
         }
         None => {
             ui.caption("BANK", left, caption, 60.0);
-            let each = ((end - left) / 8.0 - 4.0).clamp(16.0, KEY);
+            let each = ((end - left) / 8.0 - 4.0).clamp(16.0, KEY_H.medium);
             for bank in 0..8 {
-                let rect = [left + bank as f32 * (each + 4.0), top, each, KEY];
+                let rect = [left + bank as f32 * (each + 4.0), top, each, KEY_H.medium];
                 ui.bank_key(rect, bank, view);
             }
         }

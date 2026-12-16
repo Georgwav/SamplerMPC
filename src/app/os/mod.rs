@@ -117,7 +117,8 @@ impl App {
                 Tab::Main => "Click a pad to play it, higher up is harder. Click BPM to drag the tempo",
                 Tab::Grid if self.os_notes.is_some() => "Click a square to add a note. Click a key at the left to hear it",
                 Tab::Grid => "Click a square to add a hit, drag to paint several. Notes shows one pad as a piano roll",
-                Tab::Sample => "Drag S and E to trim. Click the wave to hear that part",
+                // The Sample tab's grips, shading and play marks say it themselves.
+                Tab::Sample => "",
                 Tab::Program => "Drag any value. Notes and Timing work for every pad",
                 Tab::Mixer => "Drag a fader up or down. M mutes a pad, S plays only that one",
                 Tab::Sounds => "Click a sound to hear it, then put it on a pad",

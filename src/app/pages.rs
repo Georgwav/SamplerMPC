@@ -59,6 +59,11 @@ pub(super) fn dial(name: &'static str, value: impl Into<String>, share: f64) -> 
     }
 }
 
+/// A bank's letter, A to H.
+fn bank_letter(bank: usize) -> char {
+    char::from(b'A' + bank as u8)
+}
+
 pub(super) fn percent(share: f32) -> String {
     format!("{:.0}%", share * 100.0)
 }
@@ -91,6 +96,7 @@ impl App {
     // ---------- what the screen shows ----------
 
     pub fn page(&mut self) -> Page {
+        let steps_hint: String;
         let (title, body, hint) = match self.screen {
             Screen::Home => self.home(),
             Screen::Sounds => (
@@ -190,20 +196,27 @@ impl App {
                 let steps = self.step_levels();
                 let now = self.playing().then(|| self.step_now());
                 let from = bar * per;
+                let bars = steps.len().div_ceil(per);
                 let body = Body::Steps {
                     steps: steps.iter().skip(from).take(per).copied().collect(),
                     at: self.row - from,
                     now: now.and_then(|now| now.checked_sub(from)),
                 };
-                (
-                    "STEPS".into(),
-                    body,
-                    if self.step().is_some() {
-                        "Push SELECT or its pad to take it away. SHIFT + push: snap this pad's hits"
-                    } else {
-                        "Push SELECT or press its pad to add a hit here"
-                    },
-                )
+                // The pads are this bar's steps; SELECT turns on past the last into the next bar.
+                steps_hint = if self.shift {
+                    "Press a pad to pick its sound. Push SELECT: snap its hits".into()
+                } else if self.step().is_some() {
+                    "Push SELECT or its pad to take the hit away. SHIFT + pad picks the sound"
+                        .into()
+                } else if bars > 1 {
+                    let other = if bar + 1 < bars { bar + 2 } else { bar };
+                    format!(
+                        "Pads 1-{per} are the steps. SHIFT + pad: sound. Turn SELECT to bar {other}"
+                    )
+                } else {
+                    format!("Pads 1-{per} are the steps. SHIFT + pad picks the sound")
+                };
+                ("STEPS".into(), body, steps_hint.as_str())
             }
             Screen::Mix => {
                 let from = self.bank * PADS_PER_BANK;
@@ -237,7 +250,7 @@ impl App {
                     ),
                     None => (
                         format!("{} BPM", bpm_words(sequence.tempo)),
-                        "SELECT to type a BPM, arrows to step it (SHIFT for tenths), or TAP in time",
+                        "Turn SELECT to change it (SHIFT: tenths), or press TAP TEMPO in time",
                     ),
                 };
                 ("TEMPO".into(), Body::Words { big, small }, hint)
@@ -264,7 +277,7 @@ impl App {
                 (
                     "SONG".into(),
                     Body::List { rows, at: self.row },
-                    "PLAY plays the song. Export and Beats are the last rows",
+                    "PLAY plays the song. Saved as you go; Export is a row below",
                 )
             }
             Screen::Beats => {
@@ -284,6 +297,23 @@ impl App {
                 )
             }
         };
+        // FX PADS takes the pads from every page, so it takes the screen too.
+        let (title, body, hint) = if self.xy {
+            let [filter, echo, _] = self.master_dials();
+            let big = if self.xy_held.is_empty() {
+                "Hold a pad".to_owned()
+            } else {
+                format!("Filter {}, echo {}", filter.value, echo.value)
+            };
+            let body = Body::Words {
+                big,
+                small: "Left to right: the filter. Higher up: more echo".into(),
+            };
+            let hint = "Let go and it springs back. FX PADS again: the pads play";
+            ("FX PADS".to_owned(), body, hint)
+        } else {
+            (title, body, hint)
+        };
         let hint = match (&self.message, self.recording) {
             (Some((message, _)), _) => message.clone(),
             _ if let Some(help) = &self.help => help.clone(),
@@ -301,8 +331,12 @@ impl App {
             _ if self.erase => "Press a pad to erase its hits".into(),
             _ => hint.into(),
         };
-        let bank = char::from(b'A' + (self.selection.pad / PADS_PER_BANK) as u8);
-        let subject = self.subject();
+        let bank = bank_letter(self.selection.pad / PADS_PER_BANK);
+        let subject = if self.xy {
+            String::new()
+        } else {
+            self.subject()
+        };
         Page {
             title,
             subject,
@@ -340,7 +374,11 @@ impl App {
                 1 => "1 part".into(),
                 parts => format!("{parts} parts"),
             },
-            Screen::Steps => format!("{}, bar {}", self.name(), self.row / self.bar_steps() + 1),
+            Screen::Steps => {
+                let per = self.bar_steps();
+                let bars = self.step_levels().len().div_ceil(per);
+                format!("{}, bar {} of {bars}", self.name(), self.row / per + 1)
+            }
             Screen::Sounds => self.sounds_subject(),
             Screen::Export | Screen::Beats => String::new(),
             Screen::Pad | Screen::Mix => self.name(),
@@ -390,7 +428,7 @@ impl App {
     fn nothing(&self) -> Body {
         Body::Words {
             big: "Nothing here yet".into(),
-            small: "Drop a sound on the device".into(),
+            small: "SOUNDS puts one on this pad".into(),
         }
     }
 
@@ -443,6 +481,13 @@ impl App {
             };
             return (self.name(), body, "Keep playing. Push SELECT to cancel");
         }
+        let hint = match self.can_split() {
+            Some(_) => "Push SELECT to split it into vocals, drums, bass and music",
+            None => "Play the pads. STEPS builds a beat, PLAY plays it",
+        };
+        if let Some(bank) = self.empty_bank() {
+            return (format!("BANK {bank}"), self.empty_bank_body(bank), hint);
+        }
         let body = match self.wave(false) {
             Some(peaks) => Body::Wave {
                 peaks,
@@ -451,12 +496,28 @@ impl App {
             },
             None => self.nothing(),
         };
-        let hint = match self.can_split() {
-            Some(_) => "Push SELECT to split it into vocals, drums, bass and music",
-            // The pads, and the BPM that lights up under the pointer, say it themselves.
-            None => "",
-        };
         (self.name(), body, hint)
+    }
+
+    /// The letter of the bank the pads are on, when none of its pads has a sound but another
+    /// bank's does: a bank of empty pads, not a project with nothing in it.
+    fn empty_bank(&self) -> Option<char> {
+        let from = self.bank * PADS_PER_BANK;
+        let pads = self.pads();
+        let empty = |pad: &Pad| pad.layers.is_empty();
+        let here = pads.get(from..from + PADS_PER_BANK)?;
+        (here.iter().all(empty) && !pads.iter().all(empty)).then(|| bank_letter(self.bank))
+    }
+
+    fn empty_bank_body(&self, bank: char) -> Body {
+        Body::Words {
+            big: format!("Bank {bank} is empty"),
+            small: format!(
+                "BANK goes on to {}, SHIFT + BANK back to {}",
+                bank_letter((self.bank + 1) % 8),
+                bank_letter((self.bank + 7) % 8)
+            ),
+        }
     }
 
     /// How far into its sound the selected pad has played.
@@ -546,7 +607,7 @@ impl App {
     /// Where a push puts the sound under SELECT, so the page says it before you push.
     fn sounds_subject(&self) -> String {
         let label = |pad: usize| {
-            let bank = char::from(b'A' + (pad / PADS_PER_BANK) as u8);
+            let bank = bank_letter(pad / PADS_PER_BANK);
             format!("{bank}{:02}", pad % PADS_PER_BANK + 1)
         };
         let count = self.project.sounds.len();
@@ -848,7 +909,14 @@ impl App {
             }
             Screen::Master => self.master_row_dials(),
             Screen::Notes => self.notes_dials(),
-            Screen::Repeat => self.repeat_dials(),
+            Screen::Repeat => {
+                let mut dials = self.repeat_dials();
+                // The touch screen's words for letting go are too long for a knob.
+                if dials[1].value != "-" {
+                    dials[1].value = if self.latch { "Goes on" } else { "Stops" }.into();
+                }
+                dials
+            }
             Screen::Chop => self.chop_dials(),
             Screen::Pad if self.row == PAD_PAGES.len() => self.feel_dials(),
             Screen::Steps if !self.shift && self.scale.is_some() => self.note_step_dials(),
@@ -1423,6 +1491,11 @@ impl App {
 
     pub fn turn_select(&mut self, steps: i32) {
         self.changed = true;
+        if self.screen == Screen::Tempo {
+            // SELECT steps the tempo here, a beat a click; SHIFT makes it a tenth.
+            self.typing_tempo = None;
+            return self.step_tempo(steps, self.shift);
+        }
         if self.count() == 0 {
             let from = self.bank * PADS_PER_BANK;
             let pad = (self.selection.pad - from) as i32 + steps;

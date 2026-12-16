@@ -708,8 +708,12 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
                     },
                     Some(if over(index) { 6.0 } else { 3.0 }),
                 );
+                // The step's number in the corner, as printed on its pad; the hit stays below it.
+                let number = if *at == index { inks.ink } else { inks.dim };
+                let label = (index + 1).to_string();
+                canvas.text(&label, (x + 14.0, y + 32.0), 26.0, number, 0.0, w - 28.0);
                 if *level > 0.0 {
-                    let tall = (h - 14.0) * (0.25 + 0.75 * level);
+                    let tall = (h - 44.0) * (0.25 + 0.75 * level);
                     let fill = [x + 7.0, y + h - 7.0 - tall, w - 14.0, tall];
                     canvas.rounded(fill, 9.0, inks.ink, None);
                 }

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use super::master::{Chain, Echo, Master};
+use super::master::{Chain, Echo, Limiter, Master};
 use crate::project::model::{LayerPick, PADS, PadMode};
 
 pub type Frame = [f32; 2];
@@ -214,6 +214,7 @@ pub struct Engine {
     luck: u32,
     touches: Vec<(Arc<Clip>, usize)>,
     master: Chain,
+    limiter: Limiter,
     /// What the pads send to the echo, and the echo itself.
     bus: Vec<Frame>,
     echo: Echo,
@@ -308,6 +309,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         luck: 1,
         touches: Vec::with_capacity(TOUCHES),
         master: Chain::new(rate as f32),
+        limiter: Limiter::new(rate as f32),
         bus: vec![[0.0; 2]; BUS],
         echo: Echo::new(rate as f32),
         listening: false,
@@ -358,6 +360,7 @@ impl Engine {
             }
         }
         self.master.process(output);
+        self.limiter.process(output);
         if self.listening {
             for frame in &*output {
                 let _ = self.heard.push(frame.map(soft_clip));
@@ -847,7 +850,7 @@ impl Voice {
     }
 }
 
-/// Untouched up to 0.8, then rounded off: loud hits never crack, and nothing is delayed.
+/// Untouched up to 0.8, then rounded off, so whatever gets past the limiter never cracks.
 fn soft_clip(x: f32) -> f32 {
     const KNEE: f32 = 0.8;
     if x.abs() <= KNEE {

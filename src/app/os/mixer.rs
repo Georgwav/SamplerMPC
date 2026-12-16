@@ -93,4 +93,14 @@ mod tests {
         app.os_press(solo, middle(solo));
         assert_eq!(app.solo, Some(3));
     }
+
+    #[test]
+    fn mute_says_what_it_does_so_the_mixer_needs_no_hint() {
+        let mut app = app();
+        let mute = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripMute(2));
+        app.os_press(mute, middle(mute));
+        assert_eq!(app.selection.pad, 2);
+        assert!(app.pad().is_some_and(|pad| pad.mute));
+        assert!(app.os_view().hint.is_empty());
+    }
 }

@@ -20,10 +20,30 @@ APP         native, 17 MB, silent when idle
 
 <sub>Apple silicon, macOS 14+. On first open: System Settings › Privacy & Security › Open Anyway.</sub>
 
+### Windows
+
+Download [`SamplerMPC-windows-x64.zip`](../../releases/latest), extract it anywhere and open `SamplerMPC.exe`.
+
+<sub>Windows 10 or 11, 64-bit. On first open SmartScreen may warn: More info › Run anyway.</sub>
+
+### Linux
+
+Download [`SamplerMPC-linux-x86_64.tar.gz`](../../releases/latest), then:
+
+```sh
+tar xzf SamplerMPC-linux-x86_64.tar.gz
+cd SamplerMPC-linux-x86_64
+./samplermpc
+```
+
+<sub>x86_64, X11 or Wayland, sound through ALSA (PipeWire and PulseAudio included). `INSTALL.txt` inside adds it to the app menu.</sub>
+
 ### Build
 
 ```sh
 cargo run --release
 ```
+
+<sub>Rust stable. On Linux, first: `sudo apt install build-essential pkg-config libasound2-dev libssl-dev`. On Windows: the Visual Studio C++ build tools. ONNX Runtime is downloaded during the build.</sub>
 
 <sub>GPL-3.0-or-later. Based on BeatPad by Eckehart Röscheisen.</sub>

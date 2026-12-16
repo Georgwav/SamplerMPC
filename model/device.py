@@ -1214,9 +1214,34 @@ for o in list(bpy.context.scene.objects):
     if o.parent is None:
         o.location.z -= GROUND * M
 
+def bake_occlusion():
+    """Bakes how open the studio is to every vertex into its colour, so the app can shade the gaps
+    between caps, the wells round knobs and the sockets as a real object is shaded there."""
+    spec = MATERIAL["occlusion"]
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = spec["samples"]
+    world = bpy.data.worlds.new("bake")
+    world.light_settings.distance = spec["distance"]
+    scene.world = world
+    scene.render.bake.target = "VERTEX_COLORS"
+    # The cut-up body is spanned by long slivers, which would smear the bake, and the knobs' fine
+    # grip ridges would flicker dark and light: they stay unshaded.
+    skip = ("screen", "signature", "frame", "fader_plate", "port-gain")
+    meshes = [o for o in scene.objects if o.type == "MESH" and o.name not in skip and not o.name.startswith("knob-")]
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in meshes:
+        layer = o.data.color_attributes.new("occlusion", "FLOAT_COLOR", "POINT")
+        o.data.color_attributes.active_color = layer
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    bpy.ops.object.bake(type="AO")
+
+
 if not RENDER:
     finalize()
-    bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_apply=True, export_yup=True, export_extras=True, export_cameras=False, export_lights=False)
+    bake_occlusion()
+    bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_apply=True, export_yup=True, export_extras=True, export_cameras=False, export_lights=False, export_vertex_color="ACTIVE")
     sys.exit(0)
 
 # ---------- render (design previews only) ----------

@@ -409,6 +409,12 @@
       "clouds": 0.09,
       "mottle": 0.08
     },
+    "occlusion": {
+      "$comment": "Contact shade baked into the model's vertices: how dark the gaps between caps, the wells round knobs and the sockets get. distance: how far round a point is looked at for something blocking the studio, m; strength: how much of the bake the app shows, 0 to 1.",
+      "distance": 0.012,
+      "samples": 256,
+      "strength": 0.85
+    },
     "satin": {
       "roughness": 0.42,
       "metalness": 1

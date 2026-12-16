@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use glam::{Vec2, Vec3};
@@ -1301,12 +1301,25 @@ fn paint(
     config.desired_maximum_frame_latency = 1;
     surface.configure(&device, &config);
     let mut renderer = Renderer::new(device, queue, config.format, model);
-    for picture in pictures {
-        if let Some(screen) = &picture.screen {
-            renderer.show(screen);
+    let mut last: Option<Picture> = None;
+    loop {
+        // While the view holds still, its last picture is drawn again, a little finer each time.
+        let (mut picture, refine) = match last.take() {
+            Some(old) if !old.panel_on && renderer.refining() => match pictures.try_recv() {
+                Ok(picture) => (picture, false),
+                Err(TryRecvError::Empty) => (old, true),
+                Err(TryRecvError::Disconnected) => break,
+            },
+            _ => match pictures.recv() {
+                Ok(picture) => (picture, false),
+                Err(_) => break,
+            },
+        };
+        if let Some(screen) = picture.screen.take() {
+            renderer.show(&screen);
         }
-        if let Some(panel) = &picture.panel {
-            renderer.show_panel(picture.size, panel);
+        if let Some(panel) = picture.panel.take() {
+            renderer.show_panel(picture.size, &panel);
         }
         if (config.width, config.height) != picture.size {
             (config.width, config.height) = picture.size;
@@ -1336,9 +1349,10 @@ fn paint(
             // Hidden: go slowly until it shows again.
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
-        if proxy.send_event(Event::Painted).is_err() {
+        if !refine && proxy.send_event(Event::Painted).is_err() {
             break;
         }
+        last = Some(picture);
     }
     Ok(())
 }

@@ -32,13 +32,18 @@ struct Surface {
   @location(2) uv: vec2f,
   @location(3) local: vec3f,
   @location(4) @interpolate(flat) ids: u32,
+  /// How open the studio is to this point: 1 out in the open, less down in gaps and wells.
+  @location(5) open: f32,
 }
 
 @vertex fn device_vertex(@location(0) position: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,
-                         @builtin(instance_index) ids: u32) -> Surface {
+                         @location(3) occlusion: f32, @builtin(instance_index) ids: u32) -> Surface {
   let world = parts[ids >> 8u].world * vec4f(position, 1.0);
   let turned = (parts[ids >> 8u].world * vec4f(normal, 0.0)).xyz;
-  return Surface(scene.view * world, world.xyz, turned, uv, position, ids);
+  // Only on faces that do not look up: flat tops are spanned by long triangles, which would smear
+  // the bake, while sides and walls go down into the gaps where the shade belongs.
+  let side = 1.0 - smoothstep(0.5, 0.85, normal.y);
+  return Surface(scene.view * world, world.xyz, turned, uv, position, ids, mix(1.0, occlusion, OCCLUSION * side));
 }
 
 @vertex fn shadow_vertex(@location(0) position: vec3f, @builtin(instance_index) ids: u32) -> @builtin(position) vec4f {
@@ -48,7 +53,7 @@ struct Surface {
 @vertex fn table_vertex(@builtin(vertex_index) index: u32) -> Surface {
   let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0 - 1.0;
   let world = vec3f(corner.x * 4.0, 0.0, -corner.y * 4.0);
-  return Surface(scene.view * vec4f(world, 1.0), world, vec3f(0.0, 1.0, 0.0), world.xz, world, 0u);
+  return Surface(scene.view * vec4f(world, 1.0), world, vec3f(0.0, 1.0, 0.0), world.xz, world, 0u, 1.0);
 }
 
 fn hash3(p: vec3f) -> vec3f {
@@ -119,7 +124,7 @@ fn sunlight(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
   let at = scene.light * vec4f(world + normal * 0.0005, 1.0);
   let uv = at.xy * vec2f(0.5, -0.5) + 0.5;
   if (any(abs(at.xy) > vec2f(0.99))) { return 1.0; }
-  let turn = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) * 2.0 * PI;
+  let turn = (fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) + scene.eye.w * 0.618034) * 2.0 * PI;
   var lit = 0.0;
   for (var index = 0; index < 12; index++) {
     let angle = f32(index) * 2.39996323 + turn;
@@ -197,7 +202,7 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
     normal = normalize(normal + grain * GRAIN_STRENGTH * fine);
     rough = clamp(rough + grain.x * GRAIN_JITTER * fine, 0.05, 1.0);
   }
-  var light = shade(in.world, normal, color, metal, rough, material.coat, 1.0, in.clip.xy);
+  var light = shade(in.world, normal, color, metal, rough, material.coat, in.open, in.clip.xy);
   var glow = part.glow.rgb * part.glow.a;
   if (part.ring.w > 0.0) {
     let away = in.local.xz - part.ring.xy;

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app::pages::{PAD_PAGES, choice, share_of};
-use crate::app::{CHORDS, REPEATS, SCALES, TIMINGS};
+use crate::app::{CHORDS, REPEATS, ROOTS, SCALES, TIMINGS};
 use crate::audio::engine::{Arp, Command};
 use crate::project::model::PADS;
 use crate::screen::os::Card;
@@ -52,6 +52,7 @@ impl App {
             name: "Notes".into(),
             knobs: vec![
                 choose("Scale", &scales, self.scale.map_or(0, |scale| scale + 1)),
+                choose("Key", &ROOTS, self.root),
                 choose("Chords", &CHORD_NAMES, self.chords),
                 choose("Arpeggio", &arps, arp),
             ],
@@ -95,6 +96,11 @@ impl App {
                 self.levels = false;
             }
             (true, 1) => {
+                self.root = choice(share, ROOTS.len());
+                self.scale = self.scale.or(Some(0));
+                self.levels = false;
+            }
+            (true, 2) => {
                 self.chords = choice(share, CHORDS.len());
                 if self.chords > 0 {
                     self.scale = self.scale.or(Some(0));
@@ -143,17 +149,42 @@ mod tests {
         let mut app = app();
         let cards = app.os_cards();
         assert_eq!(cards.len(), PAD_PAGES.len() + 2);
-        assert!(cards.iter().all(|card| card.knobs.len() == 3));
-        assert_eq!(cards[PAD_PAGES.len()].name, "Notes");
+        let notes = &cards[PAD_PAGES.len()];
+        assert_eq!(notes.name, "Notes");
+        assert_eq!(notes.knobs.len(), 4);
+        assert!(
+            cards
+                .iter()
+                .filter(|card| card.name != "Notes")
+                .all(|card| card.knobs.len() == 3)
+        );
         let arp = find_on(&mut app, Tab::Program, |spot| {
             *spot
                 == Spot::Knob {
                     card: PAD_PAGES.len(),
-                    index: 2,
+                    index: 3,
                 }
         });
         let [x, y, w, h] = arp.rect;
         app.os_press(arp, (x + w - 1.0, y + h / 2.0));
         assert_eq!(app.arp, Arp::Random);
+    }
+
+    #[test]
+    fn the_key_knob_sets_the_root_and_turns_notes_on() {
+        let mut app = app();
+        let key = find_on(&mut app, Tab::Program, |spot| {
+            *spot
+                == Spot::Knob {
+                    card: PAD_PAGES.len(),
+                    index: 1,
+                }
+        });
+        let [x, y, w, h] = key.rect;
+        app.os_press(key, (x + w - 1.0, y + h / 2.0));
+        assert_eq!(ROOTS[app.root], "B");
+        assert_eq!(app.scale, Some(0));
+        let cards = app.os_cards();
+        assert_eq!(cards[PAD_PAGES.len()].knobs[1].value, "B");
     }
 }

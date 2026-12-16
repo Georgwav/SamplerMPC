@@ -1,0 +1,437 @@
+//! The MIDI ports on the back: MIDI IN plays the pads and learns a controller's knobs,
+//! SYNC chooses whose clock the beat follows, MIDI OUT sends the pads and the clock on.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::{App, Screen};
+use crate::audio::engine::{Command, Report};
+use crate::audio::midi::{self, Message, Order, Out, Target, Tempo};
+use crate::project::model::PPQ;
+use crate::project::store;
+
+/// The device's knobs a controller can turn, in the order they are learned:
+/// the three above the screen, then VOLUME.
+const LEARNED: usize = 4;
+
+/// The tempo is written no more often than this while it follows a clock.
+const FOLLOW_EVERY: Duration = Duration::from_millis(100);
+
+/// What is kept of MIDI between runs.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    /// Per knob, the controller that turns it: channel and number.
+    knobs: [Option<(u8, u8)>; LEARNED],
+    /// The beat follows a MIDI clock instead of its own.
+    follow: bool,
+    /// Where MIDI OUT goes: None is off, "" other apps, else a port by name.
+    out: Option<String>,
+}
+
+impl Saved {
+    fn path() -> PathBuf {
+        store::support().join("midi.json")
+    }
+
+    fn load() -> Self {
+        std::fs::read(Self::path())
+            .ok()
+            .filter(|_| !cfg!(test))
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| Self {
+                out: Some(String::new()),
+                ..Self::default()
+            })
+    }
+
+    fn save(&self) {
+        if cfg!(test) {
+            return;
+        }
+        if let Ok(text) = serde_json::to_vec_pretty(self) {
+            let _ = std::fs::create_dir_all(store::support());
+            let _ = std::fs::write(Self::path(), text);
+        }
+    }
+
+    fn target(&self) -> Target {
+        match self.out.as_deref() {
+            None => Target::Off,
+            Some("") => Target::Apps,
+            Some(name) => Target::Port(name.to_owned()),
+        }
+    }
+}
+
+/// Everything MIDI beyond the notes.
+#[derive(Default)]
+pub struct Link {
+    saved: Saved,
+    out: Option<Out>,
+    /// While learning, the knob the next controller turned will turn.
+    learning: Option<usize>,
+    tempo: Tempo,
+    /// Pulses of the clock since it said Start, while it did.
+    pulses: Option<u64>,
+    /// How far behind the clock the beat is, in beats, smoothed.
+    behind: f64,
+    wrote: Option<Instant>,
+    /// The tempo MIDI OUT was last told.
+    told: f64,
+    /// Seen to start by the clock, so only the clock stops it.
+    started: bool,
+    /// The notes each pad held by hand has sent.
+    held: HashMap<u8, Vec<u8>>,
+}
+
+impl App {
+    /// Opens MIDI out and what was learned before; MIDI in is opened by `listen_midi`.
+    pub(super) fn open_midi_out(&mut self) {
+        self.link.saved = Saved::load();
+        let status = self
+            .remote
+            .as_ref()
+            .map(|remote| Arc::clone(&remote.status));
+        self.link.out = Out::open(status, self.rate, self.link.saved.target());
+        if let Some(out) = &self.link.out {
+            out.send(Order::Clock(!self.link.saved.follow));
+        }
+    }
+
+    /// Takes in what came over MIDI since the last moment.
+    pub(super) fn follow_midi(&mut self) {
+        let heard: Vec<_> = self
+            .midi_in
+            .as_ref()
+            .map(|midi| midi.heard().collect())
+            .unwrap_or_default();
+        for (at, message) in heard {
+            self.heard(at, message);
+        }
+        if self.link.saved.follow {
+            self.follow_clock();
+        }
+        let tempo = self.sequence().tempo;
+        if let Some(out) = &self.link.out
+            && tempo != self.link.told
+        {
+            out.send(Order::Tempo(tempo));
+            self.link.told = tempo;
+        }
+    }
+
+    /// One message from MIDI IN, which arrived `at`.
+    fn heard(&mut self, at: Instant, message: Message) {
+        match message {
+            Message::Note((on, note, velocity)) => {
+                if let Some(pad) = midi::pad(note) {
+                    if on {
+                        self.press_pad(pad, velocity);
+                    } else {
+                        self.release_pad(pad);
+                    }
+                }
+            }
+            Message::Control(channel, number, value) => self.controlled(channel, number, value),
+            _ if !self.link.saved.follow => {}
+            Message::Clock => {
+                self.link.tempo.pulse(at);
+                if let Some(pulses) = &mut self.link.pulses {
+                    *pulses += 1;
+                }
+            }
+            // Play always starts from the top, so Continue does too.
+            Message::Start | Message::Continue => {
+                if self.playing() {
+                    self.stop();
+                }
+                self.song = self.screen == Screen::Song && !self.project.song.is_empty();
+                self.send_pattern();
+                self.send(Command::Play);
+                self.link.pulses = Some(0);
+                self.link.behind = 0.0;
+                self.link.started = true;
+                self.changed = true;
+            }
+            Message::Stop => {
+                self.link.pulses = None;
+                if self.link.started && self.playing() {
+                    self.stop();
+                }
+                self.link.started = false;
+            }
+        }
+    }
+
+    /// Sets the tempo to the clock's, a touch faster or slower until the beat lines up with it.
+    fn follow_clock(&mut self) {
+        let Some(measured) = self.link.tempo.bpm() else {
+            return;
+        };
+        let mut tempo = measured;
+        let per_beat =
+            crate::project::pattern::frames_per_tick(self.sequence(), self.rate) * f64::from(PPQ);
+        if let (Some(pulses @ 1..), Some(last), true, false) = (
+            self.link.pulses,
+            self.link.tempo.last(),
+            self.playing(),
+            self.song,
+        ) {
+            // The clock's first pulse after Start is the downbeat.
+            let pulse = 60.0 / measured / midi::PULSES;
+            let since = (last.elapsed().as_secs_f64() / pulse).min(1.0);
+            let clock = (pulses as f64 - 1.0 + since) / midi::PULSES;
+            let ours = self.position() as f64 / per_beat;
+            let length = f64::from(self.sequence().ticks()) / f64::from(PPQ);
+            let behind = midi::wrap(clock - ours, length);
+            self.link.behind += (behind - self.link.behind) * 0.2;
+            tempo *= 1.0 + midi::catch_up(self.link.behind);
+        }
+        let tempo = ((tempo * 100.0).round() / 100.0).clamp(40.0, 240.0);
+        let now = Instant::now();
+        if (tempo - self.sequence().tempo).abs() >= 0.01
+            && self
+                .link
+                .wrote
+                .is_none_or(|wrote| now - wrote >= FOLLOW_EVERY)
+        {
+            self.link.wrote = Some(now);
+            self.edit_sequence("tempo", |one| one.tempo = tempo);
+        }
+    }
+
+    /// A controller's knob moved: it turns the device knob it was learned for.
+    fn controlled(&mut self, channel: u8, number: u8, value: u8) {
+        let control = Some((channel, number));
+        if let Some(knob) = self.link.learning {
+            // A knob already learned this round is a knob still being turned.
+            if self.link.saved.knobs[..knob].contains(&control) {
+                return;
+            }
+            for one in &mut self.link.saved.knobs {
+                if *one == control {
+                    *one = None;
+                }
+            }
+            self.link.saved.knobs[knob] = control;
+            self.link.saved.save();
+            self.learn(knob + 1);
+            return;
+        }
+        let Some(knob) = self.link.saved.knobs.iter().position(|one| *one == control) else {
+            return;
+        };
+        let share = f64::from(value) / 127.0;
+        if knob < 3 {
+            self.set_dial(knob, share);
+        } else {
+            self.set_volume(share as f32);
+        }
+        self.changed = true;
+    }
+
+    /// Waits for a controller knob for the device's `knob`, or ends learning after the last.
+    fn learn(&mut self, knob: usize) {
+        if knob >= LEARNED {
+            self.link.learning = None;
+            self.say("MIDI IN  knobs learned");
+            return;
+        }
+        self.link.learning = Some(knob);
+        let name = if knob < 3 {
+            format!("knob {} ({})", knob + 1, self.dials()[knob].name)
+        } else {
+            "VOLUME".to_owned()
+        };
+        self.say(format!("MIDI IN  turn a controller knob for {name}"));
+    }
+
+    /// A pad hit or let go also goes out of MIDI OUT.
+    pub(super) fn send_midi(&mut self, report: &Report) {
+        let Some(out) = &self.link.out else {
+            return;
+        };
+        match *report {
+            Report::Hit {
+                pad,
+                velocity,
+                tune,
+                live,
+                ..
+            } => {
+                let Some(note) = midi::pad_note(pad, tune) else {
+                    return;
+                };
+                // Hits of the sequence sound a sixteenth; pads held by hand until let go.
+                let sixteenth = 15.0 / self.sequence().tempo.max(1.0);
+                if live {
+                    self.link.held.entry(pad).or_default().push(note);
+                }
+                out.send(Order::Note {
+                    note,
+                    velocity,
+                    gate: (!live).then(|| Duration::from_secs_f64(sixteenth)),
+                });
+            }
+            Report::Release { pad, .. } => {
+                for note in self.link.held.remove(&pad).unwrap_or_default() {
+                    out.send(Order::Release(note));
+                }
+            }
+        }
+    }
+
+    /// MIDI IN, SYNC or MIDI OUT on the back was clicked.
+    pub(super) fn midi_port(&mut self, port: &str) {
+        match port {
+            "midi-in" => match self.midi.clone() {
+                None => self.say("MIDI IN  nothing plugged in"),
+                Some(names) if self.link.learning.is_some() => {
+                    self.link.learning = None;
+                    self.say(format!("MIDI IN  {names}"));
+                }
+                Some(_) => self.learn(0),
+            },
+            "sync" => {
+                self.link.saved.follow = !self.link.saved.follow;
+                self.link.saved.save();
+                self.link.tempo.clear();
+                self.link.pulses = None;
+                self.link.started = false;
+                if let Some(out) = &self.link.out {
+                    out.send(Order::Clock(!self.link.saved.follow));
+                }
+                self.say(self.sync_words());
+            }
+            _ => self.next_out(),
+        }
+    }
+
+    /// MIDI OUT goes to other apps, then each port of the computer in turn, then nowhere.
+    fn next_out(&mut self) {
+        let Some(out) = &self.link.out else {
+            self.say("MIDI OUT  not available");
+            return;
+        };
+        let mut all = vec![Some(String::new())];
+        all.extend(midi::ports().into_iter().map(Some));
+        all.push(None);
+        let at = all.iter().position(|one| *one == self.link.saved.out);
+        self.link.saved.out = all[at.map_or(0, |at| (at + 1) % all.len())].clone();
+        self.link.saved.save();
+        let target = self.link.saved.target();
+        out.send(Order::To(target.clone()));
+        self.link.held.clear();
+        self.say(match target {
+            Target::Off => "MIDI OUT  off".to_owned(),
+            Target::Apps => format!("MIDI OUT  to other apps, as {}", midi::NAME),
+            Target::Port(name) => format!("MIDI OUT  to {name}"),
+        });
+    }
+
+    fn sync_words(&self) -> String {
+        if !self.link.saved.follow {
+            let out = if self.link.out.is_some() {
+                ", sent from MIDI OUT"
+            } else {
+                ""
+            };
+            return format!("SYNC  own clock, {:.0} BPM{out}", self.sequence().tempo);
+        }
+        if self.midi_in.is_none() {
+            return "SYNC  follows MIDI clock, but nothing is plugged in".to_owned();
+        }
+        match self.link.tempo.bpm() {
+            Some(bpm) => format!("SYNC  follows MIDI clock, {bpm:.1} BPM"),
+            None => "SYNC  follows MIDI clock, waiting for it".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::engine::engine;
+
+    fn app() -> (App, crate::audio::engine::Engine) {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-midi-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let wake: crate::app::worker::Wake = Arc::new(|| {});
+        let (remote, engine) = engine(48_000);
+        (App::new(&home, Some(remote), 48_000, &wake), engine)
+    }
+
+    #[test]
+    fn controller_knobs_are_learned_in_order() {
+        let (mut app, _) = app();
+        app.midi = Some("Knobs".into());
+        app.midi_port("midi-in");
+        assert_eq!(app.link.learning, Some(0));
+        let now = Instant::now();
+        // Turning one knob through several values learns it once.
+        app.heard(now, Message::Control(0, 21, 10));
+        app.heard(now, Message::Control(0, 21, 11));
+        app.heard(now, Message::Control(0, 22, 0));
+        app.heard(now, Message::Control(1, 22, 0));
+        app.heard(now, Message::Control(0, 7, 0));
+        assert_eq!(app.link.learning, None);
+        assert_eq!(
+            app.link.saved.knobs,
+            [Some((0, 21)), Some((0, 22)), Some((1, 22)), Some((0, 7))]
+        );
+        app.heard(now, Message::Control(0, 7, 127));
+        assert_eq!(app.volume, 1.0);
+        app.heard(now, Message::Control(0, 7, 0));
+        assert_eq!(app.volume, 0.0);
+    }
+
+    #[test]
+    fn a_midi_clock_sets_the_tempo_and_starts_and_stops() {
+        let (mut app, mut engine) = app();
+        let start = Instant::now();
+        let pulse = Duration::from_secs_f64(60.0 / 132.5 / 24.0);
+        // Not followed until SYNC says so.
+        for at in 0..48 {
+            app.heard(start + pulse * at, Message::Clock);
+        }
+        app.heard(start, Message::Start);
+        app.tick();
+        assert!(!app.playing());
+        app.midi_port("sync");
+        assert!(app.link.saved.follow);
+        app.heard(start, Message::Start);
+        for at in 0..48 {
+            app.heard(start + pulse * at, Message::Clock);
+        }
+        app.follow_clock();
+        assert!(
+            (app.sequence().tempo - 132.5).abs() < 0.5,
+            "{}",
+            app.sequence().tempo
+        );
+        engine.process(&mut [[0.0; 2]; 64]);
+        assert!(app.playing());
+        app.heard(start, Message::Stop);
+        engine.process(&mut [[0.0; 2]; 64]);
+        assert!(!app.playing());
+    }
+
+    #[test]
+    fn midi_out_first_goes_to_other_apps() {
+        let saved = Saved::load();
+        assert_eq!(saved.target(), Target::Apps);
+        let off = Saved {
+            out: None,
+            ..Saved::default()
+        };
+        assert_eq!(off.target(), Target::Off);
+    }
+}

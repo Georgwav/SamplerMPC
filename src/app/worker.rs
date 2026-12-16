@@ -240,6 +240,7 @@ fn play(export: &Export, hits: Vec<Hit>) -> Vec<Frame> {
     let pattern = Pattern {
         hits,
         length: u64::MAX,
+        beat: 0.0,
     };
     remote.send(Command::Kit(Arc::clone(&export.kit)));
     remote.send(Command::Pattern(Arc::new(pattern)));

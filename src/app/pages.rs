@@ -215,7 +215,7 @@ impl App {
         };
         let hint = match (&self.message, self.recording) {
             (Some((message, _)), _) => message.clone(),
-            _ if let Some(help) = self.help => help.into(),
+            _ if let Some(help) = &self.help => help.clone(),
             (_, Recording::Armed | Recording::On) => self
                 .record_progress()
                 .map(|(_, words)| format!("{words}. It stops by itself"))

@@ -500,12 +500,18 @@ impl App {
         if pattern.hits.is_empty() {
             return self.say("Record something first, then export it");
         }
-        let names = self.pads().iter().map(|pad| {
+        // "A01 Kick": the pad first, so the files sort as the pads do.
+        let names = self.pads().iter().enumerate().map(|(index, pad)| {
             let sound = pad
                 .layers
                 .first()
                 .and_then(|layer| self.project.sounds.get(&layer.sound));
-            sound.map_or(String::new(), |sound| sound.name.clone())
+            let label = format!(
+                "{}{:02}",
+                char::from(b'A' + (index / PADS_PER_BANK) as u8),
+                index % PADS_PER_BANK + 1
+            );
+            sound.map_or(label.clone(), |sound| format!("{label} {}", sound.name))
         });
         let export = Export {
             names: names.collect(),
@@ -514,6 +520,8 @@ impl App {
             rate: self.rate,
             folder: self.folder.join("exports"),
             name: self.project.name.clone(),
+            master: self.master,
+            echo: self.echo_time(),
         };
         self.worker.send(Job::Export(export));
         self.say("Exporting");

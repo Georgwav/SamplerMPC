@@ -721,9 +721,13 @@ impl App {
         });
         self.send(Command::Repeat(repeat.round() as u64));
         self.send(Command::Arp(self.arpeggio()));
-        // A dotted eighth, the echo that sits best in a groove.
+        self.send(Command::EchoTime(self.echo_time()));
+    }
+
+    /// A dotted eighth, the echo that sits best in a groove.
+    pub(super) fn echo_time(&self) -> usize {
         let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
-        self.send(Command::EchoTime((beat * 0.75) as usize));
+        (beat * 0.75) as usize
     }
 
     /// With Notes and Repeat both on, held notes play one after another.

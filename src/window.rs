@@ -13,13 +13,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::app::{App, Ask, Key, Screen, TypeKey, worker::Wake};
+use crate::app::{App, Ask, Key, Screen, TextKey, TypeKey, worker::Wake};
 use crate::audio::output::{Output, Speakers};
 use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
 use crate::device::model::Model;
 use crate::device::render::{PartState, Placement, Renderer, gpu};
-use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help};
+use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help, rim_help};
 use crate::keys;
 use crate::menu::{Action, Bar};
 use crate::project::store;
@@ -423,7 +423,11 @@ impl ApplicationHandler<Event> for Desk {
 impl Desk {
     fn menu(&mut self, events: &ActiveEventLoop, action: Action) {
         match action {
-            Action::NewProject => self.app.choose_project(0),
+            Action::NewProject => {
+                self.app.choose_project(0);
+                self.app.open_project_sheet(true);
+            }
+            Action::ProjectSheet => self.app.open_project_sheet(false),
             Action::OpenProject(row) => self.app.choose_project(row),
             Action::AddSounds => self.choose_file(),
             Action::Save => {
@@ -845,12 +849,25 @@ impl Desk {
             self.hover_screen();
             if let Some(shown) = &self.shown {
                 let under = self.under().map(|touch| touch.control);
-                self.app
-                    .set_help(under.map(|control| keys::hint(control, help(control))));
-                let icon = match under {
-                    Some(Control::Knob(_) | Control::Fader) => CursorIcon::Grab,
-                    Some(_) => CursorIcon::Pointer,
-                    None => CursorIcon::Grab,
+                // Off the controls, the rims say where a click on them leads.
+                let rim = match under {
+                    None if !self.stage.hand.up() => {
+                        self.view().and_then(|(size, aspect, pose)| {
+                            self.stage.rim(&pose, aspect, self.pointer / size)
+                        })
+                    }
+                    _ => None,
+                };
+                let help = match (under, rim) {
+                    (Some(control), _) => Some(keys::hint(control, help(control))),
+                    (None, Some(wall)) => rim_help(wall).map(str::to_owned),
+                    (None, None) => None,
+                };
+                self.app.set_help(help);
+                let icon = match (under, rim) {
+                    (Some(Control::Knob(_) | Control::Fader), _) => CursorIcon::Grab,
+                    (Some(_), _) | (None, Some(_)) => CursorIcon::Pointer,
+                    (None, None) => CursorIcon::Grab,
                 };
                 shown.window.set_cursor(icon);
             }
@@ -1032,7 +1049,7 @@ impl Desk {
         if self.modifiers.super_key() {
             return;
         }
-        if self.tempo_key(code, down) {
+        if self.text_key(event, code, down) || self.tempo_key(code, down) {
             return;
         }
         // On the Sample tab the arrows move the trim handle last touched; SHIFT makes it finer.
@@ -1093,6 +1110,28 @@ impl Desk {
     }
 
     /// Typing a BPM, and stepping it with the arrows on the Tempo page. True if the key was used.
+    /// While words are typed, every key goes to them; none plays a pad.
+    fn text_key(&mut self, event: &KeyEvent, code: KeyCode, down: bool) -> bool {
+        if self.app.typing().is_none() {
+            return false;
+        }
+        if !down {
+            return true;
+        }
+        let key = match code {
+            KeyCode::Backspace | KeyCode::Delete => TextKey::Erase,
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Tab => TextKey::Done,
+            KeyCode::Escape => TextKey::Cancel,
+            _ => match &event.text {
+                Some(text) => TextKey::Text(text.to_string()),
+                None => return !is_modifier(code),
+            },
+        };
+        self.app.type_text(key);
+        self.dirty = true;
+        true
+    }
+
     fn tempo_key(&mut self, code: KeyCode, down: bool) -> bool {
         let typed = match code {
             KeyCode::Period | KeyCode::Comma | KeyCode::NumpadDecimal | KeyCode::NumpadComma => {

@@ -16,6 +16,7 @@ mod grid;
 mod main;
 mod mixer;
 mod program;
+mod project;
 mod record;
 mod sample;
 mod sounds;
@@ -25,6 +26,7 @@ pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_words};
 pub use main::pad_velocity;
 pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
+pub use project::{ProjectSpot, ProjectView};
 pub use record::{LENGTHS, Rec, RecState};
 pub use sample::{BY_HAND, Sample, Stems};
 pub use sounds::{Browser, SoundRow};
@@ -105,9 +107,14 @@ pub struct View {
     pub strips: Vec<MixStrip>,
     pub master: Vec<Knob>,
     pub out: Out,
+    /// Which Whole Mix knobs play back recorded moves.
+    pub recorded: [bool; 3],
+    pub echo_time: u8,
     pub browser: Browser,
     /// The export sheet, over everything, while it is open.
     pub export: Option<ExportView>,
+    /// The project sheet, over everything, while it is open.
+    pub project: Option<ProjectView>,
 }
 
 /// One value on a card, set by dragging along it.
@@ -297,6 +304,10 @@ pub enum Spot {
     Master(usize),
     /// The device's output level, on the Mixer's Master strip.
     Volume,
+    /// Clears the recorded moves of a Whole Mix knob.
+    ClearMoves(usize),
+    /// How far apart echoes are, one of `ECHO_TIMES`.
+    EchoTime(u8),
     Folder(usize),
     Sound(usize),
     /// Shows rows further on or back, by this many.
@@ -310,6 +321,14 @@ pub enum Spot {
     /// Choose where the chosen sound's missing file is now.
     FindFile,
     Export(ExportSpot),
+    Project(ProjectSpot),
+    /// The search field over the sounds, and the key that empties it.
+    Search,
+    SearchClear,
+    /// Puts the sounds in the next order.
+    Sort,
+    Rename,
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -720,6 +739,9 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     status(&mut ui, view, wide, tall);
     if let Some(export) = &view.export {
         export::sheet(&mut ui, export, wide, tall);
+    }
+    if let Some(project) = &view.project {
+        project::sheet(&mut ui, project, wide, tall);
     }
     (ui.canvas.pixels.take(), ui.hits)
 }

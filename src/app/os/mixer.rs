@@ -107,7 +107,7 @@ impl App {
                     pan: pad.pan,
                     send: pad.send,
                     mute: pad.mute,
-                    solo: self.solo == Some(index),
+                    solo: self.solo.contains(&index),
                     meter: meter_share(meters.pads[index]),
                 }
             })
@@ -142,7 +142,7 @@ impl App {
             }
             Spot::StripSolo(index) if first => {
                 let pad = at(index);
-                self.solo = (self.solo != Some(pad)).then_some(pad);
+                self.toggle_solo(pad);
                 self.sync();
             }
             Spot::Strip(index) if first => self.select(at(index)),
@@ -153,6 +153,13 @@ impl App {
             }),
             Spot::Master(index) => self.turn_master(index, across),
             Spot::Volume => self.set_volume(hit.up(y)),
+            Spot::ClearMoves(knob) if first => {
+                self.edit_sequence("moves", |one| {
+                    one.moves.retain(|old| usize::from(old.knob) != knob)
+                });
+            }
+            Spot::EchoTime(time) if first => self.set_echo_time(time),
+            Spot::ClearMoves(_) | Spot::EchoTime(_) => {}
             Spot::StripMute(_) | Spot::StripSolo(_) | Spot::Strip(_) => {}
             _ => return false,
         }
@@ -177,7 +184,13 @@ mod tests {
         assert!((level - 0.25).abs() < 0.02, "{level}");
         let solo = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripSolo(3));
         app.os_press(solo, middle(solo));
-        assert_eq!(app.solo, Some(3));
+        assert!(app.solo.contains(&3));
+        // A second pad joins the first rather than taking its place.
+        let other = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripSolo(5));
+        app.os_press(other, middle(other));
+        assert_eq!(app.solo.iter().copied().collect::<Vec<_>>(), [3, 5]);
+        app.os_press(solo, middle(solo));
+        assert_eq!(app.solo.iter().copied().collect::<Vec<_>>(), [5]);
     }
 
     #[test]
@@ -213,5 +226,47 @@ mod tests {
         app.read_meters();
         let left = app.meters.borrow().pads[0];
         assert!(left < 0.1 && left > 0.0, "{left}");
+    }
+
+    #[test]
+    fn echo_time_is_picked_by_name_and_kept() {
+        let mut app = app();
+        let tempo = app.sequence().tempo;
+        let beat = 60.0 / tempo * 48_000.0;
+        assert_eq!(app.echo_time(), (beat * 0.75) as usize);
+        let quarter = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::EchoTime(2));
+        app.os_press(quarter, middle(quarter));
+        assert_eq!(app.project.mix.echo_time, 2);
+        assert_eq!(app.echo_time(), beat as usize);
+        assert_eq!(app.master.delay, beat as usize);
+    }
+
+    #[test]
+    fn recorded_moves_show_and_clear_from_the_mixer() {
+        use crate::project::model::Move;
+        let mut app = app();
+        app.edit_sequence("moves", |one| {
+            one.moves.push(Move {
+                tick: 0,
+                knob: 1,
+                value: 0.5,
+            })
+        });
+        assert_eq!(app.os_view().recorded, [false, true, false]);
+        let clear = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::ClearMoves(1));
+        app.os_press(clear, middle(clear));
+        assert!(app.sequence().moves.is_empty());
+    }
+
+    #[test]
+    fn many_tracks_still_leave_room_for_the_whole_mix() {
+        let mut app = app();
+        app.edit_sequence("tracks", |one| {
+            let track = one.tracks[0].clone();
+            one.tracks.extend(std::iter::repeat_n(track, 7));
+        });
+        for wanted in [Spot::Master(2), Spot::EchoTime(0), Spot::TrackLevel(0)] {
+            find_on(&mut app, Tab::Mixer, |spot| *spot == wanted);
+        }
     }
 }

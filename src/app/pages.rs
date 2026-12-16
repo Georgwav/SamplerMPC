@@ -204,7 +204,7 @@ impl App {
                 .map(|(_, words)| format!("{words}. It stops by itself"))
                 .unwrap_or_default(),
             _ if self.copy => format!("Press a pad to copy {} to it", self.name()),
-            _ if self.soloing => "Press a pad to hear only that one".into(),
+            _ if self.soloing => "Press pads to hear only those".into(),
             _ if self.mute => "Press the pads to mute".into(),
             _ if self.erase && self.shift => "Press a pad to clear its sound".into(),
             _ if self.erase => "Press a pad to erase its hits".into(),
@@ -760,9 +760,7 @@ impl App {
             1 => self.master.echo = amount,
             _ => self.master.crunch = amount,
         }
-        // Dotted eighths, the echo that always grooves.
-        let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
-        self.master.delay = (beat * 0.75) as usize;
+        self.master.delay = self.echo_time();
         self.send(Command::Master(self.master));
         self.keep_mix();
         let value = [self.master.filter, self.master.echo, self.master.crunch];

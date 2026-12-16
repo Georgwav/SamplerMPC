@@ -6,6 +6,7 @@ mod grid;
 mod main;
 pub(super) mod mixer;
 mod program;
+mod project;
 mod record;
 mod sample;
 mod sounds;
@@ -18,7 +19,9 @@ use grid::KEY_HELD;
 use super::{App, Key, Recording, Screen};
 use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
-use crate::screen::os::{Chosen, Hit, Knob, PadCell, Sequence, Spot, Tab, TrackRow, Value, View};
+use crate::screen::os::{
+    Chosen, Hit, Knob, PadCell, ProjectSpot, Sequence, Spot, Tab, TrackRow, Value, View,
+};
 
 /// How long a hit stays lit on the pads, in seconds.
 const GLOW: f32 = 0.35;
@@ -195,12 +198,20 @@ impl App {
             } else {
                 Default::default()
             },
+            recorded: std::array::from_fn(|knob| {
+                self.sequence()
+                    .moves
+                    .iter()
+                    .any(|one| usize::from(one.knob) == knob)
+            }),
+            echo_time: self.project.mix.echo_time,
             browser: if tab == Tab::Sounds {
                 self.os_browser()
             } else {
                 Default::default()
             },
             export: self.os_export(),
+            project: self.os_project(),
         }
     }
 
@@ -217,7 +228,15 @@ impl App {
     /// A press on the full-window screen.
     pub fn os_press(&mut self, hit: Hit, (x, y): (f32, f32)) -> Ask {
         self.changed = true;
-        if self.export_press(hit) || self.tab_press(hit, (x, y), true) {
+        // A press anywhere else keeps what was typed, as a field does.
+        let typing_here = matches!(
+            hit.spot,
+            Spot::Search | Spot::Rename | Spot::Project(ProjectSpot::Name)
+        );
+        if self.text.is_some() && !typing_here {
+            self.finish_typing();
+        }
+        if self.project_press(hit) || self.export_press(hit) || self.tab_press(hit, (x, y), true) {
             return Ask::Nothing;
         }
         match hit.spot {

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app::pages::{PAD_PAGES, choice, share_of};
-use crate::app::{CHORDS, REPEATS, SCALES, TIMINGS};
+use crate::app::{CHORDS, REPEATS, ROOTS, SCALES, TIMINGS};
 use crate::audio::engine::{Arp, Command};
 use crate::project::model::PADS;
 use crate::screen::Dial;
@@ -87,6 +87,7 @@ impl App {
             shared: true,
             controls: vec![
                 choose("Scale", &scales, self.scale.map_or(0, |scale| scale + 1)),
+                choose("Key", &ROOTS, self.root),
                 choose("Chords", &CHORD_NAMES, self.chords),
                 choose("Arpeggio", &arps, arp),
             ],
@@ -131,6 +132,11 @@ impl App {
                 self.levels = false;
             }
             (true, 1) => {
+                self.root = choice(share, ROOTS.len());
+                self.scale = self.scale.or(Some(0));
+                self.levels = false;
+            }
+            (true, 2) => {
                 self.chords = choice(share, CHORDS.len());
                 if self.chords > 0 {
                     self.scale = self.scale.or(Some(0));
@@ -187,7 +193,13 @@ mod tests {
         let mut app = app();
         let cards = app.os_cards();
         assert_eq!(cards.len(), PAD_PAGES.len() + 2);
-        assert!(cards.iter().all(|card| card.controls.len() == 3));
+        assert_eq!(cards[PAD_PAGES.len()].controls.len(), 4);
+        assert!(
+            cards
+                .iter()
+                .filter(|card| card.name != "Notes")
+                .all(|card| card.controls.len() == 3)
+        );
         assert!(cards[..PAD_PAGES.len()].iter().all(|card| !card.shared));
         assert!(cards[PAD_PAGES.len()..].iter().all(|card| card.shared));
         assert_eq!(cards[PAD_PAGES.len()].name, "Notes");
@@ -196,7 +208,7 @@ mod tests {
             *spot
                 == Spot::Choose {
                     card: PAD_PAGES.len(),
-                    index: 2,
+                    index: 3,
                     pick: 1,
                 }
         });
@@ -228,5 +240,23 @@ mod tests {
             });
             assert!(sounds.rect[1] > 60.0);
         }
+    }
+
+    #[test]
+    fn the_key_knob_sets_the_root_and_turns_notes_on() {
+        let mut app = app();
+        let key = find_on(&mut app, Tab::Program, |spot| {
+            *spot
+                == Spot::Choose {
+                    card: PAD_PAGES.len(),
+                    index: 1,
+                    pick: 1,
+                }
+        });
+        app.os_press(key, super::super::tests::middle(key));
+        assert_eq!(app.root, 1);
+        assert_eq!(app.scale, Some(0));
+        let cards = app.os_cards();
+        assert_eq!(cards[PAD_PAGES.len()].controls[1].value, ROOTS[1]);
     }
 }

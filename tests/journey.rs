@@ -592,3 +592,49 @@ fn the_extra_keys_do_their_jobs() {
     assert!((free.0 - 0.5).abs() < 0.01 && free.1 < 0.01, "{free:?}");
     std::fs::remove_dir_all(&player.home).unwrap();
 }
+
+#[test]
+fn chop_cut_by_hand_and_save_an_edit_from_the_device() {
+    let mut player = Player::new("chop-rows");
+    let file = player.home.join("Break.wav");
+    let hits: Vec<[f32; 2]> = (0..RATE as usize * 2)
+        .map(|frame| {
+            let t = (frame % 24_000) as f32 / RATE as f32;
+            [(t * 900.0).sin() * (-t * 30.0).exp(); 2]
+        })
+        .collect();
+    files::write(&file, &hits, RATE).unwrap();
+    player.app.add_file(file);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().title == "Break"
+    });
+    player.app.press(Key::Open(Screen::Chop));
+    let parts = |player: &mut Player| {
+        let title = player.app.page().title;
+        title.rsplit(' ').next().unwrap().parse::<usize>().unwrap()
+    };
+    let found = parts(&mut player);
+    // Every row names its knobs; SELECT turns to the Cut row.
+    player.app.turn_select(3);
+    assert!(player.app.page().title.starts_with("Cut"));
+    let names: Vec<_> = player.app.page().dials.iter().map(|one| one.name).collect();
+    assert_eq!(names, ["Place", "Fine", "Cuts"]);
+    // A cut between two hits, then away again.
+    player.app.set_dial(0, 0.37);
+    player.app.push_select();
+    assert_eq!(parts(&mut player), found + 1);
+    player.app.push_select();
+    assert_eq!(parts(&mut player), found);
+    // The Sound row reverses it, and saves it as a sound of its own.
+    player.app.turn_select(-1);
+    assert!(player.app.page().title.starts_with("Sound"));
+    player.app.set_dial(0, 1.0);
+    let sounds = player.app.project.sounds.len();
+    player.app.push_select();
+    player.until(|player| {
+        player.run(0.01);
+        player.app.project.sounds.len() > sounds
+    });
+    std::fs::remove_dir_all(&player.home).unwrap();
+}

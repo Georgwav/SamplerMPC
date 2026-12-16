@@ -48,7 +48,7 @@ pub(super) fn split_evenly(pad: &mut Pad) {
     }
 }
 
-fn dial(name: &'static str, value: impl Into<String>, share: f64) -> Dial {
+pub(super) fn dial(name: &'static str, value: impl Into<String>, share: f64) -> Dial {
     Dial {
         name,
         value: value.into(),
@@ -56,7 +56,7 @@ fn dial(name: &'static str, value: impl Into<String>, share: f64) -> Dial {
     }
 }
 
-fn percent(share: f32) -> String {
+pub(super) fn percent(share: f32) -> String {
     format!("{:.0}%", share * 100.0)
 }
 
@@ -99,34 +99,76 @@ impl App {
                 "Click a sound to put it on the pad. SHIFT: as a layer",
             ),
             Screen::Sample => self.sample_page(),
-            Screen::Master => (
-                "Everything".into(),
-                Body::Words {
-                    big: "Live effects".into(),
-                    small: "Turn the three knobs while it plays".into(),
-                },
-                "Double-click a knob to turn it off",
-            ),
+            Screen::Master => {
+                let rows = super::rows::MASTER_ROWS
+                    .iter()
+                    .map(|(name, what)| ((*name).to_owned(), (*what).to_owned()))
+                    .collect();
+                let hint = if self.row == 0 {
+                    "Double-click a knob to turn it off"
+                } else {
+                    "Turn a knob down to clear its moves. Push SELECT: clear all"
+                };
+                ("Everything".into(), Body::List { rows, at: self.row }, hint)
+            }
+            Screen::Notes => {
+                let summary = |knobs: [Dial; 3]| {
+                    knobs
+                        .iter()
+                        .map(|dial| dial.value.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let row = self.row;
+                self.row = 0;
+                let notes = summary(self.notes_dials());
+                self.row = 1;
+                let play = summary(self.notes_dials());
+                self.row = row;
+                let rows = vec![("Notes".to_owned(), notes), ("Play".to_owned(), play)];
+                (
+                    "Notes".into(),
+                    Body::List { rows, at: self.row },
+                    "Turn SELECT for a row; its three values are below. NOTES again: off",
+                )
+            }
+            Screen::Repeat => {
+                let every = self.repeat.map_or("Off".to_owned(), |rate| {
+                    format!("Every {}", super::REPEATS[rate].0)
+                });
+                let small = if self.latch {
+                    "Pads keep going once let go"
+                } else {
+                    "Hold a pad: it repeats in time"
+                };
+                (
+                    "Repeat".into(),
+                    Body::Words {
+                        big: every,
+                        small: small.into(),
+                    },
+                    "REPEAT again: off",
+                )
+            }
             Screen::Chop => {
                 let (cuts, count) = self.cuts_shown();
                 let body = match self.wave(true) {
                     Some(peaks) => Body::Wave {
                         peaks,
                         cuts,
-                        at: self.play_share(),
+                        at: self.chop_marker(),
                     },
                     None => self.nothing(),
                 };
-                (
-                    format!("Chop into {count}"),
-                    body,
-                    "Click a part to hear it. SELECT puts them on pads",
-                )
+                let (row, hint) = super::rows::CHOP_ROWS[self.row.min(3)];
+                (format!("{row} · chop into {count}"), body, hint)
             }
             Screen::Pad => {
+                let (feel, values) = super::rows::FEEL;
                 let rows = PAD_PAGES
                     .iter()
                     .map(|(name, values)| ((*name).to_owned(), values.join(", ")))
+                    .chain(std::iter::once((feel.to_owned(), values.to_owned())))
                     .collect();
                 (
                     self.name(),
@@ -223,6 +265,9 @@ impl App {
             _ if self.soloing => "Press pads to hear only those".into(),
             _ if self.mute => "Press the pads to mute".into(),
             _ if self.erase && self.shift => "Press a pad to clear its sound".into(),
+            _ if self.erase && self.screen == Screen::Sounds => {
+                "Push SELECT on a sound to remove it, or press a pad to erase its hits".into()
+            }
             _ if self.erase => "Press a pad to erase its hits".into(),
             _ => hint.into(),
         };
@@ -616,16 +661,17 @@ impl App {
                     format!("{} bars", self.take_bars)
                 };
                 [
-                    dial(
-                        "From",
-                        if self.sample_self { "Device" } else { "Mic" },
-                        f64::from(u8::from(self.sample_self)),
-                    ),
+                    self.source_dial(),
                     dial("Start", start, f64::from(1.0 - self.threshold / QUIETEST)),
                     dial("Length", length, share_of(bars, TAKE_BARS.len())),
                 ]
             }
-            Screen::Master => self.master_dials(),
+            Screen::Master => self.master_row_dials(),
+            Screen::Notes => self.notes_dials(),
+            Screen::Repeat => self.repeat_dials(),
+            Screen::Chop => self.chop_dials(),
+            Screen::Pad if self.row == PAD_PAGES.len() => self.feel_dials(),
+            Screen::Steps if !self.shift && self.scale.is_some() => self.note_step_dials(),
             Screen::Home | Screen::Sounds => {
                 let space = amount(&pad, EffectKind::Space);
                 let Some(layer) = layer else {
@@ -643,30 +689,6 @@ impl App {
                         (f64::from(layer.semitones) + 24.0) / 48.0,
                     ),
                     dial("Space", percent(space), space.into()),
-                ]
-            }
-            Screen::Chop => {
-                let length = self
-                    .selection
-                    .sound_of(&self.project)
-                    .map_or(1, |one| one.frames.max(1));
-                let rate = self
-                    .selection
-                    .sound_of(&self.project)
-                    .map_or(1, |one| one.rate);
-                let (start, end) = layer.map_or((0, 0), |layer| (layer.start, layer.end));
-                let time = |frame: u64| format!("{:.2}", frame as f64 / f64::from(rate));
-                let parts = match PARTS[self.parts] {
-                    _ if self.marks.is_some() => "By hand".to_owned(),
-                    0 => "Hits".to_owned(),
-                    BY_BEAT => "Beats".to_owned(),
-                    BY_BAR => "Bars".to_owned(),
-                    parts => parts.to_string(),
-                };
-                [
-                    dial("Start", time(start), start as f64 / length as f64),
-                    dial("End", time(end), end as f64 / length as f64),
-                    dial("Parts", parts, share_of(self.parts, PARTS.len())),
                 ]
             }
             Screen::Pad => self.pad_dials(&pad, layer),
@@ -902,7 +924,7 @@ impl App {
         let bars = 1 << choice(share, 5);
         match (self.screen, index) {
             (Screen::Sample, 0) => {
-                self.sample_self = share > 0.5;
+                self.set_from(share);
                 self.changed = true;
             }
             (Screen::Sample, 1) => {
@@ -913,7 +935,13 @@ impl App {
                 self.take_bars = TAKE_BARS[choice(share, TAKE_BARS.len())];
                 self.changed = true;
             }
-            (Screen::Master, _) => self.turn_master(index, share),
+            (Screen::Master, _) => self.set_master_row_dial(index, share),
+            (Screen::Notes, _) => self.set_notes_dial(index, share),
+            (Screen::Repeat, _) => self.set_repeat_dial(index, share),
+            (Screen::Pad, _) if self.row == PAD_PAGES.len() => self.set_feel_dial(index, share),
+            (Screen::Steps, _) if !self.shift && self.scale.is_some() => {
+                self.set_note_step_dial(index, share);
+            }
             (Screen::Home | Screen::Sounds, 0) => {
                 // Catches on normal speed, so it is easy to get back to.
                 let turn = share * 4.0 - 2.0;
@@ -927,12 +955,7 @@ impl App {
             (Screen::Home | Screen::Sounds, _) => {
                 self.set_effect(EffectKind::Space, share);
             }
-            (Screen::Chop, 0 | 1) => self.trim(index == 1, share),
-            (Screen::Chop, _) => {
-                self.parts = choice(share, PARTS.len());
-                self.marks = None;
-                self.changed = true;
-            }
+            (Screen::Chop, _) => self.set_chop_dial(index, share),
             (Screen::Pad, _) => self.set_pad_dial(index, share),
             (Screen::Tempo, _) => match index {
                 0 => self.set_tempo(tempo),
@@ -1018,6 +1041,7 @@ impl App {
             return self.step_tempo(by.signum() as i32, fine);
         }
         let steps = match dial.name {
+            name if let Some(steps) = self.dial_steps(name) => steps,
             "Pitch" => 48.0,
             "Parts" => PARTS.len() as f64 - 1.0,
             "Bars" => 4.0,
@@ -1169,7 +1193,8 @@ impl App {
     fn count(&self) -> usize {
         match self.screen {
             Screen::Sounds => self.project.sounds.len() + 1,
-            Screen::Pad => PAD_PAGES.len(),
+            Screen::Pad => PAD_PAGES.len() + 1,
+            Screen::Chop | Screen::Master | Screen::Notes => self.rows_here().map_or(0, <[_]>::len),
             Screen::Steps => self.step_levels().len(),
             Screen::Song => self.project.sequences.len() + 2,
             _ => 0,
@@ -1207,14 +1232,19 @@ impl App {
                 Some(song) => self.start_split(song),
                 None => self.preview(),
             },
-            Screen::Pad => self.preview(),
-            Screen::Master => {}
+            Screen::Pad | Screen::Notes | Screen::Repeat => self.preview(),
+            Screen::Master => self.push_master(),
             Screen::Tempo => self.start_typing_tempo(),
             Screen::Sample => self.toggle_take(),
             Screen::Sounds if self.row == 0 => return true,
             Screen::Sounds => {
                 let id = self.project.sounds.keys().rev().nth(self.row - 1).copied();
-                if let Some(id) = id.filter(|_| self.shift) {
+                if let Some(id) = id.filter(|_| self.erase) {
+                    // ERASE, then a push on a sound: it leaves the project. UNDO brings it back.
+                    self.remove_sound(id);
+                    self.erase = false;
+                    self.row = self.row.min(self.project.sounds.len());
+                } else if let Some(id) = id.filter(|_| self.shift) {
                     self.add_layer(id);
                 } else if let Some(id) = id {
                     self.place(id);
@@ -1225,7 +1255,7 @@ impl App {
                     ));
                 }
             }
-            Screen::Chop => self.send_parts(),
+            Screen::Chop => self.push_chop(),
             Screen::Steps => self.toggle_step(100),
             Screen::Mix => self.edit_pad("mute", |pad| pad.mute = !pad.mute),
             Screen::Song => {

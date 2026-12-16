@@ -205,7 +205,9 @@ pub fn help(control: Control) -> &'static str {
         Control::Key(key) => match key {
             Key::Open(Screen::Sounds) => "SOUNDS: everything you added. Drop a song to split it",
             Key::Open(Screen::Sample) => "SAMPLE: record from your input or the device itself",
-            Key::Open(Screen::Chop) => "CHOP: cut the sound into pieces for the pads",
+            Key::Open(Screen::Chop) => {
+                "CHOP: trim, chop, reverse and cut the sound. Turn SELECT for each"
+            }
             Key::Open(Screen::Pad) => "PAD: how this pad plays. SHIFT: loop it",
             Key::Open(Screen::Steps) => "STEPS: the pads become steps of the bar",
             Key::Open(Screen::Mix) => "MIX: level, pan and echo per pad. SHIFT: master effects",
@@ -217,10 +219,12 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: the ones before",
             Key::Repeat => {
-                "REPEAT: hold a pad and it repeats in time. SHIFT: it keeps going once let go"
+                "REPEAT: hold a pad and it repeats; the knobs pick how fast. SHIFT: it keeps going"
             }
             Key::Levels => "SOFT TO HARD: the 16 pads play this sound, from soft to hard",
-            Key::Notes => "NOTES: the pads play this sound as a scale. SHIFT: chords",
+            Key::Notes => {
+                "NOTES: the pads play a scale; the knobs pick scale, key, octave. SHIFT: chords"
+            }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
             Key::Erase => "ERASE: press a pad to erase its hits. SHIFT: clear the pad itself",
             Key::Record => "RECORD: records one pass of the sequence, from the first pad you play",
@@ -236,7 +240,9 @@ pub fn help(control: Control) -> &'static str {
             Key::Full => "ALWAYS HARD: every hit at full strength, however you hit",
             Key::Tc => "SNAP: what recorded hits snap to. SHIFT: swing",
             Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new one, copied from this",
-            Key::Copy => "COPY: press a pad to copy the selected pad to it",
+            Key::Copy => {
+                "COPY: press a pad to copy the selected pad to it. SHIFT: double the sequence"
+            }
             Key::Click => "METRONOME: a click while you record",
         },
         Control::Pad(_) => "A pad. Higher up plays harder. Option with its key: a soft hit",

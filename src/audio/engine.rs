@@ -272,7 +272,7 @@ impl Remote {
 pub fn engine(rate: u32) -> (Remote, Engine) {
     let (commands, incoming) = RingBuffer::new(COMMANDS);
     let (outgoing, trash) = RingBuffer::new(COMMANDS * 4);
-    let (played, reports) = RingBuffer::new(COMMANDS);
+    let (played, reports) = RingBuffer::new(COMMANDS * 4);
     let (heard, ears) = RingBuffer::new(rate as usize * 2);
     let status = Arc::new(Status::default());
     let engine = Engine {
@@ -560,7 +560,8 @@ impl Engine {
                 clock: self.clock,
             });
         }
-        self.discard(Trash::Kit(kit));
+        // `self.kit` still holds the kit, so this drop never frees it here.
+        drop(kit);
     }
 
     fn start(&mut self, pad: u8, sound: &KitPad, velocity: u8, tune: i8, length: Option<u64>) {
@@ -700,10 +701,11 @@ impl Voice {
         for (frame, send) in output.iter_mut().zip(bus) {
             let length = self.clip.0.len() as f64;
             if self.position >= length {
-                if !self.looped {
+                if !self.looped || length == 0.0 {
                     return false;
                 }
-                self.position -= length;
+                // A loop shorter than one step wraps more than once.
+                self.position %= length;
             }
             if let Some(left) = &mut self.release_in {
                 self.fading |= *left == 0;
@@ -817,6 +819,30 @@ mod tests {
             let late = sound[1000..1100].iter().fold(0.0f32, |a, x| a.max(x.abs()));
             assert_eq!(late > 0.05, echoes, "send {send}: {late}");
         }
+    }
+
+    #[test]
+    fn a_hit_leaves_nothing_for_the_app_to_free() {
+        let (mut remote, mut engine) = with(vec![pad(1000, PadMode::OneShot, None)]);
+        run(&mut engine, 1, 1);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        run(&mut engine, 100, 100);
+        assert_eq!(remote.trash.slots(), 0);
+    }
+
+    #[test]
+    fn a_loop_shorter_than_one_step_keeps_playing() {
+        let (mut remote, mut engine) = with(vec![pad(1, PadMode::Loop, None)]);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 24,
+        });
+        assert!(run(&mut engine, 500, 128)[499] > 0.4);
     }
 
     #[test]

@@ -11,6 +11,8 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
+    /// How open the studio is to it, baked into the model: 1 in the open, 0 shut in.
+    pub occlusion: f32,
 }
 
 /// What a surface is made of, as the shader reads it.
@@ -110,8 +112,13 @@ impl Model {
             };
             let base = self.vertices.len() as u32;
             let mut uvs = reader.read_tex_coords(0).map(|uvs| uvs.into_f32());
+            let mut colors = reader.read_colors(0).map(|colors| colors.into_rgb_f32());
             for (position, normal) in positions.zip(normals) {
                 let uv = uvs.as_mut().and_then(Iterator::next).unwrap_or_default();
+                let occlusion = colors
+                    .as_mut()
+                    .and_then(Iterator::next)
+                    .map_or(1.0, |[r, ..]| r);
                 let placed = world.transform_point3(position.into());
                 self.parts[index].min = self.parts[index].min.min(placed);
                 self.parts[index].max = self.parts[index].max.max(placed);
@@ -119,6 +126,7 @@ impl Model {
                     position,
                     normal,
                     uv,
+                    occlusion,
                 });
             }
             let first = self.indices.len() as u32;
@@ -190,5 +198,20 @@ mod tests {
         }
         let size = model.max - model.min;
         assert!((0.2..0.3).contains(&size.x) && (0.2..0.3).contains(&size.z));
+    }
+
+    #[test]
+    fn the_gaps_are_baked_darker_than_the_open() {
+        let model = Model::load().unwrap();
+        let open = |vertex: &Vertex| vertex.occlusion;
+        assert!(
+            model
+                .vertices
+                .iter()
+                .map(open)
+                .all(|o| (0.0..=1.0).contains(&o))
+        );
+        assert!(model.vertices.iter().map(open).any(|o| o < 0.5));
+        assert!(model.vertices.iter().map(open).any(|o| o > 0.95));
     }
 }

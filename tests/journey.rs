@@ -306,6 +306,42 @@ fn the_device_samples_itself() {
 }
 
 #[test]
+fn a_dropped_folder_goes_into_sounds_not_onto_pads() {
+    let mut player = Player::new("pack");
+    let pack = player.home.join("Pack");
+    std::fs::create_dir_all(pack.join("Drums")).unwrap();
+    let tone: Vec<_> = (0..4800)
+        .map(|i| [(i as f32 * 0.05).sin() * 0.5; 2])
+        .collect();
+    for name in ["a.wav", "b.wav", "Drums/c.wav"] {
+        files::write(&pack.join(name), &tone, RATE).unwrap();
+    }
+    std::fs::write(pack.join("broken.wav"), b"not a sound").unwrap();
+    let sounds = player.app.project.sounds.len();
+    player.app.add_files(vec![pack]);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().hint.starts_with("Added")
+    });
+    assert_eq!(
+        player.app.page().hint,
+        "Added 3 sounds. They are in SOUNDS, under Files (1 could not be read)"
+    );
+    assert_eq!(player.app.project.sounds.len(), sounds + 3);
+    // Bank B stays empty: nothing was put on a pad.
+    assert_eq!(player.app.selection.pad, 0);
+    assert!(
+        player
+            .app
+            .project
+            .programs
+            .values()
+            .all(|program| { program.pads[16..].iter().all(|pad| pad.layers.is_empty()) })
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn export_writes_the_mix_and_every_pad() {
     let mut player = Player::new("export");
     player.tap(0);

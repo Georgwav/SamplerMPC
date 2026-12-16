@@ -170,6 +170,8 @@ struct Desk {
     /// What on it is held down, and where the pointer went down.
     os_held: Option<(os::Hit, Vec2)>,
     os_hover: Option<os::Spot>,
+    /// Files dropped on the window since the last look.
+    dropped: Vec<PathBuf>,
     /// Where the touch screen was shown last: nowhere, on the device, or over the window.
     os_where: Option<bool>,
     modifiers: ModifiersState,
@@ -242,6 +244,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         os_painted: Instant::now(),
         os_held: None,
         os_hover: None,
+        dropped: Vec::new(),
         os_where: None,
         modifiers: ModifiersState::empty(),
         turning: None,
@@ -325,7 +328,8 @@ impl ApplicationHandler<Event> for Desk {
             | WindowEvent::Occluded(false) => {
                 self.dirty = true;
             }
-            WindowEvent::DroppedFile(path) => self.app.add_file(path),
+            // Gathered, so a drop of many files is added as one.
+            WindowEvent::DroppedFile(path) => self.dropped.push(path),
             WindowEvent::CursorLeft { .. } => {
                 self.app.set_help(None);
                 if self.app.os.is_some() && self.os_held.is_none() {
@@ -389,6 +393,11 @@ impl ApplicationHandler<Event> for Desk {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        if !self.dropped.is_empty() {
+            let dropped = std::mem::take(&mut self.dropped);
+            self.app.add_files(dropped);
+            self.frame();
+        }
         events.set_control_flow(match self.app.next_wake() {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
@@ -957,19 +966,13 @@ impl Desk {
     }
 
     fn choose_file(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter(
-            "Sound",
-            &[
-                "wav", "mp3", "m4a", "aac", "flac", "aif", "aiff", "ogg", "caf",
-            ],
-        );
+        let mut dialog =
+            rfd::FileDialog::new().add_filter("Sound", &crate::media::files::EXTENSIONS);
         if let Some(shown) = &self.shown {
             dialog = dialog.set_parent(&*shown.window);
         }
         self.mouse_up();
-        for path in dialog.pick_files().unwrap_or_default() {
-            self.app.add_file(path);
-        }
+        self.app.add_files(dialog.pick_files().unwrap_or_default());
     }
 
     // ---------- keyboard ----------

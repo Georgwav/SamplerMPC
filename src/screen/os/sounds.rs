@@ -116,7 +116,7 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
             lw,
         );
         ui.text(
-            "Drop files on the window, or",
+            "Drop files or folders on the window, or",
             lx,
             y + 46.0,
             14.0,

@@ -67,7 +67,49 @@ impl Take {
 impl App {
     // ---------- sounds ----------
 
-    pub(super) fn added(&mut self, added: Added) {
+    pub(super) fn added(&mut self, batch: bool, result: Result<Added, String>) {
+        let added = match result {
+            Ok(added) => added,
+            Err(message) if !batch => return self.say(message),
+            Err(_) => {
+                self.adding_failed += 1;
+                return self.added_one_of_many();
+            }
+        };
+        let id = self.keep_sound(&added);
+        if batch {
+            self.added_one_of_many();
+        } else if added.place && self.place(id) {
+            self.screen = Screen::Home;
+            self.say(format!("{} is on pad {}", added.name, self.pad_name()));
+        }
+    }
+
+    /// Counts a file of a drop of many in, and says so when the last one is.
+    fn added_one_of_many(&mut self) {
+        self.adding.0 += 1;
+        let (done, all) = self.adding;
+        if done < all {
+            self.say(format!("Adding sounds: {done} of {all}"));
+            return;
+        }
+        let failed = std::mem::take(&mut self.adding_failed);
+        self.adding = (0, 0);
+        let good = all - failed;
+        let them = if good == 1 { "It is" } else { "They are" };
+        let mut words = match good {
+            0 => "None of those files could be read".to_owned(),
+            1 => format!("Added 1 sound. {them} in SOUNDS, under Files"),
+            _ => format!("Added {good} sounds. {them} in SOUNDS, under Files"),
+        };
+        if failed > 0 && good > 0 {
+            words += &format!(" ({failed} could not be read)");
+        }
+        self.say(words);
+    }
+
+    /// Writes a new sound into the project and starts finding its tempo and key.
+    fn keep_sound(&mut self, added: &Added) -> SoundId {
         let seconds = added.audio.frames.len() as f64 / f64::from(added.audio.rate);
         let origin = match added.origin {
             Origin::File if seconds > SONG => Origin::Song,
@@ -75,7 +117,7 @@ impl App {
         };
         let sound = Sound {
             name: added.name.clone(),
-            file: added.file,
+            file: added.file.clone(),
             frames: added.audio.frames.len() as u64,
             rate: added.audio.rate,
             bpm: None,
@@ -87,12 +129,9 @@ impl App {
         self.audio.insert(id, Arc::clone(&added.audio));
         self.worker.send(Job::Analyse {
             sound: id,
-            audio: added.audio,
+            audio: Arc::clone(&added.audio),
         });
-        if self.place(id) {
-            self.screen = Screen::Home;
-            self.say(format!("{} is on pad {}", added.name, self.pad_name()));
-        }
+        id
     }
 
     /// Tempo and key arrive a moment after the sound; they are no step of undo.

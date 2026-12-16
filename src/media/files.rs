@@ -12,6 +12,50 @@ use symphonia::core::io::MediaSourceStream;
 
 use crate::audio::engine::Frame;
 
+/// The kinds of sound file that can be read.
+pub const EXTENSIONS: [&str; 10] = [
+    "wav", "mp3", "m4a", "aac", "flac", "aif", "aiff", "ogg", "caf", "wave",
+];
+
+/// The most files one drop brings in.
+pub const MOST: usize = 1000;
+
+pub fn is_sound(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+/// The sound files among `paths`, looking inside folders too, in the order a Finder shows them.
+pub fn gather(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            let mut inside: Vec<_> = std::fs::read_dir(path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|one| {
+                    !one.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .starts_with('.')
+                })
+                .collect();
+            inside.sort_by_key(|one| one.to_string_lossy().to_lowercase());
+            found.extend(gather(&inside));
+        } else if is_sound(path) {
+            found.push(path.clone());
+        }
+        if found.len() >= MOST {
+            found.truncate(MOST);
+            break;
+        }
+    }
+    found
+}
+
 pub struct Audio {
     pub frames: Vec<Frame>,
     pub rate: u32,
@@ -123,6 +167,34 @@ mod tests {
         let back = read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!((back.rate, back.frames), (44_100, audio));
+    }
+
+    #[test]
+    fn finds_the_sounds_inside_folders() {
+        let root = std::env::temp_dir().join(format!("samplermpc-gather-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Pack/Drums")).unwrap();
+        for file in [
+            "Pack/b.WAV",
+            "Pack/a.mp3",
+            "Pack/notes.txt",
+            "Pack/Drums/kick.aif",
+            "Pack/.hidden.wav",
+        ] {
+            std::fs::write(root.join(file), b"").unwrap();
+        }
+        let found = gather(&[root.join("Pack")]);
+        let names: Vec<_> = found
+            .iter()
+            .map(|path| {
+                path.strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["Pack/a.mp3", "Pack/b.WAV", "Pack/Drums/kick.aif"]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

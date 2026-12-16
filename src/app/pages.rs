@@ -15,8 +15,12 @@ use crate::screen::{Body, Dial, Page, Spot, Strip};
 
 const BARS: usize = 220;
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
-/// Ways to cut a sound: at its hits, or into equal parts.
-pub(super) const PARTS: [usize; 6] = [0, 2, 4, 8, 16, 32];
+/// Chops a part a beat long, at the sound's own tempo.
+pub(super) const BY_BEAT: usize = usize::MAX;
+/// Chops a part a bar long.
+pub(super) const BY_BAR: usize = usize::MAX - 1;
+/// Ways to cut a sound: at its hits, by beats or bars, or into equal parts.
+pub(super) const PARTS: [usize; 8] = [0, BY_BEAT, BY_BAR, 2, 4, 8, 16, 32];
 /// Time signatures, the common ones first. None has more than sixteen steps a bar.
 pub(super) const METERS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (2, 4)];
 pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
@@ -410,25 +414,51 @@ impl App {
         };
         let end = (layer.end as usize).min(audio.frames.len());
         let start = (layer.start as usize).min(end);
-        let key = (layer.sound, start as u64, end as u64, self.parts);
+        // Cuts moved by hand win over any way of chopping.
+        if let Some((sound, marks)) = &self.marks
+            && *sound == layer.sound
+        {
+            let marks: Vec<usize> = marks.iter().map(|mark| *mark as usize).collect();
+            return chop::slices(&marks, start, end, audio.rate);
+        }
+        let sequence = self.sequence();
+        let tempo = self
+            .selection
+            .sound_of(&self.project)
+            .and_then(|sound| sound.bpm)
+            .unwrap_or(sequence.tempo)
+            .max(1.0);
+        let beat = f64::from(audio.rate) * 60.0 / tempo;
+        let bar = beat * f64::from(sequence.meter.0) * 4.0 / f64::from(sequence.meter.1.max(1));
+        let key = (
+            layer.sound,
+            start as u64,
+            end as u64,
+            self.parts,
+            self.sense.to_bits(),
+            bar.to_bits(),
+        );
         if let Some((cached, parts)) = &*self.chopped.borrow()
             && *cached == key
         {
             return parts.to_vec();
         }
-        let parts = if PARTS[self.parts] > 0 {
-            chop::equal(start, end, PARTS[self.parts])
-        } else {
-            let mono: Vec<f32> = audio.frames[start..end]
-                .iter()
-                .map(|f| (f[0] + f[1]) / 2.0)
-                .collect();
-            // Each cut on a quiet zero crossing, so no part starts with a click.
-            let markers: Vec<usize> = chop::hits(&mono, audio.rate)
-                .into_iter()
-                .map(|hit| chop::snap_frames(&audio.frames, start + hit).clamp(start, end))
-                .collect();
-            chop::slices(&markers, start, end, audio.rate)
+        let parts = match PARTS[self.parts] {
+            BY_BEAT => chop::every(start, end, beat.round() as usize),
+            BY_BAR => chop::every(start, end, bar.round() as usize),
+            0 => {
+                let mono: Vec<f32> = audio.frames[start..end]
+                    .iter()
+                    .map(|f| (f[0] + f[1]) / 2.0)
+                    .collect();
+                // Each cut on a quiet zero crossing, so no part starts with a click.
+                let markers: Vec<usize> = chop::hits(&mono, audio.rate, self.sense)
+                    .into_iter()
+                    .map(|hit| chop::snap_frames(&audio.frames, start + hit).clamp(start, end))
+                    .collect();
+                chop::slices(&markers, start, end, audio.rate)
+            }
+            parts => chop::equal(start, end, parts),
         };
         *self.chopped.borrow_mut() = Some((key, Arc::new(parts.clone())));
         parts
@@ -584,7 +614,10 @@ impl App {
                 let (start, end) = layer.map_or((0, 0), |layer| (layer.start, layer.end));
                 let time = |frame: u64| format!("{:.2}", frame as f64 / f64::from(rate));
                 let parts = match PARTS[self.parts] {
+                    _ if self.marks.is_some() => "By hand".to_owned(),
                     0 => "Hits".to_owned(),
+                    BY_BEAT => "Beats".to_owned(),
+                    BY_BAR => "Bars".to_owned(),
                     parts => parts.to_string(),
                 };
                 [
@@ -856,6 +889,7 @@ impl App {
             (Screen::Chop, 0 | 1) => self.trim(index == 1, share),
             (Screen::Chop, _) => {
                 self.parts = choice(share, PARTS.len());
+                self.marks = None;
                 self.changed = true;
             }
             (Screen::Pad, _) => self.set_pad_dial(index, share),

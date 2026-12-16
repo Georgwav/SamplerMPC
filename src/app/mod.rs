@@ -253,6 +253,10 @@ pub struct App {
     /// Ticks recorded hits are pulled to; 0 leaves them as played.
     grid: u32,
     parts: usize,
+    /// How readily a jump counts as a hit when chopping, 0 to 1.
+    sense: f32,
+    /// Cuts placed by hand, inside this sound: they replace the way of chopping.
+    marks: Option<(SoundId, Vec<u64>)>,
     recording: Recording,
     overdub: bool,
     song: bool,
@@ -299,7 +303,10 @@ pub struct App {
     typing_tempo: Option<String>,
 }
 
-type Chopped = ((SoundId, u64, u64, usize), Arc<Vec<(usize, usize)>>);
+type Chopped = (
+    (SoundId, u64, u64, usize, u32, u64),
+    Arc<Vec<(usize, usize)>>,
+);
 
 impl App {
     /// Opens the project changed last, or starts one with the starter kit.
@@ -386,6 +393,8 @@ impl App {
             arp: Arp::Up,
             grid: PPQ / 4,
             parts: 0,
+            sense: crate::media::chop::SENSE,
+            marks: None,
             recording: Recording::Off,
             overdub: false,
             song: false,

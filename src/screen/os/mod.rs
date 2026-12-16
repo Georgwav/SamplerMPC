@@ -24,7 +24,7 @@ pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_words};
 pub use main::pad_velocity;
 pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
-pub use sample::Sample;
+pub use sample::{BY_HAND, Sample};
 pub use sounds::{Browser, SoundRow};
 
 use grid::grid_page;
@@ -165,6 +165,8 @@ pub enum Value {
     Pitch,
     /// Cents, finer than Pitch.
     Fine,
+    /// How readily chopping hears a hit.
+    Sense,
     Swing,
     Gain,
     FadeIn,
@@ -220,6 +222,16 @@ pub enum Spot {
         wave: [f32; 4],
     },
     Chop(usize),
+    /// The strip under the wave: a click there adds a cut.
+    CutAdd {
+        wave: [f32; 4],
+    },
+    /// A cut's grip, dragged along the wave; its index among the cuts made by hand.
+    CutMove {
+        index: usize,
+        wave: [f32; 4],
+    },
+    CutRemove(usize),
     SendParts,
     Reverse,
     Normalize,

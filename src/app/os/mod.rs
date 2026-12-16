@@ -333,6 +333,10 @@ impl App {
                 let cents = (share * 100.0 - 50.0).round() as i8;
                 self.edit_layer("fine", |layer| layer.cents = cents);
             }
+            Value::Sense => {
+                self.sense = share as f32;
+                self.changed = true;
+            }
             Value::Swing => {
                 let swing = 0.5 + (share * 25.0).round() / 100.0;
                 self.edit_sequence("swing", |one| one.swing = swing);

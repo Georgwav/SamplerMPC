@@ -39,8 +39,16 @@ pub fn snap_frames(frames: &[[f32; 2]], frame: usize) -> usize {
     from + snap_to_zero(&mono, center - from)
 }
 
+/// How readily a jump counts as a hit, 0 to 1, unless it is set.
+pub const SENSE: f32 = 0.6;
+
 /// Frames where hits start: windows that jump well above the recent average.
-pub fn hits(data: &[f32], rate: u32) -> Vec<usize> {
+/// `sense` from 0 (only the biggest hits) to 1 (every small one).
+pub fn hits(data: &[f32], rate: u32, sense: f32) -> Vec<usize> {
+    let sense = sense.clamp(0.0, 1.0);
+    // At SENSE these are 1.8 and 4%, as they always were.
+    let jump = 3.0 - 2.0 * sense;
+    let floor = 0.1 * (1.0 - sense);
     let window = ((f64::from(rate) * WINDOW).round() as usize).max(32);
     let energies: Vec<f32> = data
         .chunks(window)
@@ -55,7 +63,7 @@ pub fn hits(data: &[f32], rate: u32) -> Vec<usize> {
     let mut last: Option<usize> = None;
     for (index, &energy) in energies.iter().enumerate() {
         let rested = last.is_none_or(|hit| index - hit >= MIN_GAP);
-        if rested && energy > average * 1.8 && energy > loudest * 0.04 {
+        if rested && energy > average * jump && energy > loudest * floor {
             found.push(index * window);
             last = Some(index);
         }
@@ -79,7 +87,16 @@ pub fn slices(markers: &[usize], start: usize, end: usize, rate: u32) -> Vec<(us
     cuts.windows(2).map(|pair| (pair[0], pair[1])).collect()
 }
 
-/// Equal parts, for chopping by bars or by count.
+/// Parts `step` frames long from `start`, the last one shorter if it must be: by beats or bars.
+pub fn every(start: usize, end: usize, step: usize) -> Vec<(usize, usize)> {
+    let step = step.max(1);
+    (start..end)
+        .step_by(step)
+        .map(|from| (from, (from + step).min(end)))
+        .collect()
+}
+
+/// Equal parts, for chopping by count.
 pub fn equal(start: usize, end: usize, parts: usize) -> Vec<(usize, usize)> {
     let at = |part: usize| start + (end - start) * part / parts.max(1);
     (0..parts).map(|part| (at(part), at(part + 1))).collect()
@@ -106,12 +123,20 @@ mod tests {
     #[test]
     fn finds_every_hit() {
         let times = [0.1, 0.5, 0.9, 1.45];
-        let found = hits(&beat(&times), RATE);
+        let found = hits(&beat(&times), RATE, SENSE);
         assert_eq!(found.len(), 4);
         for (frame, time) in found.iter().zip(times) {
             assert!((*frame as f64 / f64::from(RATE) - time).abs() < 0.02);
         }
-        assert!(hits(&[0.0; 4800], RATE).is_empty());
+        assert!(hits(&[0.0; 4800], RATE, SENSE).is_empty());
+        // A quiet hit among loud ones is found only when listening closely.
+        let mut data = beat(&[0.1, 0.9]);
+        let soft = beat(&[0.5]);
+        for (one, quiet) in data.iter_mut().zip(soft) {
+            *one += quiet * 0.2;
+        }
+        assert_eq!(hits(&data, RATE, 0.0).len(), 2);
+        assert_eq!(hits(&data, RATE, 1.0).len(), 3);
     }
 
     #[test]
@@ -130,5 +155,6 @@ mod tests {
         let cut = slices(&[30_000, 10_000, 10_100, 47_900], 0, 48_000, RATE);
         assert_eq!(cut, [(0, 10_000), (10_000, 30_000), (30_000, 48_000)]);
         assert_eq!(equal(10, 110, 4), [(10, 35), (35, 60), (60, 85), (85, 110)]);
+        assert_eq!(every(0, 250, 100), [(0, 100), (100, 200), (200, 250)]);
     }
 }

@@ -7,7 +7,10 @@
 use super::*;
 
 /// Ways to chop, in the order of the app's own list: by the hits it hears, or in equal parts.
-const CHOP_WAYS: [&str; 6] = ["Each hit", "2", "4", "8", "16", "32"];
+const CHOP_WAYS: [&str; 8] = ["Each hit", "Beats", "Bars", "2", "4", "8", "16", "32"];
+
+/// `chop` when the cuts were placed by hand, so no way of chopping is lit.
+pub const BY_HAND: usize = usize::MAX;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sample {
@@ -19,7 +22,10 @@ pub struct Sample {
     pub end: f32,
     pub cuts: Vec<f32>,
     pub parts: usize,
+    /// Which of CHOP_WAYS, or BY_HAND.
     pub chop: usize,
+    /// How readily a hit is heard, 0 to 1.
+    pub sense: f32,
     pub reverse: bool,
     pub normalize: bool,
     pub gain: f32,
@@ -33,6 +39,8 @@ pub struct Sample {
 
 /// Room above the wave for the trim grips and their times.
 const GRIPS: f32 = 30.0;
+/// Room under the wave for the cuts' grips, where a click adds a cut.
+const RAIL: f32 = 28.0;
 
 pub(super) fn sample_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let Some(sample) = &view.sample else {
@@ -147,7 +155,7 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
         wave[0] + 12.0,
         wave[1] + GRIPS + 6.0,
         wave[2] - 24.0,
-        wave[3] - GRIPS - 16.0,
+        wave[3] - GRIPS - 16.0 - RAIL,
     ];
     let [ix, iy, iw, ih] = inner;
     let middle = iy + ih / 2.0;
@@ -187,6 +195,7 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
             ui.fill([ix + iw * cut - 0.75, iy, 1.5, ih], 0.0, ui.inks.dim);
         }
     }
+    cut_rail(ui, sample, inner);
     if let Some((from, to)) = hovered {
         let cx = ix + iw * (from + to) / 2.0;
         let room = iw * (to - from);
@@ -231,17 +240,104 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
     }
 }
 
+/// The cuts between the parts, as shares, inside the part that plays.
+fn inner_cuts(sample: &Sample) -> Vec<f32> {
+    sample
+        .cuts
+        .iter()
+        .copied()
+        .filter(|cut| *cut > sample.start + 0.001 && *cut < sample.end - 0.001)
+        .collect()
+}
+
+/// Under the wave: a grip on each cut to drag it, a cross to take it away, and a click
+/// anywhere else to add one there.
+fn cut_rail(ui: &mut Ui, sample: &Sample, inner: [f32; 4]) {
+    let [ix, iy, iw, ih] = inner;
+    let rail = [ix, iy + ih + 4.0, iw, RAIL - 4.0];
+    let [_, ry, _, rh] = rail;
+    let cuts = inner_cuts(sample);
+    let near = |at: f32| [at - 10.0, ry, 42.0, rh];
+    let on_cut = cuts.iter().any(|cut| ui.over(near(ix + iw * cut)));
+    let pointer = ui.pointer.filter(|(px, py)| inside(rail, *px, *py));
+    // Where a click would cut: a faint line through the wave and a plus under it.
+    if let Some((px, _)) = pointer.filter(|_| !on_cut) {
+        let share = (px - ix) / iw;
+        if share > sample.start && share < sample.end {
+            ui.fill([px - 0.75, iy, 1.5, ih], 0.0, ui.inks.line);
+            ui.fill(
+                [px - 10.0, ry + rh / 2.0 - 10.0, 20.0, 20.0],
+                10.0,
+                ui.inks.dim,
+            );
+            ui.fill(
+                [px - 5.0, ry + rh / 2.0 - 0.75, 10.0, 1.5],
+                0.0,
+                ui.inks.back,
+            );
+            ui.fill(
+                [px - 0.75, ry + rh / 2.0 - 5.0, 1.5, 10.0],
+                0.0,
+                ui.inks.back,
+            );
+        }
+    } else if cuts.is_empty() {
+        let middle = ix + iw * (sample.start + sample.end) / 2.0;
+        let words = "Click here to cut";
+        ui.text(
+            words,
+            middle,
+            ry + rh / 2.0 + 4.0,
+            12.0,
+            ui.inks.dim,
+            0.5,
+            iw,
+        );
+    }
+    ui.hit(rail, Spot::CutAdd { wave: inner });
+    for (index, cut) in cuts.iter().enumerate() {
+        let at = ix + iw * cut;
+        let over = ui.over(near(at));
+        let color = if over { ui.inks.ink } else { ui.inks.dim };
+        let grip = [at - 5.0, ry + rh / 2.0 - 9.0, 10.0, 18.0];
+        ui.fill(grip, 5.0, color);
+        ui.fill([at - 0.5, grip[1] + 5.0, 1.0, 8.0], 0.5, ui.inks.back);
+        ui.hit(
+            [at - 10.0, ry, 20.0, rh],
+            Spot::CutMove { index, wave: inner },
+        );
+        if over {
+            let cross = [at + 12.0, ry + rh / 2.0 - 9.0, 18.0, 18.0];
+            let ink = if ui.over(cross) {
+                ui.inks.accent
+            } else {
+                ui.inks.dim
+            };
+            ui.outline(cross, 9.0, ink, 1.5);
+            let (cx, cy) = (cross[0] + 9.0, cross[1] + 9.0);
+            for way in [1.0, -1.0] {
+                ui.path(
+                    &[
+                        (cx - 4.0, cy - 4.0 * way - 0.8),
+                        (cx + 4.0, cy + 4.0 * way - 0.8),
+                        (cx + 4.0, cy + 4.0 * way + 0.8),
+                        (cx - 4.0, cy - 4.0 * way + 0.8),
+                    ],
+                    ink,
+                    None,
+                );
+            }
+            ui.hit(cross, Spot::CutRemove(index));
+        }
+    }
+}
+
 /// The part of the sound a point falls in, as shares, if it is one that plays.
 fn part_at(sample: &Sample, share: f32) -> Option<(f32, f32)> {
     if share < sample.start || share >= sample.end {
         return None;
     }
-    let lines: Vec<f32> = sample
-        .cuts
-        .iter()
-        .copied()
-        .filter(|cut| *cut > sample.start + 0.001 && *cut < sample.end - 0.001)
-        .collect();
+    let lines = inner_cuts(sample);
     let from = lines
         .iter()
         .copied()
@@ -260,7 +356,11 @@ fn chop_row(ui: &mut Ui, sample: &Sample, [x, top, w]: [f32; 3]) {
     ui.caption("CHOP INTO", x, top + 23.0, 80.0);
     let mut cx = x + 84.0;
     for (index, name) in CHOP_WAYS.iter().enumerate() {
-        let wide = if index == 0 { 92.0 } else { 46.0 };
+        let wide = match index {
+            0 => 92.0,
+            1 | 2 => 66.0,
+            _ => 46.0,
+        };
         ui.button(
             [cx, top, wide, 36.0],
             name,
@@ -269,8 +369,30 @@ fn chop_row(ui: &mut Ui, sample: &Sample, [x, top, w]: [f32; 3]) {
         );
         cx += wide + 6.0;
     }
-    if cx + 60.0 < x + w - 210.0 {
-        ui.text("parts", cx + 4.0, top + 23.0, 15.0, ui.inks.dim, 0.0, 56.0);
+    let room = x + w - 210.0 - 16.0 - cx;
+    if sample.chop == BY_HAND {
+        let words = "Cut by hand";
+        ui.text(
+            words,
+            cx + 4.0,
+            top + 23.0,
+            15.0,
+            ui.inks.dim,
+            0.0,
+            room.max(0.0),
+        );
+    } else if sample.chop == 0 && room > 120.0 {
+        // How closely it listens for hits: more finds the quiet ones too.
+        let found = format!("{} found", sample.parts);
+        let rect = [cx + 8.0, top - 4.0, room.min(220.0) - 8.0, 44.0];
+        ui.slide(
+            rect,
+            "Sensitivity",
+            &found,
+            sample.sense,
+            2,
+            Spot::Value(Value::Sense),
+        );
     }
     let send = match sample.parts {
         0 | 1 => "Put it on a pad".to_owned(),

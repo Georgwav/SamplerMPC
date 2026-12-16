@@ -281,7 +281,7 @@ impl Renderer {
             let buffers = [Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32],
             })];
             let targets: Vec<_> = spec
                 .targets
@@ -1030,6 +1030,7 @@ fn lit_source() -> String {
         ("TABLE_TONE", number("material.table.tone")),
         ("TABLE_CLOUDS", number("material.table.clouds")),
         ("TABLE_MOTTLE", number("material.table.mottle")),
+        ("OCCLUSION", number("material.occlusion.strength")),
         ("SCREEN_GLASS", number("material.glass.reflection")),
         ("ROOM_TONE", number("studio.room")),
         ("POOL_SIZE", number("studio.pool.size")),

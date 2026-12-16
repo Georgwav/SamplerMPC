@@ -70,6 +70,7 @@ pub enum Screen {
 pub enum Key {
     Open(Screen),
     Undo,
+    Redo,
     Tap,
     Bank,
     Repeat,
@@ -1572,6 +1573,7 @@ impl App {
             }
             (Key::Back, _) => self.back(),
             (Key::Undo, shift) => self.undo(!shift),
+            (Key::Redo, _) => self.undo(false),
             (Key::Tap, false) => {
                 // Tapping shows the tempo, unless the touch screen already does.
                 if self.os.is_none() {
@@ -1953,10 +1955,9 @@ impl App {
         self.edit_pad("level", |pad| pad.level = level.clamp(0.0, 1.0));
     }
 
-    /// Every light on the keys: its name, its colour (0 red, 1 green, 2 blue, 3 white), how bright.
-    /// Colours follow the design system: white where you are, green time, blue how the pads
-    /// play, orange recording or removing.
-    pub fn lights(&self) -> Vec<(&'static str, u8, f32)> {
+    /// Every light on the keys: its name and how bright. Its colour is its meaning, set in
+    /// design.json (`system.light.keys`), so the same colour always says the same thing.
+    pub fn lights(&self) -> Vec<(&'static str, f32)> {
         let on = |lit: bool| if lit { 1.0 } else { 0.0 };
         // Waiting for the first pad, RECORD blinks; recording, it stays on.
         let record = match self.recording {
@@ -1972,28 +1973,34 @@ impl App {
             (true, Some(beat)) if self.recording != Recording::Off => beat,
             (true, _) => 1.0,
         };
+        // Each screen key lights while its screen shows, so the device says where you are.
+        let showing = |screen: Screen| {
+            on(self.screen == screen || (screen == Screen::Mix && self.screen == Screen::Master))
+        };
         vec![
-            ("led-shift", 3, on(self.shift)),
-            (
-                "led-pad",
-                1,
-                on(self.pad().is_some_and(|pad| pad.mode == PadMode::Loop)),
-            ),
-            ("led-bank", 2, on(self.bank > 0)),
-            ("led-repeat", 1, on(self.repeat.is_some())),
-            ("led-levels", 1, on(self.levels)),
-            ("led-notes", 2, on(self.scale.is_some())),
-            ("led-mute", 2, on(self.mute || self.soloing)),
-            ("led-erase", 0, on(self.erase)),
-            ("led-copy", 3, on(self.copy)),
-            ("led-click", 1, click),
-            ("led-full", 3, on(self.full)),
-            ("led-tc", 1, on(self.grid > 0)),
-            ("led-fx", 2, on(self.xy)),
-            ("led-auto", 0, on(self.auto)),
-            ("led-record", 0, record),
-            ("led-overdub", 0, on(self.overdub)),
-            ("led-play", 1, play),
+            ("led-sounds", showing(Screen::Sounds)),
+            ("led-sample", showing(Screen::Sample)),
+            ("led-chop", showing(Screen::Chop)),
+            ("led-pad", showing(Screen::Pad)),
+            ("led-steps", showing(Screen::Steps)),
+            ("led-mix", showing(Screen::Mix)),
+            ("led-song", showing(Screen::Song)),
+            ("led-shift", on(self.shift)),
+            ("led-bank", on(self.bank > 0)),
+            ("led-repeat", on(self.repeat.is_some())),
+            ("led-levels", on(self.levels)),
+            ("led-notes", on(self.scale.is_some())),
+            ("led-mute", on(self.mute || self.soloing)),
+            ("led-erase", on(self.erase)),
+            ("led-copy", on(self.copy)),
+            ("led-click", click),
+            ("led-full", on(self.full)),
+            ("led-tc", on(self.grid > 0)),
+            ("led-fx", on(self.xy)),
+            ("led-auto", on(self.auto)),
+            ("led-record", record),
+            ("led-overdub", on(self.overdub)),
+            ("led-play", play),
         ]
     }
 
@@ -2192,19 +2199,36 @@ mod light_tests {
         App::new(&home, None, 48_000, &wake)
     }
 
-    fn light(app: &App, name: &str) -> (u8, f32) {
+    /// A key light's colour token, by its meaning in design.json, and how bright it is.
+    fn light(app: &App, name: &str) -> (String, f32) {
         app.lights()
             .into_iter()
-            .find(|(it, _, _)| *it == name)
-            .map(|(_, color, level)| (color, level))
+            .find(|(it, _)| *it == name)
+            .map(|(_, level)| (crate::design::key_light(name), level))
             .unwrap()
+    }
+
+    /// Every key light has a meaning in design.json, and each screen key lights for its screen.
+    #[test]
+    fn every_key_light_has_a_meaning_and_screens_say_where_you_are() {
+        let mut app = app();
+        for (name, _) in app.lights() {
+            crate::design::key_light(name);
+        }
+        app.press(Key::Open(Screen::Steps));
+        assert_eq!(light(&app, "led-steps"), ("color.glow.white".into(), 1.0));
+        assert_eq!(light(&app, "led-sounds").1, 0.0);
     }
 
     #[test]
     fn a_muted_pad_never_looks_empty() {
         let mut app = app();
         app.press(Key::Mute);
-        assert_eq!(light(&app, "led-mute").0, 2, "MUTE lights blue");
+        assert_eq!(
+            light(&app, "led-mute").0,
+            "color.glow.navy",
+            "MUTE lights blue"
+        );
         app.press_pad(2, 100);
         assert_eq!(app.pad_light(2), (2, 0.6), "muted, in MUTE");
         app.press(Key::Mute);
@@ -2218,7 +2242,11 @@ mod light_tests {
         let mut app = app();
         assert!(app.pad_light(0).1 > 0.0, "the starter kit's pads are lit");
         app.press(Key::Erase);
-        assert_eq!(light(&app, "led-erase").0, 0, "ERASE lights orange");
+        assert_eq!(
+            light(&app, "led-erase").0,
+            "color.glow.red",
+            "ERASE lights orange"
+        );
         // A fresh sequence has no hits, so nothing would be erased.
         assert!((0..16).all(|pad| app.pad_light(pad).1 == 0.0));
     }
@@ -2229,7 +2257,7 @@ mod light_tests {
         assert!(!app.busy());
         app.press(Key::Record);
         assert_eq!(app.recording, Recording::Armed);
-        assert_eq!(light(&app, "led-record").0, 0);
+        assert_eq!(light(&app, "led-record").0, "color.glow.red");
         assert!(app.busy(), "its blink needs frames");
     }
 

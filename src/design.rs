@@ -40,6 +40,26 @@ pub fn linear(path: &str) -> [f32; 3] {
     })
 }
 
+/// The glow colour token of a key's light, by the meaning design.json gives it
+/// (`system.light.keys` names the role, `system.light.roles` the colour).
+pub fn key_light(led: &str) -> String {
+    let role = token(&format!("system.light.keys.{led}"))
+        .as_str()
+        .unwrap_or_else(|| panic!("design.json gives {led} no role"));
+    let color = token(&format!("system.light.roles.{role}"))
+        .as_str()
+        .unwrap_or_else(|| panic!("design.json role {role} names no colour"));
+    format!("color.glow.{color}")
+}
+
+/// The glow colour token of every knob's light ring: one colour, so colour stays for meaning.
+pub fn ring_light() -> String {
+    let name = token("system.light.ring")
+        .as_str()
+        .expect("design.json system.light.ring names a colour");
+    format!("color.glow.{name}")
+}
+
 /// A pad colour on the touch screen or the device's screen, in that screen's own theme:
 /// the device's red is the theme's accent, and the others have their own token there, so
 /// every colour reads on the screen's background.
@@ -92,6 +112,13 @@ mod tests {
             color(&pad_on_screen(index, true));
             color(&pad_on_screen(index, false));
         }
+        for role in ["here", "time", "pads", "write"] {
+            let name = token(&format!("system.light.roles.{role}"))
+                .as_str()
+                .unwrap();
+            linear(&format!("color.glow.{name}"));
+        }
+        linear(&ring_light());
         for size in ["small", "medium", "large"] {
             assert!(number(&format!("os.radius.{size}")) > 0.0);
         }

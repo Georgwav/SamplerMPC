@@ -547,7 +547,7 @@ fn the_extra_keys_do_their_jobs() {
             .app
             .lights()
             .iter()
-            .any(|(light, _, level)| *light == name && *level > 0.5)
+            .any(|(light, level)| *light == name && *level > 0.5)
     };
     // Resting the pointer on a control says what it does.
     player

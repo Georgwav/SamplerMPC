@@ -1,0 +1,15 @@
+SamplerMPC for Linux (x86_64)
+
+Run it from here:
+
+    ./samplermpc
+
+Or install it for yourself, with a menu entry:
+
+    install -Dm755 samplermpc ~/.local/bin/samplermpc
+    install -Dm644 com.georgwav.samplermpc.png ~/.local/share/icons/hicolor/256x256/apps/com.georgwav.samplermpc.png
+    mkdir -p ~/.local/share/applications
+    sed "s|^Exec=.*|Exec=$HOME/.local/bin/samplermpc|" com.georgwav.samplermpc.desktop > ~/.local/share/applications/com.georgwav.samplermpc.desktop
+
+It needs ALSA (libasound2), which nearly every desktop has; PipeWire and PulseAudio
+play through it.

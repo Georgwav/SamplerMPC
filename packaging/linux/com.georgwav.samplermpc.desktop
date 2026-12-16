@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SamplerMPC
+GenericName=Sampler
+Comment=An MPC-style sampler
+Exec=samplermpc
+Icon=com.georgwav.samplermpc
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Sequencer;
+Keywords=sampler;drum;beat;MPC;sequencer;

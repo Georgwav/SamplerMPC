@@ -252,7 +252,13 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Click => "METRONOME: a click while you record. SHIFT: tempo, swing and bars",
         },
-        Control::Pad(_) => "A pad. Higher up plays harder. Option with its key: a soft hit",
+        Control::Pad(_) => {
+            if cfg!(target_os = "macos") {
+                "A pad. Higher up plays harder. Option with its key: a soft hit"
+            } else {
+                "A pad. Higher up plays harder. Alt with its key: a soft hit"
+            }
+        }
         Control::Knob(VOLUME) => "VOLUME: how loud everything is",
         Control::Knob(SELECT) => "SELECT: turn to move, push to choose",
         Control::Knob(GAIN) => "REC GAIN: how loud the input records",

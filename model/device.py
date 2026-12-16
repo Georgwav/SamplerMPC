@@ -478,81 +478,54 @@ def extrude(name, outline, z0, z1, material, edge=0.0, edge_segments=4):
     return o
 
 
+def pocket(outline, depth):
+    """A milled pocket: its walls bare milled metal; its floor dark like the pockets the keys sit in on top, or bare too."""
+    cut = extrude("pocket", outline, COVER_LOW - 1, COVER_LOW + depth, MILLED, edge=UNDER["deep"]["fillet"], edge_segments=4)
+    under_cuts.append(cut)
+
+
 def corner_feet():
     for sx in (-1, 1):
         for sy in (-1, 1):
             foot(sx * (W / 2 - FEET["inset"]), sy * (H / 2 - FEET["inset"]))
 
 
-# A flat machined cover held by a few purposeful screws: one in from each foot, one at the middle of each
-# side and two under the pads; a service hatch over the battery, parted from the cover by a hairline;
-# and the maker's regulatory label. The corners stay solid under the feet.
+# A unibody chassis milled out from below: an even grid of deep filleted pockets, like the pads, between straight ribs.
+# The middle is a solid island for the name; the corners stay solid under the feet.
+dp = UNDER["deep"]
+rib, wall = dp["rib"], dp["wall"]
+cols, rows = dp["grid"]
+x0, x1, y0, y1 = CX0 + wall, CX1 - wall, CY0 + wall, CY1 - wall
+cw, ch = (x1 - x0 - (cols - 1) * rib) / cols, (y1 - y0 - (rows - 1) * rib) / rows
+boss = dp["boss"]
+for c in range(cols):
+    for r in range(rows):
+        if c in boss["cols"] and r in boss["rows"]:
+            continue
+        if c in (0, cols - 1) and r in (0, rows - 1):
+            continue
+        px, py = x0 + c * (cw + rib), y0 + r * (ch + rib)
+        pocket(rounded_outline(px, py, px + cw, py + ch, dp["corner"], 10), dp["depth"])
+        lip = dp["lip"]
+        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + cw + lip, py + ch + lip, dp["corner"] + lip, 10), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
+bx0, by0 = x0 + min(boss["cols"]) * (cw + rib), y0 + min(boss["rows"]) * (ch + rib)
+bx1, by1 = x0 + (max(boss["cols"]) + 1) * (cw + rib) - rib, y0 + (max(boss["rows"]) + 1) * (ch + rib) - rib
+mx, my = (bx0 + bx1) / 2, (by0 + by1) / 2
+lip = dp["lip"]
+# The pad grid again, small: four by four little pockets in the middle.
+n, small_rib = 4, rib * 0.7
+sw, sh = (bx1 - bx0 - (n - 1) * small_rib) / n, (by1 - by0 - (n - 1) * small_rib) / n
+for c in range(n):
+    for r in range(n):
+        px, py = bx0 + c * (sw + small_rib), by0 + r * (sh + small_rib)
+        pocket(rounded_outline(px, py, px + sw, py + sh, dp["corner"] * 0.5, 8), dp["depth"] * 0.7)
+        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + sw + lip, py + sh + lip, dp["corner"] * 0.5 + lip, 8), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
+# A screw in each solid corner, inside the foot.
 for sx in (-1, 1):
     for sy in (-1, 1):
         screw(sx * (W / 2 - FEET["inset"] - 1.55), sy * (H / 2 - FEET["inset"] - 1.55))
-for sx, sy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-    screw(sx * (W / 2 - FEET["inset"] - 0.6), CMID + sy * (H / 2 - FEET["inset"] - 0.6) if sy else CMID)
-for sx in (-1, 1):
-    screw(sx * 4.2, CMID - 3.2)
-# The hatch: a rounded rectangle traced by a fine parting groove, with two screws of its own.
-hx0, hx1, hy0, hy1 = -8.6, -2.6, CMID + 3.4, CMID + 8.0
-
-
-def parting(outline_out, outline_in, depth):
-    """A hairline groove between two outlines of the same count, cut up into the cover: where two parts meet."""
-    mesh = bpy.data.meshes.new("parting")
-    bm = bmesh.new()
-    loops = [[bm.verts.new((x * M, y * M, z * M)) for x, y in outline] for outline, z in ((outline_out, COVER_LOW - 1), (outline_in, COVER_LOW - 1), (outline_in, COVER_LOW + depth), (outline_out, COVER_LOW + depth))]
-    n = len(outline_out)
-    for k in range(4):
-        a, b = loops[k], loops[(k + 1) % 4]
-        for i in range(n):
-            j = (i + 1) % n
-            bm.faces.new((a[i], a[j], b[j], b[i]))
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(mesh)
-    bm.free()
-    o = bpy.data.objects.new("parting", mesh)
-    bpy.context.collection.objects.link(o)
-    o.data.materials.append(POCKET)
-    return o
-
-
-under_cuts.append(parting(rounded_outline(hx0, hy0, hx1, hy1, 0.5, 8), rounded_outline(hx0 + 0.035, hy0 + 0.035, hx1 - 0.035, hy1 - 0.035, 0.465, 8), 0.05))
-for hx in (hx0 + 0.55, hx1 - 0.55):
-    screw(hx, (hy0 + hy1) / 2)
-# A finger notch at the hatch's edge, to lift it out.
-under_cuts.append(extrude("notch", rounded_outline(hx1 - 0.08, (hy0 + hy1) / 2 - 0.6, hx1 + 0.25, (hy0 + hy1) / 2 + 0.6, 0.15, 6), COVER_LOW - 1, COVER_LOW + 0.06, MILLED))
-
-
-def label(x, y, w, h):
-    """The regulatory label: a thin printed sticker on the bare metal, a barcode and lines of fine print."""
-    low = COVER_LOW - 0.006
-    remember("frame", prism("label", x - w / 2, y - h / 2, x + w / 2, y + h / 2, low, COVER_LOW + 0.002, PRINT_ON_METAL, corner=0.12, edge=0))
-    ink = []
-    # Lines of small print, as bars: the model, the serial, the ratings.
-    for k, share in enumerate((0.62, 0.8, 0.45, 0.7, 0.55)):
-        ly = y + h / 2 - 0.35 - k * 0.24
-        ink.append(prism("print", x - w / 2 + 0.3, ly - 0.04, x - w / 2 + 0.3 + (w - 0.6) * share, ly + 0.04, low - 0.003, low + 0.001, PRINT_DARK, corner=0.01, edge=0))
-    # The barcode along the bottom.
-    bx = x - w / 2 + 0.3
-    bar_rng = random.Random(3)
-    while bx < x + w / 2 - 1.3:
-        bw = bar_rng.choice((0.025, 0.025, 0.05, 0.075))
-        ink.append(prism("bar", bx, y - h / 2 + 0.25, bx + bw, y - h / 2 + 0.85, low - 0.003, low + 0.001, PRINT_DARK, corner=0.004, edge=0))
-        bx += bw + bar_rng.choice((0.025, 0.05))
-    # The marks' boxes at the bottom right.
-    for k in range(2):
-        mx = x + w / 2 - 0.5 - k * 0.55
-        ink.append(annulus("mark", mx, y - h / 2 + 0.55, 0.16, 0.2, low - 0.003, low + 0.001, PRINT_DARK, verts=32))
-    for o in ink:
-        for poly in o.data.polygons:
-            poly.use_smooth = False
-        remember("frame", o)
-
-
 # The name, small, along the front edge.
-name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + UNDER["deep"]["wall"] / 2, 0.3, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
+name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, 0.3, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
 # Its cut is filled light, so it reads on the dark metal.
 name_cut.data.materials.clear()
 name_cut.data.materials.append(PRINT_ON_METAL)
@@ -1291,8 +1264,6 @@ for ri in range(4):
         engrave(obj, name, lambda z0, z1, k=str(pad_id + 1), x=x0 + 0.33, y=y1 - 0.45: solid_text(k, x, y, 0.26, z0, z1, align="LEFT"), PRINT_SOFT)
 
 
-# The regulatory label on the underside, right of the battery hatch.
-label(4.6, CMID + 5.7, 6.2, 3.0)
 
 # Move it all so the feet stand on the table.
 for o in list(bpy.context.scene.objects):

@@ -429,6 +429,34 @@
     "satin": {
       "roughness": 0.42,
       "metalness": 1
+    },
+    "lens": {
+      "$comment": "Every LED's window, as the app draws it: smoked, glossy plastic that reads dark when off, faintly tinted by the colour behind it. Lit, the die makes a hot core that falls off to the lens edge, and a little light spills into the cap round it. tint: how much of the LED's colour shows through when off; core and edge: brightness at the centre and the rim of a lit lens; spill: how much of its light the cap round it carries; reach: how far that spill goes, m.",
+      "color": "#2A2B2E",
+      "roughness": 0.16,
+      "tint": 0.03,
+      "core": 2.4,
+      "edge": 0.45,
+      "spill": 0.22,
+      "reach": 0.0028
+    },
+    "plastic": {
+      "$comment": "Moulded caps, as the app draws them. Keys and knobs are hard plastic with a fine spark-eroded texture; pads are silicone, softer, with a velvet sheen at grazing angles and light that scatters inside them, so their shade and gaps are never dead. size and strength: the texture's grain, m and how much it tilts the surface; satin: how much the sheen varies across a cap; translucency: how much light the silicone and the hard caps let through; sheen: the silicone's grazing glow.",
+      "size": 0.00011,
+      "strength": 0.06,
+      "roughnessJitter": 0.05,
+      "satin": 0.05,
+      "translucency": {
+        "pad": 0.45,
+        "cap": 0.15
+      },
+      "sheen": 0.14
+    },
+    "ringLight": {
+      "$comment": "A knob's light ring: a frosted guide over a row of LEDs, so it shows each LED as a soft hot spot, is brightest along its middle, and leaks a little light past the lit end. hotspots: LEDs round the full circle; ripple: how much they show; leak: how much light runs past the end.",
+      "hotspots": 24,
+      "ripple": 0.14,
+      "leak": 0.06
     }
   },
   "padColors": [

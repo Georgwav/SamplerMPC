@@ -289,6 +289,10 @@
     "cap": {
       "roughness": 0.55
     },
+    "foot": {
+      "$comment": "Soft rubber feet: a dull sheen, not flat black.",
+      "roughness": 0.62
+    },
     "frame": {
       "$comment": "Bead-blasted anodised aluminium: a satin sheen that shows the studio's soft lights as gradients, with a fine even sparkle of grain.",
       "roughness": 0.4,
@@ -399,13 +403,13 @@
       }
     ],
     "environmentIntensity": 1.0,
-    "exposure": 0.82,
-    "keyLight": 1.4,
+    "exposure": 0.87,
+    "keyLight": 1.8,
     "fillLight": 0.15,
     "room": 0.22,
     "pool": {
       "$comment": "The pool of light the lamps make on the table: size in metres from the device's centre, edge how bright the table stays far away.",
-      "size": 0.5,
+      "size": 0.8,
       "edge": 0.5
     },
     "contrast": 0.35

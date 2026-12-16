@@ -550,7 +550,7 @@ impl Renderer {
             view: pose.matrix(size.0 as f32 / size.1.max(1) as f32),
             light,
             eye: pose.eye.extend(1.0),
-            sun: SUN.normalize().extend(1.4),
+            sun: SUN.normalize().extend(design::number("studio.keyLight")),
             device: Mat4::from_translation(-place.centre) * place.world.inverse(),
             half_size: (place.size / 2.0).extend((4.0 + 10.0 * place.lifted) / SHADOW_SIZE as f32),
             boxes: self.boxes,

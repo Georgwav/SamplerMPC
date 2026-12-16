@@ -147,7 +147,11 @@ fn surface(material: &gltf::Material) -> Material {
     let [r, g, b, _] = pbr.base_color_factor();
     Material {
         color: [r, g, b],
-        roughness: pbr.roughness_factor(),
+        roughness: if name == "foot" {
+            crate::design::number("material.foot.roughness")
+        } else {
+            pbr.roughness_factor()
+        },
         metal: pbr.metallic_factor(),
         coat: if matches!(name, "knob" | "glass") {
             0.15

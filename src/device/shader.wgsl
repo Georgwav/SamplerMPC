@@ -89,6 +89,7 @@ fn covered(at: f32, half: f32, spread: f32) -> f32 {
 
 const ROOM = vec3f(ROOM_TONE, ROOM_TONE * 1.005, ROOM_TONE * 1.028);
 const FLOOR = vec3f(0.87, 0.86, 0.83);
+const FILL = vec3f(0.36, 0.362, 0.37);
 
 /// The studio as seen along a ray, blurred by how rough the surface is.
 fn studio(origin: vec3f, ray: vec3f, blur: f32) -> vec3f {
@@ -110,7 +111,8 @@ fn studio(origin: vec3f, ray: vec3f, blur: f32) -> vec3f {
 fn ambient(n: vec3f) -> vec3f {
   let lamps = dot(scene.soft[0], vec4f(1.0, n)) + dot(scene.soft[1], vec4f(n.x * n.y, n.y * n.z, 3.0 * n.z * n.z - 1.0, n.x * n.z))
     + scene.soft[2].x * (n.x * n.x - n.y * n.y);
-  return mix(ROOM, FLOOR, 0.5 - 0.5 * n.y) + max(lamps, 0.0);
+  // The walls' light, kept brighter than they look in a reflection: they bounce the lamps.
+  return mix(FILL, FLOOR, 0.5 - 0.5 * n.y) + max(lamps, 0.0);
 }
 
 fn sunlight(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {

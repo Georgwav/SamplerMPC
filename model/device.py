@@ -1156,7 +1156,7 @@ def knob(ident, c, r, size, words, small=False, push=False):
 
 
 # ---------- layout (grid columns 0-21, rows 0-21) ----------
-knob("volume", 0, 0, 5, "VOLUME", small=True)
+knob("volume", 0, 0, 5, "MAIN VOLUME", small=True)
 # Under the volume, the edit that works anywhere: take back, and bring back.
 key("undo", 0, 5, 2.5, 1, "UNDO")
 key("redo", 2.5, 5, 2.5, 1, "REDO")
@@ -1190,7 +1190,7 @@ for row, dy in enumerate((0.17, -0.17)):
         remember(name, seg)
 engrave(meter_cap, "meter", lambda z0, z1: solid_text("OUT", mx0 + 0.3, my0 + 0.22, PLATE_SIZE, z0, z1, align="LEFT"), PRINT)
 
-knob("speed", 5, 6, 4, "SPEED")
+knob("speed", 5, 6, 4, "SOUND SPEED")
 knob("pitch", 9, 6, 4, "PITCH")
 knob("space", 13, 6, 4, "SPACE")
 
@@ -1201,7 +1201,7 @@ key("chop", 0, 8, 2.5, 2, "CHOP", light=True)
 key("pad", 2.5, 8, 2.5, 2, "PAD", light=True, second="LOOP")
 key("steps", 0, 10, 2.5, 2, "STEPS", light=True)
 key("mix", 2.5, 10, 2.5, 2, "MIX", light=True, second="MASTER")
-key("song", 0, 12, 2.5, 2, "SONG", light=True)
+key("song", 0, 12, 2.5, 2, "SONG", light=True, second="SAVE")
 key("seq", 2.5, 12, 2.5, 2, "NEXT SEQ", second="NEW")
 
 # This pad: a slim metal module for its level (a thin slot, a metal cap, three lights) beside what a press does to it.

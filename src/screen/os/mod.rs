@@ -20,9 +20,9 @@ mod sample;
 mod sounds;
 
 pub use export::{ExportSpot, ExportView};
-pub use grid::{Grid, GridTool, Keys, SNAP_NAMES};
+pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_words};
 pub use main::pad_velocity;
-pub use mixer::MixStrip;
+pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
 pub use sample::Sample;
 pub use sounds::{Browser, SoundRow};
@@ -100,6 +100,7 @@ pub struct View {
     /// Mixer: the sixteen pads of the bank, and the live effects on everything.
     pub strips: Vec<MixStrip>,
     pub master: Vec<Knob>,
+    pub out: Out,
     pub browser: Browser,
     /// The export sheet, over everything, while it is open.
     pub export: Option<ExportView>,
@@ -230,6 +231,8 @@ pub enum Spot {
     Snap(usize),
     /// A key of the grid's edit row.
     Tool(GridTool),
+    /// What the lane under the grid shows and sets, by its place in LANES.
+    LaneKind(usize),
     /// A row of the piano roll: plays that note.
     Key(usize),
     /// The pad before or after the selected one.
@@ -254,6 +257,8 @@ pub enum Spot {
     Strip(usize),
     TrackLevel(usize),
     Master(usize),
+    /// The device's output level, on the Mixer's Master strip.
+    Volume,
     Folder(usize),
     Sound(usize),
     /// Shows rows further on or back, by this many.

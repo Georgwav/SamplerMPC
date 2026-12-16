@@ -125,7 +125,8 @@ impl App {
                 // Program's cards show which values are this pad's and which every pad's.
                 Tab::Program => "",
                 Tab::Mixer => "",
-                Tab::Sounds => "Click a sound to hear it, then put it on a pad",
+                // Every row shows a play mark and every key names its pad: nothing to explain.
+                Tab::Sounds => "",
             }
             .into(),
         };

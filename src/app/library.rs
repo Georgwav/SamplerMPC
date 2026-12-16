@@ -110,20 +110,30 @@ impl App {
         format!("{bank}{}", self.selection.pad % PADS_PER_BANK + 1)
     }
 
-    /// Selects the pad a sound is on, or puts it on the next empty one. Never replaces a sound.
-    pub(super) fn place(&mut self, id: SoundId) -> bool {
+    /// The pad `place` would choose for a sound: the one it is on (true), or the next empty one.
+    pub(super) fn place_pad(&self, id: SoundId) -> Option<(usize, bool)> {
         let pads = self.pads();
         let on = pads
             .iter()
             .position(|pad| pad.layers.iter().any(|layer| layer.sound == id));
+        if let Some(pad) = on {
+            return Some((pad, true));
+        }
         let from = self.bank * PADS_PER_BANK;
-        let mut all = (0..PADS).map(|step| (from + step) % PADS);
-        let Some(pad) = on.or_else(|| all.find(|&pad| pads[pad].layers.is_empty())) else {
+        (0..PADS)
+            .map(|step| (from + step) % PADS)
+            .find(|&pad| pads[pad].layers.is_empty())
+            .map(|pad| (pad, false))
+    }
+
+    /// Selects the pad a sound is on, or puts it on the next empty one. Never replaces a sound.
+    pub(super) fn place(&mut self, id: SoundId) -> bool {
+        let Some((pad, on)) = self.place_pad(id) else {
             self.say("All 128 pads are full");
             return false;
         };
         self.select(pad);
-        if on.is_none() {
+        if !on {
             let sound = &self.project.sounds[&id];
             let pad = new_pad(id, sound);
             self.edit_pad("add", |old| *old = pad);

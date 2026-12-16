@@ -65,6 +65,8 @@ pub struct KitPad {
     pub choke: Option<u8>,
     /// Played by hand while the sequence runs, it waits for the next beat.
     pub snap: bool,
+    /// Hit again, it rings on under the new hit instead of making way for it.
+    pub ring: bool,
     pub level: f32,
     pub pan: f32,
     pub send: f32,
@@ -78,6 +80,7 @@ impl Default for KitPad {
             mode: PadMode::default(),
             choke: None,
             snap: false,
+            ring: false,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -762,7 +765,8 @@ impl Engine {
         for voice in &mut self.voices {
             if voice.pad == pad {
                 // Different notes of one pad sound together, as a chord.
-                if voice.tune == tune {
+                // A loop always makes way, so a second press can stop it.
+                if voice.tune == tune && (voice.looped || !sound.ring) {
                     was_looping |= voice.looped && !voice.fading;
                     voice.fading = true;
                 }
@@ -1011,6 +1015,7 @@ mod tests {
             mode,
             choke,
             snap: false,
+            ring: false,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -1542,5 +1547,24 @@ mod tests {
             .is_ok()
         );
         assert!((run(&mut engine, 128, 128)[0] - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_pad_set_to_ring_on_is_not_cut_by_its_next_hit() {
+        for (ring, rings_on) in [(false, false), (true, true)] {
+            let sound = pad(48_000, PadMode::OneShot, None).map(|pad| KitPad { ring, ..pad });
+            let (mut remote, mut engine) = with(vec![sound]);
+            let hit = || Command::Hit {
+                pad: 0,
+                velocity: 127,
+                tune: 0,
+            };
+            remote.send(hit());
+            run(&mut engine, 1000, 128);
+            remote.send(hit());
+            run(&mut engine, 1000, 128);
+            let both = remote.status.voices.load(Relaxed) == 2;
+            assert_eq!(both, rings_on, "ring {ring}");
+        }
     }
 }

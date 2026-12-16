@@ -805,6 +805,7 @@ impl App {
                 mode: pad.mode,
                 choke: pad.choke,
                 snap: pad.snap,
+                ring: pad.ring,
                 level: if pad.mute || (!self.solo.is_empty() && !self.solo.contains(&index)) {
                     0.0
                 } else {

@@ -29,7 +29,7 @@ use crate::media::files::{self, Audio};
 use crate::media::kit;
 use crate::project::model::{
     Effect, EffectKind, Event, Layer, Length, Move, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode,
-    Project, Selection, Sequence, Sound, SoundId, TrackKind, WholeMix,
+    Project, Selection, Sequence, Shape, Sound, SoundId, TrackKind, WholeMix,
 };
 use crate::project::{pattern, store};
 
@@ -178,6 +178,71 @@ pub(crate) fn level_velocity(pad: usize) -> u8 {
     ((pad.min(15) as u8) + 1) * 8 - 1
 }
 
+/// What 16 Levels steps through across the pads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LevelsOf {
+    #[default]
+    Loudness,
+    Pitch,
+    Filter,
+    Length,
+}
+
+impl LevelsOf {
+    pub(crate) const ALL: [Self; 4] = [Self::Loudness, Self::Pitch, Self::Filter, Self::Length];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Loudness => "Loudness",
+            Self::Pitch => "Pitch",
+            Self::Filter => "Filter",
+            Self::Length => "Length",
+        }
+    }
+
+    /// How the `pad`th of the 16 plays, hit `velocity` hard: how hard, how far off its
+    /// pitch, and its shape; with what the pad says, and how full it shows.
+    pub(crate) fn play(self, pad: usize, velocity: u8) -> ((u8, i8, Shape), String, f32) {
+        let step = pad.min(15);
+        let share = (step + 1) as f32 / 16.0;
+        match self {
+            Self::Loudness => {
+                let velocity = level_velocity(step);
+                let name = format!("Level {velocity}");
+                (
+                    (velocity, 0, Shape::default()),
+                    name,
+                    f32::from(velocity) / 127.0,
+                )
+            }
+            // The ninth pad plays the sound as it is; the rest go a semitone apart.
+            Self::Pitch => {
+                let tune = step as i8 - 8;
+                let name = if tune > 0 {
+                    format!("+{tune}")
+                } else {
+                    tune.to_string()
+                };
+                ((velocity, tune, Shape::default()), name, share)
+            }
+            Self::Filter => {
+                let shape = Shape {
+                    filter: share,
+                    ..Shape::default()
+                };
+                ((velocity, 0, shape), format!("Filter {}", step + 1), share)
+            }
+            Self::Length => {
+                let shape = Shape {
+                    length: share,
+                    ..Shape::default()
+                };
+                ((velocity, 0, shape), format!("Length {}", step + 1), share)
+            }
+        }
+    }
+}
+
 /// The settings on the front, named as engraved, and what each of their two ends means.
 const SETTINGS: [(&str, [&str; 2]); 5] = [
     ("KEY SOUNDS", ["off", "on"]),
@@ -278,6 +343,8 @@ pub struct App {
     mute: bool,
     erase: bool,
     levels: bool,
+    /// What the 16 levels change.
+    levels_of: LevelsOf,
     /// What the control under the pointer does, shown on the screen.
     help: Option<String>,
     /// Where the pointer rests on the screen, 0 to 1 across and down.
@@ -462,6 +529,7 @@ impl App {
             mute: false,
             erase: false,
             levels: false,
+            levels_of: LevelsOf::default(),
             help: None,
             pointer: None,
             zoomed: false,
@@ -1056,6 +1124,7 @@ impl App {
                 live,
                 position,
                 clock,
+                shape,
             } => {
                 let index = usize::from(pad);
                 self.flashes.push((index, f32::from(velocity) / 127.0));
@@ -1089,6 +1158,7 @@ impl App {
                     length: PPQ / 4,
                     chance: 100,
                     ratchet: 1,
+                    shape,
                 };
                 let half = (f64::from(ticks) * per_tick / 2.0) as u64;
                 self.fresh.push((event, clock + half));
@@ -1317,12 +1387,17 @@ impl App {
 
     fn play_pad(&mut self, pad: usize, index: usize, velocity: u8) {
         let mut notes_too: &[usize] = &[];
+        let mut shape = Shape::default();
         let (index, velocity, tune) = match self.scale {
             Some(scale) => {
                 notes_too = CHORDS[self.chords].1;
                 (self.selection.pad, velocity, self.pad_note(scale, pad))
             }
-            None if self.levels => (self.selection.pad, level_velocity(pad), 0),
+            None if self.levels => {
+                let ((velocity, tune, level_shape), _, _) = self.levels_of.play(pad, velocity);
+                shape = level_shape;
+                (self.selection.pad, velocity, tune)
+            }
             None => {
                 self.select(index);
                 (index, velocity, 0)
@@ -1355,6 +1430,9 @@ impl App {
             return;
         }
         for &tune in &tunes {
+            if !shape.is_plain() {
+                self.send(Command::Shape(shape));
+            }
             self.send(Command::Hit {
                 pad: index as u8,
                 velocity,
@@ -1551,6 +1629,7 @@ impl App {
                     length,
                     chance: 100,
                     ratchet: 1,
+                    shape: Default::default(),
                 });
             }
         });

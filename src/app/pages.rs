@@ -1639,6 +1639,7 @@ fn chop_sequence(
                 length: (tick(stop) - tick(start)).max(1),
                 chance: 100,
                 ratchet: 1,
+                shape: Default::default(),
             });
         }
     }

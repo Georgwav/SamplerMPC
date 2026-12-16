@@ -78,6 +78,7 @@ pub fn sequence(
                     chance: event.chance,
                     gain: track.level.clamp(0.0, 1.0),
                     pan: track.pan.clamp(-1.0, 1.0),
+                    shape: event.shape,
                 });
             }
         }
@@ -96,6 +97,7 @@ pub fn sequence(
                 chance: 100,
                 gain: 1.0,
                 pan: 0.0,
+                shape: Default::default(),
             });
         }
     }
@@ -177,6 +179,7 @@ mod tests {
             length: 10,
             chance: 100,
             ratchet: 1,
+            shape: Default::default(),
         }
     }
 

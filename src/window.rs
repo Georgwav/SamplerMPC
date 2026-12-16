@@ -97,6 +97,28 @@ impl Prefs {
     }
 }
 
+/// The name the Linux desktop knows the app by: its .desktop file and icon.
+#[cfg(all(unix, not(target_os = "macos")))]
+const APP_ID: &str = "com.georgwav.samplermpc";
+
+/// The Dock and app switcher icon. A bundled app takes it from its bundle, but one started
+/// from a terminal (`cargo run`) would show a blank "exec" icon: this gives it the same one.
+#[cfg(target_os = "macos")]
+fn dock_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../assets/icon/SamplerMPC.icns"));
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    // SAFETY: on the main thread, with an image that lives as long as the app holds it.
+    unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(Some(&image)) };
+}
+
 /// A light tap from the trackpad, as a detent clicks under the finger.
 fn haptic() {
     #[cfg(target_os = "macos")]
@@ -288,6 +310,8 @@ impl ApplicationHandler<Event> for Desk {
             .with_min_inner_size(LogicalSize::new(560.0, 480.0))
             .with_visible(false);
         #[cfg(target_os = "macos")]
+        dock_icon();
+        #[cfg(target_os = "macos")]
         let looks = {
             use winit::platform::macos::WindowAttributesExtMacOS;
             looks
@@ -297,6 +321,15 @@ impl ApplicationHandler<Event> for Desk {
         };
         #[cfg(not(target_os = "macos"))]
         let looks = looks.with_window_icon(icon());
+        // On Linux the desktop finds the icon through the .desktop file with this name.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let looks = {
+            use winit::platform::{
+                wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11,
+            };
+            let looks = WindowAttributesExtWayland::with_name(looks, APP_ID, "samplermpc");
+            WindowAttributesExtX11::with_name(looks, APP_ID, "samplermpc")
+        };
         let proxy = std::sync::Mutex::new(self.proxy.clone());
         let bar = Bar::new(move |action| {
             if let Ok(proxy) = proxy.lock() {

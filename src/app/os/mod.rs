@@ -301,6 +301,7 @@ impl App {
             _ => {}
         }
         self.os_paint = None;
+        self.os_stretch = None;
         self.last_edit = None;
         self.changed = true;
     }
@@ -717,5 +718,73 @@ mod tests {
         app.grid = PPQ / 6;
         let grid = app.os_grid(&sequence);
         assert_eq!((grid.total, grid.bar, grid.beat), (48, 24, 6));
+    }
+
+    #[test]
+    fn a_note_is_drawn_longer_by_dragging_right() {
+        let mut app = app();
+        app.select(4);
+        app.open_os();
+        app.os = Some(Tab::Grid);
+        let notes = find(&mut app, |spot| *spot == Spot::Notes);
+        app.os_press(notes, middle(notes));
+        let cells = find(&mut app, |spot| matches!(spot, Spot::Cells { .. }));
+        let [x, y, w, h] = cells.rect;
+        let step = w / app.os_view().grid.steps as f32;
+        let bottom = y + h - 2.0;
+        let note = |app: &App| {
+            app.sequence().tracks[0]
+                .events
+                .iter()
+                .find(|event| event.pad == 4 && event.tune == 0 && event.tick == STEP)
+                .map(|event| event.length)
+        };
+        app.os_press(cells, (x + step * 1.5, bottom));
+        app.os_drag(cells, (x + step * 4.5, bottom), (step * 3.0, 0.0));
+        app.os_release(cells);
+        assert_eq!(note(&app), Some(STEP * 4));
+        // Pressing where it runs on moves its end; pressing its start takes it away.
+        app.os_press(cells, (x + step * 3.5, bottom));
+        app.os_drag(cells, (x + step * 2.5, bottom), (-step, 0.0));
+        app.os_release(cells);
+        assert_eq!(note(&app), Some(STEP * 2));
+        app.os_press(cells, (x + step * 1.5, bottom));
+        app.os_release(cells);
+        assert_eq!(note(&app), None);
+    }
+
+    #[test]
+    fn the_lane_also_sets_chance_and_repeats() {
+        let mut app = app();
+        app.open_os();
+        app.os = Some(Tab::Grid);
+        let cells = find(&mut app, |spot| matches!(spot, Spot::Cells { .. }));
+        let [x, y, _, _] = cells.rect;
+        if !app.has_hit(app.bank * PADS_PER_BANK, 0, None) {
+            app.os_press(cells, (x + 1.0, y + 1.0));
+            app.os_release(cells);
+        }
+        let first = |app: &App| {
+            app.sequence().tracks[0]
+                .events
+                .iter()
+                .find(|event| event.pad as usize == app.selection.pad && event.tick < STEP)
+                .copied()
+                .unwrap()
+        };
+        for (kind, share) in [(1, 0.5), (2, 0.5)] {
+            let key = find(&mut app, |spot| *spot == Spot::LaneKind(kind));
+            app.os_press(key, middle(key));
+            let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
+            let [lx, ly, _, lh] = lane.rect;
+            app.os_press(lane, (lx + 1.0, ly + lh * (1.0 - share)));
+            app.os_release(lane);
+        }
+        let event = first(&app);
+        assert!((45..=55).contains(&event.chance), "{}", event.chance);
+        assert_eq!(event.ratchet, 4);
+        let view = app.os_view();
+        assert_eq!(view.grid.lane_kind, 2);
+        assert_eq!(view.grid.marks[0][0].1, 4);
     }
 }

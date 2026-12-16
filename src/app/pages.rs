@@ -28,30 +28,6 @@ pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
     ("Layers", ["Layer", "From", "Pick"]),
 ];
 
-/// The first start: five things that make the device make sense.
-pub(super) const TOUR: [(&str, &str); 5] = [
-    (
-        "Play the pads",
-        "Click one. Higher up on a pad plays it harder",
-    ),
-    (
-        "Press PLAY",
-        "Space plays and stops. RECORD records 2 bars from the first pad",
-    ),
-    (
-        "Turn the knobs",
-        "Drag one up or down. This screen names each knob above it",
-    ),
-    (
-        "Open the touch screen",
-        "The corner button here: Main, Grid, Program, Mixer and Sounds",
-    ),
-    (
-        "Add your own sounds",
-        "Drop a file or a song on the window. Songs split into their parts",
-    ),
-];
-
 fn dial(name: &'static str, value: impl Into<String>, share: f64) -> Dial {
     Dial {
         name,
@@ -230,17 +206,6 @@ impl App {
             _ if self.erase => "Press a pad to erase its hits".into(),
             _ => hint.into(),
         };
-        let (title, body, hint) = match self.tour.and_then(|step| TOUR.get(step)) {
-            Some((big, small)) => (
-                format!("Welcome  {} of {}", self.tour.unwrap_or(0) + 1, TOUR.len()),
-                Body::Words {
-                    big: (*big).into(),
-                    small: (*small).into(),
-                },
-                "Click the screen to go on. ESC skips the tour".into(),
-            ),
-            None => (title, body, hint),
-        };
         let bank = char::from(b'A' + (self.selection.pad / PADS_PER_BANK) as u8);
         Page {
             title,
@@ -331,7 +296,8 @@ impl App {
         };
         let hint = match self.can_split() {
             Some(_) => "Push SELECT to split it into vocals, drums, bass and music",
-            None => "Play the pads. Click BPM above to set the tempo",
+            // The pads, and the BPM that lights up under the pointer, say it themselves.
+            None => "",
         };
         (self.name(), body, hint)
     }
@@ -1193,11 +1159,6 @@ impl App {
 
     /// A click on the screen does what it lands on. True if a file should be chosen.
     pub fn click_screen(&mut self, x: f32, y: f32) -> bool {
-        if let Some(step) = self.tour {
-            self.tour = (step + 1 < TOUR.len()).then_some(step + 1);
-            self.changed = true;
-            return false;
-        }
         let page = self.page();
         match crate::screen::spot(&page, x, y) {
             Some(Spot::Title) if self.screen != Screen::Home => self.press(Key::Back),

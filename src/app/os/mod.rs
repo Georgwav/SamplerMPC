@@ -111,25 +111,12 @@ impl App {
             (Some(layer), Tab::Sample) => self.os_sample(layer),
             _ => None,
         };
-        let hint = match (self.typing_hint(), &self.message) {
-            (Some(typing), _) => typing,
-            (_, Some((message, _))) => message.clone(),
-            _ => match tab {
-                Tab::Main => {
-                    "Click a pad to play it, higher up is harder. Click BPM to type the tempo, drag it to slide"
-                }
-                // The grid shows what a click does where the pointer is, so it needs no words.
-                Tab::Grid => "",
-                // The Sample tab's grips, shading and play marks say it themselves.
-                Tab::Sample => "",
-                // Program's cards show which values are this pad's and which every pad's.
-                Tab::Program => "",
-                Tab::Mixer => "",
-                // Every row shows a play mark and every key names its pad: nothing to explain.
-                Tab::Sounds => "",
-            }
-            .into(),
-        };
+        // Every tab explains itself: the line under it only says what just happened.
+        let hint = self
+            .message
+            .as_ref()
+            .map(|(message, _)| message.clone())
+            .unwrap_or_default();
         View {
             tab,
             light: self.light,
@@ -137,6 +124,7 @@ impl App {
             armed: self.recording == Recording::Armed,
             recording: self.recording == Recording::On || self.overdub,
             tempo: sequence.tempo,
+            typing: self.typed_tempo().map(str::to_owned),
             hint,
             sequence: Sequence {
                 name: sequence.name.clone(),
@@ -508,15 +496,30 @@ mod tests {
     }
 
     #[test]
-    fn the_tour_goes_on_with_each_click_and_then_ends() {
+    fn no_tab_needs_a_line_of_help() {
         let mut app = app();
-        app.tour = Some(0);
-        assert!(app.page().title.starts_with("Welcome  1 of"));
-        for _ in 0..super::super::pages::TOUR.len() {
-            assert!(app.tour.is_some());
-            app.click_screen(0.5, 0.5);
+        app.open_os();
+        for tab in [
+            Tab::Main,
+            Tab::Grid,
+            Tab::Sample,
+            Tab::Program,
+            Tab::Mixer,
+            Tab::Sounds,
+        ] {
+            app.os = Some(tab);
+            assert_eq!(app.os_view().hint, "", "{tab:?}");
         }
-        assert_eq!(app.tour, None);
-        assert!(!app.page().title.starts_with("Welcome"));
+    }
+
+    #[test]
+    fn a_typed_tempo_shows_in_its_field() {
+        let mut app = app();
+        app.open_os();
+        assert_eq!(app.os_view().typing, None);
+        app.start_typing_tempo();
+        app.type_tempo(crate::app::tempo::TypeKey::Digit(9));
+        assert_eq!(app.os_view().typing.as_deref(), Some("9"));
+        assert_eq!(app.os_view().hint, "");
     }
 }

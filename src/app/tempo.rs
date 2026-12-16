@@ -112,12 +112,6 @@ impl App {
         }
         self.set_tempo(tempo);
     }
-
-    /// The line that shows what is being typed, as a hint on the screen.
-    pub fn typing_hint(&self) -> Option<String> {
-        self.typed_tempo()
-            .map(|typed| format!("Tempo: {typed}_ BPM. Enter sets it, Esc cancels"))
-    }
 }
 
 #[cfg(test)]

@@ -50,8 +50,6 @@ const DETENT_GAP: Duration = Duration::from_millis(28);
 struct Prefs {
     volume: f32,
     settings: Vec<bool>,
-    /// The first-run tour has been shown.
-    toured: bool,
 }
 
 const SETTINGS_AT_FIRST: [bool; 5] = [true, true, true, false, false];
@@ -61,7 +59,6 @@ impl Default for Prefs {
         Self {
             volume: 0.8,
             settings: SETTINGS_AT_FIRST.to_vec(),
-            toured: false,
         }
     }
 }
@@ -84,7 +81,6 @@ impl Prefs {
             settings: (0..SETTINGS_AT_FIRST.len())
                 .map(|which| app.setting(which))
                 .collect(),
-            toured: true,
         }
     }
 
@@ -220,9 +216,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.bright = setting(2);
     app.light = setting(3);
     app.big_screen = setting(4);
-    if !prefs.toured {
-        app.tour = Some(0);
-    }
     let model = Model::load()?;
     let mut desk = Desk {
         app,
@@ -787,10 +780,11 @@ impl Desk {
                 self.app.changed = true;
             }
             if let Some(shown) = &self.shown {
-                shown.window.set_cursor(if under.is_some() {
-                    CursorIcon::Pointer
-                } else {
-                    CursorIcon::Default
+                // The tempo slides when dragged up or down, so its pointer says so.
+                shown.window.set_cursor(match under {
+                    Some(os::Spot::Tempo) => CursorIcon::NsResize,
+                    Some(_) => CursorIcon::Pointer,
+                    None => CursorIcon::Default,
                 });
             }
             return;
@@ -990,11 +984,6 @@ impl Desk {
             return;
         }
         if self.tempo_key(code, down) {
-            return;
-        }
-        if down && code == KeyCode::Escape && self.app.tour.is_some() {
-            self.app.tour = None;
-            self.app.changed = true;
             return;
         }
         if down && code == KeyCode::Escape && self.app.os.is_some() {

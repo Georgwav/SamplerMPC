@@ -385,6 +385,31 @@ impl Engine {
         self.status.ringing.store(self.echo.ringing(), Relaxed);
     }
 
+    /// Lets every sound go at once, while nothing can be heard anyway.
+    pub fn quiet(&mut self) {
+        while let Some(voice) = self.voices.pop() {
+            self.discard(Trash::Clip(voice.clip));
+        }
+        while let Some((clip, _)) = self.touches.pop() {
+            self.discard(Trash::Clip(clip));
+        }
+        self.status.voices.store(0, Relaxed);
+    }
+
+    /// Takes in everything sent while nothing could be heard, without playing any of it.
+    pub fn catch_up(&mut self) {
+        while self.trash.slots() > VOICES + GIVING_WAY {
+            let Ok(command) = self.commands.pop() else {
+                break;
+            };
+            match command {
+                Command::Hit { .. } => {}
+                Command::Preview(clip) | Command::Touch(clip) => self.discard(Trash::Clip(clip)),
+                other => self.apply(other),
+            }
+        }
+    }
+
     fn touch(&mut self, output: &mut [Frame]) {
         let mut index = 0;
         while index < self.touches.len() {
@@ -1241,5 +1266,29 @@ mod tests {
         // One quiet voice, 2/127 of 0.5, comes in; nothing drops away at once.
         assert!(step < 0.01, "{step}");
         assert_eq!(remote.status.voices.load(Relaxed) as usize, VOICES);
+    }
+
+    #[test]
+    fn what_is_sent_while_nothing_is_heard_is_taken_in_but_not_played() {
+        let (mut remote, mut engine) = with(vec![pad(100, PadMode::OneShot, None)]);
+        engine.catch_up();
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        remote.send(Command::Volume(0.5));
+        engine.catch_up();
+        assert!(run(&mut engine, 200, 128).iter().all(|x| *x == 0.0));
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        let sound = run(&mut engine, 200, 128);
+        // Plays now, and already on its way to the volume sent while it was quiet.
+        assert!(sound[0] > 0.3 && sound[0] < 0.49, "{}", sound[0]);
+        engine.quiet();
+        assert_eq!(remote.status.voices.load(Relaxed), 0);
     }
 }

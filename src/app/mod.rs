@@ -189,6 +189,10 @@ pub struct App {
     take: Option<Take>,
     /// Samples what the device plays instead of the microphone.
     sample_self: bool,
+    /// The input a take records from, by name; None is the computer's own choice.
+    input_name: Option<String>,
+    /// The inputs there are, read when the Sample tab first needs them.
+    inputs: Option<Vec<String>>,
     /// Decibels a take waits for.
     threshold: f32,
     take_bars: u32,
@@ -352,6 +356,8 @@ impl App {
             splitting: None,
             take: None,
             sample_self: false,
+            input_name: None,
+            inputs: None,
             threshold: -40.0,
             take_bars: 0,
             master: Master::default(),

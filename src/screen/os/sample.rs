@@ -4,6 +4,7 @@
 //! the time they sit at, what is cut off is shaded, and the part under the pointer
 //! lights up with a play mark before it is clicked.
 
+use super::record::{record_button, record_page, record_settings};
 use super::*;
 
 /// Ways to chop, in the order of the app's own list: by the hits it hears, or in equal parts.
@@ -59,6 +60,10 @@ const GRIPS: f32 = 30.0;
 const RAIL: f32 = 28.0;
 
 pub(super) fn sample_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
+    if view.rec.state != RecState::Ready {
+        record_page(ui, &view.rec, [x, y, w, h]);
+        return;
+    }
     let Some(sample) = &view.sample else {
         empty(ui, view, [x, y, w, h]);
         return;
@@ -72,23 +77,23 @@ pub(super) fn sample_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     shape_row(ui, sample, [x, top + 36.0 + 22.0, w]);
 }
 
-/// No sound yet: one thing to do, said once.
+/// No sound yet: record one, or add a file, and how a recording will go.
 fn empty(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
-    let middle = y + h / 2.0;
+    let room = w.min(680.0);
+    let left = x + (w - room) / 2.0;
+    let top = y + (h - 330.0).max(0.0) / 2.0;
     let big = format!("{} has no sound yet", view.chosen.label);
-    ui.text(
-        &big,
-        x + w / 2.0,
-        middle - 30.0,
-        28.0,
-        ui.inks.ink,
-        0.5,
-        w - 40.0,
+    ui.text(&big, left, top + 28.0, 28.0, ui.inks.ink, 0.0, room);
+    let small = "Record one here, or add a file. You can also drop one on the device";
+    ui.text(small, left, top + 56.0, 15.0, ui.inks.dim, 0.0, room);
+    record_button(ui, [left, top + 78.0, 150.0, 42.0], "Record");
+    ui.button(
+        [left + 158.0, top + 78.0, 150.0, 42.0],
+        "Add a file",
+        false,
+        Spot::AddFile,
     );
-    let small = "Drop a file on the device, or add one";
-    ui.text(small, x + w / 2.0, middle, 15.0, ui.inks.dim, 0.5, w - 40.0);
-    let add = [x + w / 2.0 - 75.0, middle + 18.0, 150.0, 40.0];
-    ui.button(add, "Add a file", true, Spot::AddFile);
+    record_settings(ui, &view.rec, [left, top + 160.0, room]);
 }
 
 /// The name, how long it plays, and what acts on the whole sound.

@@ -6,6 +6,7 @@ mod grid;
 mod main;
 pub(super) mod mixer;
 mod program;
+mod record;
 mod sample;
 mod sounds;
 
@@ -170,6 +171,7 @@ impl App {
             chosen,
             grid,
             sample,
+            rec: self.os_rec(),
             pointer: self.os_pointer,
             window: self.big_screen,
             progress: self.record_progress(),
@@ -270,7 +272,8 @@ impl App {
             _ => {
                 let _ = self.main_press(hit)
                     || self.grid_press(hit, (x, y))
-                    || self.sample_press(hit, x);
+                    || self.sample_press(hit, x)
+                    || self.record_press(hit);
             }
         }
         Ask::Nothing
@@ -333,6 +336,7 @@ impl App {
                 let cents = (share * 100.0 - 50.0).round() as i8;
                 self.edit_layer("fine", |layer| layer.cents = cents);
             }
+            Value::Threshold => self.set_threshold(share),
             Value::Sense => {
                 self.sense = share as f32;
                 self.changed = true;

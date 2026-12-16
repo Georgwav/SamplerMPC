@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
-use super::worker::{Added, Export, Goes, Job, Worker};
+use super::worker::{Added, Goes, Job, Worker};
 use super::{App, Recording, Screen, fresh};
 use crate::audio::engine::{Command, Frame};
 use crate::audio::input::Input;
@@ -12,7 +12,7 @@ use crate::project::model::{
     Layer, Length, MAX_LAYERS, Origin, PADS, PADS_PER_BANK, Pad, PadMode, Part, Project, Selection,
     Sound, SoundId,
 };
-use crate::project::{import, pattern, store};
+use crate::project::{import, store};
 use crate::split::{self, News, Split};
 
 /// A song longer than this can be split.
@@ -621,58 +621,6 @@ impl App {
                 self.say(format!("Missing sounds: {}", missing.join(", ")));
             }
             Ok(_) => {}
-            Err(message) => self.say(message),
-        }
-    }
-
-    // ---------- export ----------
-
-    /// Writes the song, or this sequence if there is none, as a mix and pad by pad.
-    pub fn export(&mut self) {
-        let pattern = pattern::song(&self.project, self.rate).unwrap_or_else(|| {
-            pattern::sequence(&self.project, self.sequence(), self.rate, false, &[])
-        });
-        if pattern.hits.is_empty() {
-            return self.say("Record something first, then export it");
-        }
-        // "A01 Kick": the pad first, so the files sort as the pads do.
-        let names = self.pads().iter().enumerate().map(|(index, pad)| {
-            let sound = pad
-                .layers
-                .first()
-                .and_then(|layer| self.project.sounds.get(&layer.sound));
-            let label = format!(
-                "{}{:02}",
-                char::from(b'A' + (index / PADS_PER_BANK) as u8),
-                index % PADS_PER_BANK + 1
-            );
-            sound.map_or(label.clone(), |sound| format!("{label} {}", sound.name))
-        });
-        let export = Export {
-            names: names.collect(),
-            kit: Arc::clone(&self.kit),
-            pattern,
-            rate: self.rate,
-            folder: self.folder.join("exports"),
-            name: self.project.name.clone(),
-            master: self.master,
-            echo: self.echo_time(),
-        };
-        self.worker.send(Job::Export(export));
-        self.say("Exporting");
-    }
-
-    pub(super) fn exported(&mut self, result: Result<PathBuf, String>) {
-        match result {
-            Ok(path) => {
-                if self.reveal {
-                    let _ = std::process::Command::new("open")
-                        .arg("-R")
-                        .arg(&path)
-                        .spawn();
-                }
-                self.say("Exported: the mix and every pad");
-            }
             Err(message) => self.say(message),
         }
     }

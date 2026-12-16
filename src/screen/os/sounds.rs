@@ -81,7 +81,14 @@ fn folders(ui: &mut Ui, browser: &Browser, [x, y, w, h]: [f32; 4]) {
         ui.hit(rect, Spot::Folder(index));
         fy += ROW + 4.0;
     }
-    add_file(ui, [x, y + h - KEY, w, KEY]);
+    // In and out sit together: what comes in above, what goes out below.
+    add_file(ui, [x, y + h - KEY * 2.0 - 8.0, w, KEY]);
+    ui.button(
+        [x, y + h - KEY, w, KEY],
+        "Export…",
+        false,
+        Spot::Export(ExportSpot::Open),
+    );
 }
 
 /// The key that opens a file: a plus, then its name.

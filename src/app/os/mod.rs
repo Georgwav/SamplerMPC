@@ -1,6 +1,7 @@
 //! The full-window screen: what it shows, and what its clicks and drags do.
 //! What is shared by every tab lives here; each tab has its own module.
 
+mod export;
 mod grid;
 mod main;
 pub(super) mod mixer;
@@ -8,6 +9,7 @@ mod program;
 mod sample;
 mod sounds;
 
+pub(super) use export::ExportChoice;
 pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
@@ -196,6 +198,7 @@ impl App {
             } else {
                 Default::default()
             },
+            export: self.os_export(),
         }
     }
 
@@ -212,7 +215,7 @@ impl App {
     /// A press on the full-window screen.
     pub fn os_press(&mut self, hit: Hit, (x, y): (f32, f32)) -> Ask {
         self.changed = true;
-        if self.tab_press(hit, (x, y), true) {
+        if self.export_press(hit) || self.tab_press(hit, (x, y), true) {
             return Ask::Nothing;
         }
         match hit.spot {
@@ -257,6 +260,7 @@ impl App {
             }
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             Spot::AddFile => return Ask::ChooseFile,
+            Spot::Export(_) => self.open_export(),
             Spot::FindFile => {
                 if let Some(id) = self.browse_chosen() {
                     return Ask::FindFile(id);

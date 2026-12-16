@@ -11,7 +11,10 @@ struct Scene {
   boxes: array<Softbox, 4>,
   soft: array<vec4f, 3>, // the lamps' light on a matt surface, by direction
 }
-struct Part { world: mat4x4f, glow: vec4f, ring: vec4f }
+struct Part { world: mat4x4f, glow: vec4f, ring: vec4f, lamp: vec4f, finish: vec4f }
+const SILICONE = 1.0;
+const MOULDED = 2.0;
+const LENS = 3.0;
 struct Material { color: vec3f, roughness: f32, metal: f32, coat: f32, grain: f32, kind: f32 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -71,6 +74,20 @@ fn noise(p: vec2f) -> f32 {
   let c = hash3(vec3f(cell + vec2f(0.0, 1.0), 1.0)).x;
   let d = hash3(vec3f(cell + vec2f(1.0, 1.0), 1.0)).x;
   return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+/// Smooth noise in space, the same from every side: three values, each 0 to 1.
+fn noise3(p: vec3f) -> vec3f {
+  let cell = floor(p);
+  let f = fract(p);
+  let s = f * f * (3.0 - 2.0 * f);
+  var sum = vec3f(0.0);
+  for (var corner = 0u; corner < 8u; corner++) {
+    let step = vec3f(f32(corner & 1u), f32((corner >> 1u) & 1u), f32(corner >> 2u));
+    let weight = mix(1.0 - s, s, step);
+    sum += hash3(cell + step + 200.0) * weight.x * weight.y * weight.z;
+  }
+  return sum;
 }
 
 fn fbm(start: vec2f) -> f32 {
@@ -134,7 +151,10 @@ fn sunlight(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
   return lit / 12.0;
 }
 
-fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat: f32, open: f32, pixel: vec2f) -> vec3f {
+/// `through` is how much light the surface lets in and scatters: shade under it and down in its
+/// gaps is lifted and softened, as in silicone or thin plastic.
+fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat: f32, shut: f32, through: f32, pixel: vec2f) -> vec3f {
+  let open = mix(shut, 1.0, through * 0.5);
   let view = normalize(scene.eye.xyz - world);
   let facing = clamp(dot(normal, view), 0.02, 1.0);
   let alpha = rough * rough;
@@ -147,6 +167,9 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
   var result = studio(world, mirror, alpha * 1.9) * (f0 * scale.x + scale.y) * open;
   result += color * (1.0 - metal) * ambient(normal) * 0.96 * open;
   let sun = scene.sun.xyz;
+  // Light that went in elsewhere comes back out softly, past where the key light stops.
+  let wrapped = clamp((dot(normal, sun) + 0.5) / 1.5, 0.0, 1.0) - max(dot(normal, sun), 0.0);
+  result += color * color * through * 0.35 * scene.sun.w * wrapped / PI;
   let incoming = max(dot(normal, sun), 0.0);
   if (incoming > 0.0) {
     let h = normalize(sun + view);
@@ -202,12 +225,60 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
     normal = normalize(normal + grain * GRAIN_STRENGTH * fine);
     rough = clamp(rough + grain.x * GRAIN_JITTER * fine, 0.05, 1.0);
   }
-  var light = shade(in.world, normal, color, metal, rough, material.coat, in.open, in.clip.xy);
+  let finish = part.finish.x;
+  var coat = material.coat;
+  var through = 0.0;
+  // Where on an LED's lens this is: 0 at its centre, 1 at its rim; and how far outside it, m.
+  let from_lamp = in.local.xz - part.lamp.xy;
+  let lens = length(from_lamp / max(part.lamp.zw, vec2f(1e-5)));
+  let outside = length(max(abs(from_lamp) - part.lamp.zw, vec2f(0.0)));
+  let footprint = max(length(fwidth(in.local)), 1e-7);
+  if (finish == LENS) {
+    // Smoked glossy plastic over the die, faintly its colour even when off.
+    color = LENS_COLOR + part.glow.rgb * LENS_TINT;
+    metal = 0.0;
+    rough = LENS_ROUGHNESS;
+    coat = 0.5;
+  } else if ((finish == SILICONE || finish == MOULDED) && metal < 0.5) {
+    // A fine moulded texture, fading out before it gets finer than a pixel; and a satin sheen
+    // that drifts a little across the cap, as real plastic does.
+    let fine = clamp(PLASTIC_SIZE * 2.0 / footprint, 0.0, 1.0);
+    let bump = (noise3(in.local / PLASTIC_SIZE) - 0.5) * 2.0;
+    // Silicone is cast smoother than the hard caps are moulded.
+    normal = normalize(normal + bump * PLASTIC_STRENGTH * fine * select(1.0, 0.6, finish == SILICONE));
+    let drift = noise3(in.local / 0.003).x - 0.5;
+    rough = clamp(rough + bump.x * PLASTIC_JITTER * fine + drift * PLASTIC_SATIN * 2.0, 0.05, 1.0);
+    through = select(CAP_TRANSLUCENCY, PAD_TRANSLUCENCY, finish == SILICONE);
+  }
+  var light = shade(in.world, normal, color, metal, rough, coat, in.open, through, in.clip.xy);
+  if (finish == SILICONE && metal < 0.5) {
+    // Silicone's velvet: a soft glow of the studio along its edges.
+    let view = normalize(scene.eye.xyz - in.world);
+    let grazing = pow(1.0 - clamp(dot(normal, view), 0.0, 1.0), 3.0);
+    light += color * studio(in.world, reflect(-view, normal), 0.6) * grazing * PAD_SHEEN * in.open;
+  }
   var glow = part.glow.rgb * part.glow.a;
+  if (finish == LENS) {
+    // The die is a hot point under the lens: brightest in the middle, dimmer to the rim.
+    glow *= mix(LENS_EDGE, LENS_CORE, exp(-lens * lens * 3.0));
+  } else if (finish != 0.0 && part.lamp.z > 0.0) {
+    // The cap round a lit LED: its light carried a little way into the plastic.
+    let spill = glow * SPILL * exp(-outside / SPILL_REACH) * smoothstep(0.0, 0.0002, outside);
+    light += spill * color * (0.6 + through);
+    glow = vec3f(0.0);
+  }
   if (part.ring.w > 0.0) {
     let away = in.local.xz - part.ring.xy;
     let turned = fract((atan2(away.x, -away.y) + part.ring.w * 0.5) / (2.0 * PI)) * 2.0 * PI;
-    glow *= 1.0 - smoothstep(part.ring.z * part.ring.w - 0.015, part.ring.z * part.ring.w + 0.05, turned);
+    let end = part.ring.z * part.ring.w;
+    // Light past the lit end fades over a short way through the frosted guide.
+    let lit = 1.0 - smoothstep(end - 0.015, end + 0.05, turned);
+    let leak = RING_LEAK * exp(-max(turned - end, 0.0) / 0.35) * select(0.0, 1.0, part.ring.z > 0.0);
+    // Each LED under it a soft hot spot, the guide brightest along its middle.
+    let spots = 1.0 + RING_RIPPLE * cos(turned * RING_HOTSPOTS);
+    let across = length(away) / max(part.lamp.z, 1e-4);
+    let middle = 0.7 + 0.5 * exp(-pow((across - 0.88) / 0.08, 2.0));
+    glow *= max(lit * spots * middle, leak);
   }
   if (material.kind == 2.0) { return vec4f(light, cut); }
   // Alpha carries how much of the light shines out, for the bloom.
@@ -253,5 +324,5 @@ fn pits(p: vec2f, share: f32) -> f32 {
   // The lamps make a pool of light round the device; the table falls off into the room past it.
   let reach = length(local.xz) / POOL_SIZE;
   let pool = mix(POOL_EDGE, 1.0, exp(-reach * reach));
-  return vec4f(pool * shade(in.world, vec3f(0.0, 1.0, 0.0), color, 0.0, TABLE_ROUGHNESS, 0.0, open, in.clip.xy), 0.0);
+  return vec4f(pool * shade(in.world, vec3f(0.0, 1.0, 0.0), color, 0.0, TABLE_ROUGHNESS, 0.0, open, 0.0, in.clip.xy), 0.0);
 }

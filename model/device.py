@@ -267,9 +267,17 @@ def cap(c, r, w, h, material=KEY, name="static"):
     return remember(name, obj), (x0, y0, x1, y1, cx, cy)
 
 
-def led(owner, name, x, y, r=0.09):
-    """A status light that moves with its key and is lit by the app."""
-    o = cylinder(name, x, y, r, CAP_Z - 0.02, CAP_Z + 0.012, LED, edge=0.01, segments=2, verts=32)
+def led(owner, name, x, y, r=0.09, seat=None):
+    """A status light that moves with its key and is lit by the app: a flat lens set into a drilled seat in
+    `seat` (its cap), a hair below the face, so it reads as part of the cap and not a bead stuck on it."""
+    if seat is not None:
+        hole = cylinder("led_seat", x, y, r + 0.018, CAP_Z - 0.05, CAP_Z + 1, LED, edge=0, verts=48)
+        for poly in hole.data.polygons:
+            poly.use_smooth = False
+        subtract(seat, hole)
+    o = cylinder(name, x, y, r, CAP_Z - 0.06, CAP_Z - 0.01, LED, edge=0.006, segments=1, verts=48)
+    for poly in o.data.polygons:
+        poly.use_smooth = False
     remember(name, o)
     children[name] = owner
     return o
@@ -338,6 +346,9 @@ def foot(x, y):
         if abs(v.co.z - low) < 1e-9:
             v.co.x = x * M + (v.co.x - x * M) * FEET["taper"]
             v.co.y = y * M + (v.co.y - y * M) * FEET["taper"]
+    # A moulded foot's detail: a shallow round dish in the face that meets the table, so it grips by its rim.
+    dish = cylinder("foot_dish", x, y, half * 0.46, BOTTOM - FEET["height"] - 1, BOTTOM - FEET["height"] + 0.04, FOOT, edge=0, verts=48)
+    subtract(o, dish)
     return remember("frame", o)
 
 
@@ -420,10 +431,11 @@ def drill(x, y, r, depth):
 
 
 def screw(x, y, floor=COVER_LOW):
-    """A flat socket-head screw sunk flush into a countersink."""
-    under_cuts.append(cylinder("sink", x, y, 0.2, floor - 1, floor + 0.012, SATIN, edge=0, verts=48))
-    head = cylinder("screw", x, y, 0.17, floor + 0.004, floor + 0.05, SCREW, edge=0.015, segments=2, verts=48)
-    socket = cylinder("socket", x, y, 0.065, floor - 1, floor + 0.035, SCREW, edge=0, verts=6)
+    """A button-head hex screw in a shallow counterbore: a thin dark gap round a domed head that stands
+    a little proud of the cover, its socket deep enough to read from across the table."""
+    under_cuts.append(cylinder("sink", x, y, 0.31, floor - 1, floor + 0.03, SATIN, edge=0, verts=48))
+    head = cylinder("screw", x, y, 0.27, floor - 0.06, floor + 0.04, SCREW, edge=0.055, segments=4, verts=48)
+    socket = cylinder("socket", x, y, 0.095, floor - 1, floor - 0.005, SCREW, edge=0, verts=6)
     subtract(head, socket)
     remember("frame", head)
 
@@ -559,6 +571,25 @@ def rim_mark(words, y, down, ink):
 # Light on the front band, which faces away from the lamps; dark on the back band, which faces them.
 rim_mark("SETTINGS", LOGO_Y, down=True, ink=PRINT_ON_METAL)
 rim_mark("PORTS", TOPY + (FRAME - SHAPE["topFillet"]) / 2, down=False, ink=PRINT)
+
+
+def top_screw(x, y):
+    """A flat-head hex screw in each corner of the rim, a hair under the face in a 45° countersink:
+    the top held down the way a real one is, a bright chamfer ringing a dark head."""
+    bpy.ops.mesh.primitive_cone_add(vertices=48, radius1=0.12 * M, radius2=0.24 * M, depth=0.12 * M, location=(x * M, y * M, (RIM_Z - 0.01) * M))
+    sink = bpy.context.object
+    for poly in sink.data.polygons:
+        poly.use_smooth = False
+    subtract(frame, sink)
+    subtract(frame, cylinder("top_hole", x, y, 0.12, RIM_Z - 0.3, RIM_Z - 0.06, ALU, edge=0, verts=48))
+    head = cylinder("top_screw", x, y, 0.135, RIM_Z - 0.1, RIM_Z - 0.02, SCREW, edge=0.01, segments=2, verts=48)
+    subtract(head, cylinder("top_socket", x, y, 0.05, RIM_Z - 0.065, RIM_Z + 1, SCREW, edge=0, verts=6))
+    remember("frame", head)
+
+
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        top_screw(sx * (W / 2 - 0.55), sy * (H / 2 - 0.55))
 
 
 def signature():
@@ -804,8 +835,10 @@ for port in BACK_SPEC["ports"]:
     r = port.get("r", 0)
     group = "port-" + port["label"].lower().replace(" ", "-")
     if port["kind"] == "jack":
-        # A metal collar round a black bushing, its socket deep and dark.
-        collar = remember(group, port_disc("collar", x, r, 0.02, 0.07, NUT, edge=0.025))
+        # A hex nut on a thin washer round a black bushing, its socket deep and dark, as a panel jack is fixed.
+        washer = remember(group, port_disc("washer", x, r * 1.08, 0.02, 0.035, NUT, edge=0.008))
+        subtract(washer, port_disc("washer_hole", x, r * 0.8, 0.5, 0.5, NUT))
+        collar = remember(group, port_disc("collar", x, r * 0.98, 0.0, 0.1, NUT, edge=0.02, verts=6))
         subtract(collar, port_disc("collar_hole", x, r * 0.8, 0.5, 0.5, NUT))
         bushing = remember(group, port_disc("bushing", x, r * 0.8, 0.02, 0.045, BLACK, edge=0.012))
         subtract(bushing, port_disc("bushing_hole", x, r * 0.48, 0.6, 0.5, BLACK))
@@ -832,10 +865,21 @@ for port in BACK_SPEC["ports"]:
         slot = back_slot("usb", x, 0.9, 0.31, 0.6, 0.2, POCKET)
         slot.location.z = PORT_Z * M
         back_cuts.append(slot)
-        for part, (w, h, inward, outward, material) in {"usb_floor": (0.92, 0.33, 0.56, -0.53, POCKET), "usb_tongue": (0.64, 0.08, 0.56, -0.12, NUT)}.items():
+        # Inside, the receptacle as a real one reads: a bright drawn-steel shell lining the opening, and a
+        # black tongue in its middle with a row of contacts on its face.
+        for part, (w, h, inward, outward, material) in {"usb_floor": (0.92, 0.33, 0.56, -0.53, POCKET), "usb_shell": (0.86, 0.27, 0.5, -0.06, MILLED), "usb_tongue": (0.6, 0.07, 0.42, -0.14, BLACK)}.items():
             o = back_slot(part, x, w, h, inward, outward, material)
             o.location.z = PORT_Z * M
+            if part == "usb_shell":
+                inner = back_slot("usb_shell_in", x, 0.8, 0.21, 0.6, 0.5, MILLED)
+                inner.location.z = PORT_Z * M
+                subtract(o, inner)
             remember("port-usb", o)
+        for k in range(12):
+            pin = prism("usb_pin", -0.011, -0.037, 0.011, 0.037, -0.4, -0.17, NUT, corner=0.004, edge=0)
+            pin.rotation_euler = (math.radians(-90), 0, 0)
+            pin.location = ((x - 0.25 + k * (0.5 / 11)) * M, BACK * M, PORT_Z * M)
+            remember("port-usb", pin)
     else:
         # The power button: a soft black cap standing in a metal ring.
         ring = remember("port-power", port_disc("power_ring", x, r, 0.02, 0.06, NUT, edge=0.02))
@@ -1129,11 +1173,21 @@ remember("screen", plane)
 
 meter_cap, meter = cap(17, 0, 5, 2, name="meter")
 mx0, my0, mx1, my1, mcx, mcy = meter
-for row, dy in enumerate((0.2, -0.2)):
+# The segments sit behind one smoked window, flush with the cap like a real meter's lens: a shallow
+# pocket with crisp walls, its floor dark glass, the flat segments a hair under the face.
+METER_FLOOR = CAP_Z - 0.045
+lens = prism("meter_window", mx0 + 0.32, mcy - 0.36, mx1 - 0.32, mcy + 0.36, METER_FLOOR, CAP_Z + 1, GLASS, corner=0.1, edge=0)
+for poly in lens.data.polygons:
+    poly.use_smooth = False
+subtract(meter_cap, lens, finish=True)
+for row, dy in enumerate((0.17, -0.17)):
     for i in range(9):
         lx = mx0 + 0.55 + i * ((mx1 - mx0 - 1.1) / 8)
         name = f"led-meter-{row}-{i}"
-        remember(name, prism(name, lx - 0.15, mcy + dy - 0.09, lx + 0.15, mcy + dy + 0.09, CAP_Z - 0.02, CAP_Z + 0.015, LED, corner=0.04, edge=0))
+        seg = prism(name, lx - 0.15, mcy + dy - 0.07, lx + 0.15, mcy + dy + 0.07, METER_FLOOR - 0.01, CAP_Z - 0.015, LED, corner=0.015, edge=0)
+        for poly in seg.data.polygons:
+            poly.use_smooth = False
+        remember(name, seg)
 engrave(meter_cap, "meter", lambda z0, z1: solid_text("OUT", mx0 + 0.3, my0 + 0.22, PLATE_SIZE, z0, z1, align="LEFT"), PRINT)
 
 knob("speed", 5, 6, 4, "SPEED")
@@ -1158,7 +1212,7 @@ subtract(fad, prism("slot_cut", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, C
 remember("fader_plate", prism("slot_floor", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, CAP_Z - 0.31, CAP_Z - 0.29, POCKET, corner=0.075, edge=0))
 engrave(fad, "fader_plate", lambda z0, z1: solid_text("PAD LEVEL", fcx, fy0 + 0.4, PLATE_SIZE, z0, z1), PRINT_ON_METAL)
 for i, dx in enumerate((-0.3, 0.0, 0.3)):
-    led("fader_plate", f"led-level-{i}", fcx + dx, fy0 + 0.95, r=0.1)
+    led("fader_plate", f"led-level-{i}", fcx + dx, fy0 + 0.95, r=0.1, seat=fad)
 # The cap sits at the bottom of its travel; the app moves it up by the pad's volume.
 travel_bottom = SLOT_BOTTOM + 0.35
 remember("fader-cap", prism("fader-cap", fcx - 0.8, travel_bottom - 0.35, fcx + 0.8, travel_bottom + 0.35, CAP_Z + 0.05, CAP_Z + 0.55, SATIN, corner=0.34, edge=0.16, edge_segments=8))
@@ -1204,9 +1258,11 @@ for ri in range(4):
             poly.use_smooth = True
         scoop.scale = (3.4 * M, 3.4 * M, 3.0 * M)
         subtract(obj, scoop)
-        led(name, f"led-pad-{pad_id}", x1 - 0.36, y1 - 0.36, r=0.13)
+        # Mirrors the number in the other corner, clear of the cap's rounded edge so its lens sits flat.
+        led(name, f"led-pad-{pad_id}", x1 - 0.45, y1 - 0.45, r=0.11, seat=obj)
         # Its number, small in the other top corner.
         engrave(obj, name, lambda z0, z1, k=str(pad_id + 1), x=x0 + 0.33, y=y1 - 0.45: solid_text(k, x, y, 0.26, z0, z1, align="LEFT"), PRINT_SOFT)
+
 
 
 # Move it all so the feet stand on the table.

@@ -36,7 +36,7 @@ pub(in crate::app) struct Shelf {
 
 impl App {
     /// Looks through the other projects and the samples folder again.
-    pub(super) fn fill_shelf(&mut self) {
+    pub(in crate::app) fn fill_shelf(&mut self) {
         let mut found: Vec<Shelved> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for folder in store::all(&self.home) {
@@ -204,6 +204,44 @@ impl App {
         }
     }
 
+    /// The Library's sounds as the device's Sounds page lists them, after the project's own:
+    /// a name and where it is kept.
+    pub(in crate::app) fn shelf_rows(&self) -> Vec<(String, String)> {
+        let rows = self.shelf.sounds.iter().map(|one| {
+            let from = one.from.as_deref().unwrap_or("Samples folder");
+            (one.name.clone(), format!("In {from}"))
+        });
+        rows.collect()
+    }
+
+    /// Hears a Library sound by its place in the whole Library, from the device.
+    pub(in crate::app) fn hear_shelf_at(&mut self, at: usize) {
+        let Some(one) = self.shelf.sounds.get(at) else {
+            return;
+        };
+        let path = one.path.clone();
+        match &self.shelf.heard {
+            Some((heard, audio)) if *heard == path => {
+                let audio = Arc::clone(audio);
+                self.audition(&audio);
+            }
+            _ => self.worker.send(Job::Hear { path }),
+        }
+    }
+
+    /// Brings a Library sound into this project and onto a pad, from the device.
+    pub(in crate::app) fn bring_in_at(&mut self, at: usize) {
+        let Some(one) = self.shelf.sounds.get(at).cloned() else {
+            return;
+        };
+        self.say(format!("Bringing in {}", one.name));
+        self.worker.send(Job::Add {
+            path: one.path,
+            folder: self.folder.clone(),
+            to: Goes::Pad,
+        });
+    }
+
     /// Sets the folder of your own samples, shown in the Library.
     pub fn set_samples(&mut self, folder: Option<PathBuf>) {
         self.samples = folder;
@@ -282,5 +320,29 @@ mod tests {
         // A copy, inside this project's own folder.
         assert!(app.folder.join(&bell.file).is_file());
         std::fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn the_device_hears_a_sound_before_it_goes_on_a_pad() {
+        let mut app = app();
+        app.press(Key::Open(crate::app::Screen::Sounds));
+        assert_eq!(app.page().title, "Sounds");
+        app.turn_select(1);
+        // A kit sound is on a pad already: the title says which, before any push.
+        assert!(app.page().title.starts_with("On A"), "{}", app.page().title);
+        let pads = app.pads().to_vec();
+        app.push_select();
+        assert_eq!(
+            app.pads(),
+            &pads[..],
+            "pushing a sound that is on a pad changes no pad"
+        );
+        let crate::screen::Body::List { rows, .. } = app.page().body else {
+            panic!("Sounds is a list");
+        };
+        assert_eq!(
+            rows.len(),
+            app.project.sounds.len() + 1 + app.shelf.sounds.len()
+        );
     }
 }

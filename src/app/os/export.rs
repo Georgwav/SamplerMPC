@@ -124,7 +124,8 @@ impl App {
                 };
                 self.say(words);
                 // Without the sheet open, the Finder shows it, as the menu always did.
-                if self.reveal && !self.export_choice.open {
+                // From the device's own page, the screen says where it went instead.
+                if self.reveal && !self.export_choice.open && self.screen != Screen::Export {
                     reveal(&path);
                 }
                 self.export_choice.done = Some((path, files));
@@ -135,6 +136,34 @@ impl App {
 
     pub(in crate::app) fn exporting(&self) -> bool {
         self.export_choice.running.is_some()
+    }
+
+    /// How far the export has got, while it runs.
+    pub(in crate::app) fn export_share(&self) -> Option<f32> {
+        let running = self.export_choice.running.as_ref()?;
+        Some(running.load(Ordering::Relaxed) as f32 / 1000.0)
+    }
+
+    /// Where the last export went, in words: "exports/<folder>".
+    pub(in crate::app) fn export_done(&self) -> Option<String> {
+        let (path, _) = self.export_choice.done.as_ref()?;
+        let folder = path.parent()?.file_name()?.to_string_lossy();
+        Some(format!("exports/{folder}"))
+    }
+
+    /// Whether there is a song to export, and how long what would be written lasts.
+    pub(in crate::app) fn export_about(&self) -> (bool, f64, bool) {
+        let has_song = pattern::song(&self.project, self.rate).is_some();
+        let pattern = self.export_pattern();
+        let seconds = pattern.length as f64 / f64::from(self.rate);
+        (has_song, seconds, pattern.hits.is_empty())
+    }
+
+    /// Opens the device's own export page, with nothing written yet.
+    pub(in crate::app) fn open_device_export(&mut self) {
+        self.screen = Screen::Export;
+        self.export_choice.done = None;
+        self.changed = true;
     }
 
     pub(super) fn os_export(&self) -> Option<ExportView> {
@@ -264,5 +293,41 @@ mod tests {
         app.open_export();
         assert_eq!(app.export_choice.depth, Depth::Bits16);
         assert_eq!(app.export_choice.loops, 4);
+    }
+
+    #[test]
+    fn the_device_exports_from_the_last_row_of_song() {
+        let mut app = app();
+        // One hit on the first step, put in on the device.
+        app.press(Key::Open(Screen::Steps));
+        app.push_select();
+        app.press(Key::Open(Screen::Song));
+        app.turn_select(10);
+        let crate::screen::Body::List { rows, at } = app.page().body else {
+            panic!("Song is a list");
+        };
+        assert_eq!((rows[at].0.as_str(), at), ("Export", rows.len() - 1));
+        app.push_select();
+        assert_eq!(app.screen, Screen::Export);
+        let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
+        assert_eq!(names, ["What", "Files", "Times"]);
+        app.set_dial(2, 1.0);
+        assert_eq!(app.export_choice.loops, 8);
+        app.set_dial(2, 0.0);
+        app.push_select();
+        assert!(app.exporting());
+        for _ in 0..1000 {
+            app.tick();
+            if !app.exporting() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let done = app.export_done().expect("it says where it went");
+        assert!(done.starts_with("exports/"));
+        assert_eq!(app.page().title, "Export");
+        // BACK returns to the song, not all the way home.
+        app.press(Key::Back);
+        assert_eq!(app.screen, Screen::Song);
     }
 }

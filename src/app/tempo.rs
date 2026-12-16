@@ -33,6 +33,10 @@ fn tidy(tempo: f64) -> f64 {
 impl App {
     /// Sets the tempo, kept in range and to a tenth of a beat.
     pub fn set_tempo(&mut self, tempo: f64) {
+        if self.following_clock() {
+            self.say("SYNC follows the MIDI clock, so its tempo is used");
+            return;
+        }
         let tempo = tidy(tempo);
         if tempo != self.sequence().tempo {
             self.edit_sequence("tempo", |one| one.tempo = tempo);

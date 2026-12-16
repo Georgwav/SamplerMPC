@@ -850,7 +850,7 @@ impl App {
                 track.events.push(event);
                 true
             }
-            Report::Release { pad, clock } => {
+            Report::Release { pad, clock, .. } => {
                 let Some((tick, since)) = self.sounding.remove(&pad) else {
                     return false;
                 };

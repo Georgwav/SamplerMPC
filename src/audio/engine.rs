@@ -141,6 +141,7 @@ pub enum Report {
     },
     Release {
         pad: u8,
+        tune: i8,
         clock: u64,
     },
 }
@@ -485,7 +486,7 @@ impl Engine {
                     *held = still.map_or((0, 0), |note| (note.1, note.2));
                 }
                 let clock = self.clock;
-                let _ = self.reports.push(Report::Release { pad, clock });
+                let _ = self.reports.push(Report::Release { pad, tune, clock });
                 for voice in &mut self.voices {
                     if voice.pad == pad && voice.tune == tune && voice.held {
                         voice.fading = true;

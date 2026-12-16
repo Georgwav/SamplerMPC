@@ -202,11 +202,11 @@
     },
     "foot": {
       "$comment": "Rubber feet shaped like a keycap: a soft rounded square, narrower at the table, near each corner so the body visibly stands on them.",
-      "size": 1.4,
+      "size": 1.9,
       "corner": 0.42,
       "height": 0.37,
       "taper": 0.88,
-      "inset": 1.15
+      "inset": 1.4
     },
     "engrave": 0.08,
     "engraveLip": 0.03,
@@ -320,31 +320,21 @@
       "inset": 0.04
     },
     "underside": {
-      "$comment": "An even grid of milled pockets, solid corners under the feet, a small pad grid in the middle. cm.",
+      "$comment": "A dark machined cover: a sample's waveform drawn across it in drilled dots filled red, the name along the front, rubber feet in the corners. cm.",
       "coverDrop": 0.1,
       "deep": {
-        "depth": 0.2,
-        "fillet": 0.06,
-        "rib": 0.32,
-        "wall": 0.7,
-        "corner": 0.5,
-        "grid": [
-          6,
-          6
-        ],
-        "boss": {
-          "cols": [
-            2,
-            3
-          ],
-          "rows": [
-            2,
-            3
-          ]
-        },
-        "lip": 0.05,
-        "lipDepth": 0.03,
         "redTrim": 0.14
+      },
+      "wave": {
+        "columns": 37,
+        "rows": 25,
+        "pitch": 0.5,
+        "radius": 0.15,
+        "depth": 0.06,
+        "lift": 0.4,
+        "wall": 0.7,
+        "seed": 7,
+        "nameSize": 0.42
       }
     },
     "settings": {

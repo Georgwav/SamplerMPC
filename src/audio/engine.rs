@@ -74,6 +74,9 @@ impl Default for KitPad {
 /// Every pad as the engine plays it.
 pub struct Kit(pub Vec<Option<KitPad>>);
 
+/// Level and pan for a hit played by hand rather than from a track.
+const LIVE: (f32, f32) = (1.0, 0.0);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     /// Frames from the start of the pattern.
@@ -88,6 +91,10 @@ pub struct Hit {
     pub after: u64,
     /// Percent.
     pub chance: u8,
+    /// The level of the track it comes from, 0 to 1.
+    pub gain: f32,
+    /// The track's pan, added to the pad's own: -1 left to 1 right.
+    pub pan: f32,
 }
 
 /// One sequence laid out in frames, its hits in order.
@@ -151,7 +158,6 @@ pub enum Report {
 }
 
 /// What the engine is doing right now, readable from anywhere.
-#[derive(Default)]
 pub struct Status {
     pub playing: AtomicBool,
     /// Frames into the pattern.
@@ -161,13 +167,49 @@ pub struct Status {
     pub voices: AtomicU32,
     /// The shared echo still has something to say.
     pub ringing: AtomicBool,
+    /// For the device's lights.
     peaks: [AtomicU32; 2],
+    /// For the screen's meters, which read on their own clock.
+    out_peaks: [AtomicU32; 2],
+    /// The loudest each pad has been, after its level and pan.
+    pad_peaks: [AtomicU32; PADS],
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            position: AtomicU64::new(0),
+            clock: AtomicU64::new(0),
+            voices: AtomicU32::new(0),
+            ringing: AtomicBool::new(false),
+            peaks: Default::default(),
+            out_peaks: Default::default(),
+            pad_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
+}
+
+/// Raises a shared peak to `peak` if it is louder.
+fn raise(shared: &AtomicU32, peak: f32) {
+    if peak > f32::from_bits(shared.load(Relaxed)) {
+        shared.store(peak.to_bits(), Relaxed);
+    }
 }
 
 impl Status {
     /// The loudest sample on each side since the last call.
     pub fn take_peaks(&self) -> [f32; 2] {
         [0, 1].map(|side: usize| f32::from_bits(self.peaks[side].swap(0, Relaxed)))
+    }
+
+    /// The loudest sample on each side, and from each pad, since the last call.
+    pub fn take_meters(&self) -> ([f32; 2], [f32; PADS]) {
+        let take = |shared: &AtomicU32| f32::from_bits(shared.swap(0, Relaxed));
+        (
+            [0, 1].map(|side: usize| take(&self.out_peaks[side])),
+            std::array::from_fn(|pad| take(&self.pad_peaks[pad])),
+        )
     }
 }
 
@@ -193,6 +235,8 @@ struct Voice {
     /// 1 while it sounds; falls to 0 once let go.
     fade: f32,
     fading: bool,
+    /// The loudest it has been since the meters last looked.
+    peak: f32,
 }
 
 pub struct Engine {
@@ -376,10 +420,15 @@ impl Engine {
             }
         }
         self.touch(output);
-        for (shared, peak) in self.status.peaks.iter().zip(peaks) {
-            if peak > f32::from_bits(shared.load(Relaxed)) {
-                shared.store(peak.to_bits(), Relaxed);
+        for (side, peak) in peaks.into_iter().enumerate() {
+            raise(&self.status.peaks[side], peak);
+            raise(&self.status.out_peaks[side], peak);
+        }
+        for voice in &mut self.voices {
+            if let Some(shared) = self.status.pad_peaks.get(usize::from(voice.pad)) {
+                raise(shared, voice.peak);
             }
+            voice.peak = 0.0;
         }
         self.status.playing.store(self.playing, Relaxed);
         self.status.position.store(self.position, Relaxed);
@@ -445,12 +494,12 @@ impl Engine {
             let next = self.arp_next();
             let (pad, velocity, tune) = self.notes.get(next).copied().unwrap_or(self.notes[0]);
             self.arp_last = Some((pad, tune));
-            self.hit(pad, velocity, tune, None);
+            self.hit(pad, velocity, tune, None, LIVE);
         } else if late == 0 {
             for pad in 0..PADS {
                 let (velocity, tune) = self.held[pad];
                 if velocity > 0 {
-                    self.hit(pad as u8, velocity, tune, None);
+                    self.hit(pad as u8, velocity, tune, None, LIVE);
                 }
             }
         }
@@ -469,7 +518,7 @@ impl Engine {
         }
         let short = (beat / 4.0) as u64;
         while let Some((pad, velocity, tune, let_go)) = self.waiting.pop() {
-            self.hit(pad, velocity, tune, None);
+            self.hit(pad, velocity, tune, None, LIVE);
             // Let go before the beat: a held pad still sounds, for a sixteenth.
             if let_go {
                 for voice in &mut self.voices {
@@ -494,7 +543,13 @@ impl Engine {
             }
             self.next_hit += 1;
             if self.clock >= hit.after && self.lucky(hit.chance) {
-                self.hit(hit.pad, hit.velocity, hit.tune, Some(hit.length));
+                self.hit(
+                    hit.pad,
+                    hit.velocity,
+                    hit.tune,
+                    Some(hit.length),
+                    (hit.gain, hit.pan),
+                );
             }
         }
         (self.pattern.length - self.position).max(1) as usize
@@ -552,7 +607,7 @@ impl Engine {
                         self.waiting.push((pad, velocity, tune, false));
                     }
                 } else if self.repeat == 0 {
-                    self.hit(pad, velocity, tune, None);
+                    self.hit(pad, velocity, tune, None, LIVE);
                 }
             }
             Command::Release { pad, tune } => {
@@ -616,6 +671,7 @@ impl Engine {
                     release_in: None,
                     fade: 1.0,
                     fading: false,
+                    peak: 0.0,
                 });
             }
             Command::Silence => {
@@ -626,10 +682,11 @@ impl Engine {
         }
     }
 
-    fn hit(&mut self, pad: u8, velocity: u8, tune: i8, length: Option<u64>) {
+    /// `track` is the level and pan of the track a sequenced hit comes from.
+    fn hit(&mut self, pad: u8, velocity: u8, tune: i8, length: Option<u64>, track: (f32, f32)) {
         let kit = Arc::clone(&self.kit);
         if let Some(Some(sound)) = kit.0.get(usize::from(pad)) {
-            self.start(pad, sound, velocity, tune, length);
+            self.start(pad, sound, velocity, tune, length, track);
         }
         if usize::from(pad) < PADS {
             let _ = self.reports.push(Report::Hit {
@@ -645,7 +702,15 @@ impl Engine {
         drop(kit);
     }
 
-    fn start(&mut self, pad: u8, sound: &KitPad, velocity: u8, tune: i8, length: Option<u64>) {
+    fn start(
+        &mut self,
+        pad: u8,
+        sound: &KitPad,
+        velocity: u8,
+        tune: i8,
+        length: Option<u64>,
+        (track_level, track_pan): (f32, f32),
+    ) {
         let mut was_looping = false;
         for voice in &mut self.voices {
             if voice.pad == pad {
@@ -670,7 +735,7 @@ impl Engine {
         let turn = usize::from(self.cycle[usize::from(pad)]);
         self.cycle[usize::from(pad)] = ((turn + 1) % sound.layers.len().max(1)) as u8;
         // Equal power, so a sound keeps its loudness as it moves across.
-        let angle = (sound.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+        let angle = ((sound.pan + track_pan).clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
         for (index, layer) in sound.layers.iter().enumerate() {
             let chosen = match sound.pick {
                 LayerPick::Velocity => (layer.velocity.0..=layer.velocity.1).contains(&velocity),
@@ -680,7 +745,7 @@ impl Engine {
                 continue;
             }
             self.make_room();
-            let level = sound.level * layer.gain * f32::from(velocity) / 127.0;
+            let level = sound.level * track_level * layer.gain * f32::from(velocity) / 127.0;
             let side = |share: f32| level * share * std::f32::consts::SQRT_2;
             self.voices.push(Voice {
                 clip: Arc::clone(&layer.clip),
@@ -695,6 +760,7 @@ impl Engine {
                 release_in: length.filter(|_| sound.mode == PadMode::Hold),
                 fade: 1.0,
                 fading: false,
+                peak: 0.0,
             });
         }
     }
@@ -812,6 +878,7 @@ impl Voice {
             let source = self.source();
             for side in 0..2 {
                 let sound = source[side] * self.gain[side] * self.fade;
+                self.peak = self.peak.max(sound.abs());
                 frame[side] += sound;
                 send[side] += sound * self.send;
             }
@@ -961,6 +1028,8 @@ mod tests {
             length: 10,
             after: 0,
             chance: 100,
+            gain: 1.0,
+            pan: 0.0,
         };
         for block in [1, 64, 128, 777, 4096] {
             let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
@@ -1081,6 +1150,53 @@ mod tests {
     }
 
     #[test]
+    fn a_track_turned_down_and_panned_plays_its_hits_that_way() {
+        let both = |gain, pan| {
+            let (mut remote, mut engine) = with(vec![pad(100, PadMode::OneShot, None)]);
+            remote.send(Command::Pattern(Arc::new(Pattern {
+                hits: vec![Hit {
+                    frame: 0,
+                    pad: 0,
+                    velocity: 127,
+                    tune: 0,
+                    length: 10,
+                    after: 0,
+                    chance: 100,
+                    gain,
+                    pan,
+                }],
+                length: 1000,
+                beat: 0.0,
+            })));
+            remote.send(Command::Play);
+            let mut output = vec![[0.0; 2]; 50];
+            engine.process(&mut output);
+            output[20]
+        };
+        let [left, right] = both(1.0, 0.0);
+        let [half, _] = both(0.5, 0.0);
+        assert!((half - left * 0.5).abs() < 0.02, "{half} vs {left}");
+        let [hard_left, quiet] = both(1.0, -1.0);
+        assert!(hard_left > left && quiet.abs() < 1e-3 && (left - right).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_meters_hear_each_pad_and_the_output() {
+        let (mut remote, mut engine) = with(vec![None, pad(100, PadMode::OneShot, None)]);
+        remote.send(Command::Hit {
+            pad: 1,
+            velocity: 127,
+            tune: 0,
+        });
+        run(&mut engine, 50, 50);
+        let (out, pads) = remote.status.take_meters();
+        assert!(out[0] > 0.3 && pads[1] > 0.3 && pads[0] == 0.0);
+        // Taken once; the device's own lights still get theirs.
+        assert_eq!(remote.status.take_meters().1[1], 0.0);
+        assert!(remote.status.take_peaks()[0] > 0.3);
+    }
+
+    #[test]
     fn a_hit_just_played_is_not_heard_twice() {
         let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
         remote.send(Command::Pattern(Arc::new(Pattern {
@@ -1092,6 +1208,8 @@ mod tests {
                 length: 1,
                 after: 900,
                 chance: 100,
+                gain: 1.0,
+                pan: 0.0,
             }],
             length: 1000,
             beat: 0.0,

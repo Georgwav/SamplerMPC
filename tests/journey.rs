@@ -148,6 +148,22 @@ fn master_knob_moves_are_recorded_played_back_and_erased() {
 }
 
 #[test]
+fn the_whole_mix_opens_where_it_was_left() {
+    let mut player = Player::new("whole-mix");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Mix));
+    player.app.set_dial(2, 0.4);
+    let crunch = player.app.page().dials[2].value.clone();
+    assert_ne!(crunch, "0%");
+    player.app.save();
+    let mut again = Player::open(player.home.clone());
+    again.app.press(Key::Shift);
+    again.app.press(Key::Open(Screen::Mix));
+    assert_eq!(again.app.page().dials[2].value, crunch);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn add_a_loop_and_chop_it_onto_pads() {
     let mut player = Player::new("chop");
     let file = player.home.join("My loop.wav");
@@ -306,6 +322,86 @@ fn the_device_samples_itself() {
 }
 
 #[test]
+fn a_dropped_folder_goes_into_sounds_not_onto_pads() {
+    let mut player = Player::new("pack");
+    let pack = player.home.join("Pack");
+    std::fs::create_dir_all(pack.join("Drums")).unwrap();
+    let tone: Vec<_> = (0..4800)
+        .map(|i| [(i as f32 * 0.05).sin() * 0.5; 2])
+        .collect();
+    for name in ["a.wav", "b.wav", "Drums/c.wav"] {
+        files::write(&pack.join(name), &tone, RATE).unwrap();
+    }
+    std::fs::write(pack.join("broken.wav"), b"not a sound").unwrap();
+    let sounds = player.app.project.sounds.len();
+    player.app.add_files(vec![pack]);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().hint.starts_with("Added")
+    });
+    assert_eq!(
+        player.app.page().hint,
+        "Added 3 sounds. They are in SOUNDS, under Files (1 could not be read)"
+    );
+    assert_eq!(player.app.project.sounds.len(), sounds + 3);
+    // Bank B stays empty: nothing was put on a pad.
+    assert_eq!(player.app.selection.pad, 0);
+    assert!(
+        player
+            .app
+            .project
+            .programs
+            .values()
+            .all(|program| { program.pads[16..].iter().all(|pad| pad.layers.is_empty()) })
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_missing_file_is_noticed_and_found_again() {
+    let mut player = Player::new("missing");
+    let tone: Vec<_> = (0..9600)
+        .map(|i| [(i as f32 * 0.05).sin() * 0.5; 2])
+        .collect();
+    let file = player.home.join("Bell.wav");
+    files::write(&file, &tone, RATE).unwrap();
+    player.app.add_file(file.clone());
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().hint.contains("is on pad")
+    });
+    player.app.save();
+    let home = player.home.clone();
+    drop(player);
+    std::fs::remove_file(home.join("Beat/audio/Bell.wav")).unwrap();
+    let mut player = Player::open(home);
+    assert_eq!(
+        player.app.page().hint,
+        "1 sound is missing. Find it in SOUNDS"
+    );
+    let (&id, _) = player
+        .app
+        .project
+        .sounds
+        .iter()
+        .find(|(_, sound)| sound.name == "Bell")
+        .unwrap();
+    player.app.find_file(id, file);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().hint == "Bell is back"
+    });
+    assert!(
+        player
+            .home
+            .join("Beat")
+            .join(&player.app.project.sounds[&id].file)
+            .is_file()
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn export_writes_the_mix_and_every_pad() {
     let mut player = Player::new("export");
     player.tap(0);
@@ -449,11 +545,14 @@ fn the_extra_keys_do_their_jobs() {
     assert_eq!(player.app.selection.sequence, 1);
     player.app.press(Key::Seq);
     assert_eq!(player.app.selection.sequence, 0);
-    // Click and copy light while on.
-    player.app.press(Key::Click);
+    // The click is on from the start, so a first recording has a beat to follow; it and
+    // copy light while on.
+    assert!(lit(&player, "led-click"));
     player.app.press(Key::Copy);
     assert!(lit(&player, "led-click") && lit(&player, "led-copy"));
     player.app.press(Key::Copy);
+    player.app.press(Key::Click);
+    assert!(!lit(&player, "led-click"));
     // The XY pad moves the master filter and echo while held, then lets them go.
     player.app.press(Key::Fx);
     player.app.press_pad(15, 100);

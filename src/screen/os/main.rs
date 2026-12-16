@@ -192,20 +192,27 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     if top + 54.0 > y + h {
         return;
     }
-    // How the pad plays, and whether it is heard.
+    // How the pad plays: one of three.
     ui.caption("PLAYS", x, top + 10.0, w);
     top += 18.0;
-    let third = (w - 62.0 - 12.0) / 3.0;
+    let third = (w - 12.0) / 3.0;
     for (index, mode) in ["Once", "Hold", "Loop"].into_iter().enumerate() {
         let rect = [x + index as f32 * (third + 6.0), top, third, 36.0];
         ui.button(rect, mode, chosen.mode == mode, Spot::Mode(index));
     }
-    ui.button(
-        [x + w - 56.0, top, 56.0, 36.0],
-        "Mute",
-        chosen.mute,
-        Spot::Mute,
-    );
+    top += 36.0 + 12.0;
+    // Whether it is heard at all: a switch of its own, not a fourth way to play.
+    if top + 54.0 > y + h {
+        return;
+    }
+    ui.caption("HEARD", x, top + 10.0, w);
+    top += 18.0;
+    let words = if chosen.mute {
+        "Muted: click to hear it"
+    } else {
+        "Mute this pad"
+    };
+    ui.button([x, top, w, 36.0], words, chosen.mute, Spot::Mute);
 }
 
 /// The sixteen pads of a bank, with the bank keys above.
@@ -270,8 +277,15 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             size_name,
             ink,
             0.0,
-            pw - 20.0,
+            pw - 20.0 - (size * 0.2).clamp(18.0, 24.0),
         );
+        // The computer key that plays it, as a small key in the corner.
+        if let Some((_, key)) = crate::keys::PADS.get(index) {
+            let cap = (size * 0.2).clamp(18.0, 24.0);
+            let rect = [px + pw - cap - 8.0, py + ph - cap - 8.0, cap, cap];
+            ui.outline(rect, 6.0, ui.inks.line, 1.5);
+            ui.label(key, rect, cap * 0.55, ui.inks.dim);
+        }
         ui.hit(rect, Spot::Pad(index));
     }
 }

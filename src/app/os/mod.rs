@@ -3,7 +3,7 @@
 
 mod grid;
 mod main;
-mod mixer;
+pub(super) mod mixer;
 mod program;
 mod sample;
 mod sounds;
@@ -13,7 +13,7 @@ pub(super) use sounds::Browse;
 use grid::KEY_HELD;
 
 use super::{App, Key, Recording, Screen};
-use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode};
+use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
 use crate::screen::os::{Chosen, Hit, Knob, PadCell, Sequence, Spot, Tab, TrackRow, Value, View};
 
@@ -34,6 +34,8 @@ fn knob(dial: &Dial) -> Knob {
 pub enum Ask {
     Nothing,
     ChooseFile,
+    /// Where the missing file of this sound is now.
+    FindFile(SoundId),
 }
 
 impl App {
@@ -124,6 +126,9 @@ impl App {
             armed: self.recording == Recording::Armed,
             recording: self.recording == Recording::On || self.overdub,
             tempo: sequence.tempo,
+            click: self.click,
+            undo: (!self.past.is_empty(), !self.future.is_empty()),
+            counter: self.playing().then(|| self.counter()),
             typing: self.typed_tempo().map(str::to_owned),
             hint,
             sequence: Sequence {
@@ -181,12 +186,27 @@ impl App {
             } else {
                 Vec::new()
             },
+            out: if tab == Tab::Mixer {
+                self.os_out()
+            } else {
+                Default::default()
+            },
             browser: if tab == Tab::Sounds {
                 self.os_browser()
             } else {
                 Default::default()
             },
         }
+    }
+
+    /// Where the playing sequence is, counted from one: "Bar 2  Beat 3".
+    fn counter(&self) -> String {
+        let (beats, unit) = self.sequence().meter;
+        let sixteenths = self.step_now();
+        let per_beat = (16 / usize::from(unit).max(1)).max(1);
+        let beat = sixteenths / per_beat;
+        let beats = usize::from(beats).max(1);
+        format!("Bar {}  Beat {}", beat / beats + 1, beat % beats + 1)
     }
 
     /// A press on the full-window screen.
@@ -205,6 +225,8 @@ impl App {
             // A beat a click, a tenth with SHIFT held.
             Spot::TempoBy(by) => self.step_tempo(by, self.shift),
             Spot::Tap => self.press(Key::Tap),
+            Spot::Click => self.press(Key::Click),
+            Spot::Undo(back) => self.undo(back),
             Spot::Bars(by) => self.edit_sequence("bars", |one| {
                 let bars = match one.length {
                     Length::Bars(bars) => bars as i32 + by,
@@ -235,6 +257,11 @@ impl App {
             }
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             Spot::AddFile => return Ask::ChooseFile,
+            Spot::FindFile => {
+                if let Some(id) = self.browse_chosen() {
+                    return Ask::FindFile(id);
+                }
+            }
             // Each tab answers its own.
             _ => {
                 let _ = self.main_press(hit)
@@ -284,6 +311,7 @@ impl App {
             _ => {}
         }
         self.os_paint = None;
+        self.os_stretch = None;
         self.last_edit = None;
         self.changed = true;
     }
@@ -375,6 +403,32 @@ mod tests {
         let banks = app.os_view().banks;
         assert!(banks[2]);
         assert!(!banks[7]);
+    }
+
+    #[test]
+    fn the_top_bar_clicks_and_takes_back_on_the_device_screen() {
+        let mut app = app();
+        // The click starts on, and its key turns it off.
+        assert!(app.os_view().click);
+        let click = find_on(&mut app, Tab::Main, |spot| *spot == Spot::Click);
+        app.os_press(click, middle(click));
+        assert!(!app.os_view().click);
+        // Undo is only a key once there is something to take back.
+        let drawn = |app: &mut App, back: bool| {
+            app.open_os();
+            let (_, hits) = draw(&app.os_view(), (1270, 600), 1.2);
+            hits.into_iter().find(|hit| hit.spot == Spot::Undo(back))
+        };
+        assert!(drawn(&mut app, true).is_none());
+        let before = app.pad().map(|pad| pad.mode);
+        app.os = Some(Tab::Main);
+        let looped = find_on(&mut app, Tab::Main, |spot| *spot == Spot::Mode(2));
+        app.os_press(looped, middle(looped));
+        assert_ne!(app.pad().map(|pad| pad.mode), before);
+        let undo = drawn(&mut app, true).expect("undo is a key now");
+        app.os_press(undo, middle(undo));
+        assert_eq!(app.pad().map(|pad| pad.mode), before);
+        assert!(drawn(&mut app, false).is_some());
     }
 
     #[test]
@@ -674,5 +728,73 @@ mod tests {
         app.grid = PPQ / 6;
         let grid = app.os_grid(&sequence);
         assert_eq!((grid.total, grid.bar, grid.beat), (48, 24, 6));
+    }
+
+    #[test]
+    fn a_note_is_drawn_longer_by_dragging_right() {
+        let mut app = app();
+        app.select(4);
+        app.open_os();
+        app.os = Some(Tab::Grid);
+        let notes = find(&mut app, |spot| *spot == Spot::Notes);
+        app.os_press(notes, middle(notes));
+        let cells = find(&mut app, |spot| matches!(spot, Spot::Cells { .. }));
+        let [x, y, w, h] = cells.rect;
+        let step = w / app.os_view().grid.steps as f32;
+        let bottom = y + h - 2.0;
+        let note = |app: &App| {
+            app.sequence().tracks[0]
+                .events
+                .iter()
+                .find(|event| event.pad == 4 && event.tune == 0 && event.tick == STEP)
+                .map(|event| event.length)
+        };
+        app.os_press(cells, (x + step * 1.5, bottom));
+        app.os_drag(cells, (x + step * 4.5, bottom), (step * 3.0, 0.0));
+        app.os_release(cells);
+        assert_eq!(note(&app), Some(STEP * 4));
+        // Pressing where it runs on moves its end; pressing its start takes it away.
+        app.os_press(cells, (x + step * 3.5, bottom));
+        app.os_drag(cells, (x + step * 2.5, bottom), (-step, 0.0));
+        app.os_release(cells);
+        assert_eq!(note(&app), Some(STEP * 2));
+        app.os_press(cells, (x + step * 1.5, bottom));
+        app.os_release(cells);
+        assert_eq!(note(&app), None);
+    }
+
+    #[test]
+    fn the_lane_also_sets_chance_and_repeats() {
+        let mut app = app();
+        app.open_os();
+        app.os = Some(Tab::Grid);
+        let cells = find(&mut app, |spot| matches!(spot, Spot::Cells { .. }));
+        let [x, y, _, _] = cells.rect;
+        if !app.has_hit(app.bank * PADS_PER_BANK, 0, None) {
+            app.os_press(cells, (x + 1.0, y + 1.0));
+            app.os_release(cells);
+        }
+        let first = |app: &App| {
+            app.sequence().tracks[0]
+                .events
+                .iter()
+                .find(|event| event.pad as usize == app.selection.pad && event.tick < STEP)
+                .copied()
+                .unwrap()
+        };
+        for (kind, share) in [(1, 0.5), (2, 0.5)] {
+            let key = find(&mut app, |spot| *spot == Spot::LaneKind(kind));
+            app.os_press(key, middle(key));
+            let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
+            let [lx, ly, _, lh] = lane.rect;
+            app.os_press(lane, (lx + 1.0, ly + lh * (1.0 - share)));
+            app.os_release(lane);
+        }
+        let event = first(&app);
+        assert!((45..=55).contains(&event.chance), "{}", event.chance);
+        assert_eq!(event.ratchet, 4);
+        let view = app.os_view();
+        assert_eq!(view.grid.lane_kind, 2);
+        assert_eq!(view.grid.marks[0][0].1, 4);
     }
 }

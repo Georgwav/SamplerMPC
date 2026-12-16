@@ -6,55 +6,86 @@ use crate::project::model::{Layer, SoundId};
 use crate::screen::os::Sample;
 
 impl App {
+    /// The part of the selected sound the wave shows, as shares of it: all of it unless zoomed.
+    pub(super) fn view_window(&self) -> (f32, f32) {
+        let sound = self
+            .selection
+            .layer_of(&self.project)
+            .map(|layer| layer.sound);
+        match self.zoom {
+            Some((id, from, to)) if Some(id) == sound => (from, to),
+            _ => (0.0, 1.0),
+        }
+    }
+
+    /// A share across the wave as drawn, as a share of the whole sound.
+    fn unzoom(&self, across: f32) -> f32 {
+        let (from, to) = self.view_window();
+        from + across * (to - from)
+    }
+
     /// What the Sample tab shows of the selected pad's sound.
     pub(super) fn os_sample(&mut self, layer: &Layer) -> Option<Sample> {
-        self.wave(true).map(|peaks| {
-            let whole = self
-                .selection
-                .sound_of(&self.project)
-                .map_or(0.0, |sound| sound.seconds()) as f32;
-            let length = self
-                .selection
-                .sound_of(&self.project)
-                .map_or(1, |sound| sound.frames.max(1)) as f32;
-            let (start, end) = (layer.start as f32 / length, layer.end as f32 / length);
-            let (cuts, parts) = self.cuts_shown();
-            Sample {
-                name: self.name(),
-                seconds: self
-                    .selection
-                    .sound_of(&self.project)
-                    .map_or(0.0, |sound| sound.seconds()),
-                peaks: std::sync::Arc::new(as_heard(&peaks, layer, start, end, whole)),
-                start,
-                end,
-                cuts,
-                parts,
-                chop: if self.marks.is_some() {
-                    crate::screen::os::BY_HAND
-                } else {
-                    self.parts
-                },
-                sense: self.sense,
-                reverse: layer.reverse,
-                normalize: layer.normalize,
-                gain: layer.gain,
-                semitones: layer.semitones,
-                cents: layer.cents,
-                fade_in: layer.fade_in,
-                fade_out: layer.fade_out,
-                at: self.play_share().map(|share| start + share * (end - start)),
-            }
+        let sound = self.selection.sound_of(&self.project)?.clone();
+        let (from, to) = self.view_window();
+        let frames = sound.frames.max(1);
+        let peaks = self.outline_of(
+            layer.sound,
+            (f64::from(from) * frames as f64) as u64,
+            (f64::from(to) * frames as f64).ceil() as u64,
+        )?;
+        let whole = sound.seconds() as f32;
+        let span = (to - from).max(1e-6);
+        // Shares of the whole sound, as shares of what is shown.
+        let shown = |share: f32| (share - from) / span;
+        let length = frames as f32;
+        let (start, end) = (layer.start as f32 / length, layer.end as f32 / length);
+        let (cuts, parts) = self.cuts_shown();
+        let beats = self.beat_shares(&sound, start, end);
+        Some(Sample {
+            name: self.name(),
+            seconds: sound.seconds(),
+            peaks: std::sync::Arc::new(as_heard(
+                &peaks,
+                layer,
+                shown(start),
+                shown(end),
+                whole * span,
+            )),
+            start: shown(start),
+            end: shown(end),
+            cuts: cuts.into_iter().map(shown).collect(),
+            parts,
+            chop: if self.marks.is_some() {
+                crate::screen::os::BY_HAND
+            } else {
+                self.parts
+            },
+            sense: self.sense,
+            reverse: layer.reverse,
+            normalize: layer.normalize,
+            gain: layer.gain,
+            semitones: layer.semitones,
+            cents: layer.cents,
+            fade_in: layer.fade_in,
+            fade_out: layer.fade_out,
+            at: self
+                .play_share()
+                .map(|share| shown(start + share * (end - start))),
+            view: (from, to),
+            snap: self.snap,
+            beats: beats.into_iter().map(shown).collect(),
         })
     }
 
     /// A press on the Sample tab. True if it was one of its own.
     pub(super) fn sample_press(&mut self, hit: Hit, x: f32) -> bool {
         match hit.spot {
-            Spot::Wave => self.hear_part(hit.across(x)),
+            Spot::Wave => self.hear_part(self.unzoom(hit.across(x))),
             Spot::Trim { end, wave } => {
                 let along = Hit { rect: wave, ..hit };
-                self.trim(end, along.across(x).into());
+                self.nudging = Some(end);
+                self.trim_snapped(end, self.unzoom(along.across(x)));
             }
             Spot::Chop(way) => {
                 self.parts = way.min(PARTS.len() - 1);
@@ -62,7 +93,7 @@ impl App {
             }
             Spot::CutAdd { wave } => {
                 let along = Hit { rect: wave, ..hit };
-                self.add_cut(along.across(x));
+                self.add_cut(self.unzoom(along.across(x)));
             }
             Spot::CutMove { .. } => {}
             Spot::CutRemove(index) => self.remove_cut(index),
@@ -71,6 +102,9 @@ impl App {
             Spot::Normalize => {
                 self.edit_layer("normalise", |layer| layer.normalize = !layer.normalize);
             }
+            Spot::BeatSnap => self.snap = !self.snap,
+            Spot::Zoom(by) => self.zoom_by(by as f32, 0.5),
+            Spot::ZoomBar => self.pan_to(hit, x),
             Spot::Preview => self.preview(),
             _ => return false,
         }
@@ -82,15 +116,132 @@ impl App {
         match hit.spot {
             Spot::CutMove { index, wave } => {
                 let along = Hit { rect: wave, ..hit };
-                self.move_cut(index, along.across(x));
+                self.move_cut(index, self.unzoom(along.across(x)));
             }
             Spot::Trim { end, wave } => {
                 let along = Hit { rect: wave, ..hit };
-                self.trim(end, along.across(x).into());
+                self.trim_snapped(end, self.unzoom(along.across(x)));
             }
+            Spot::ZoomBar => self.pan_to(hit, x),
             _ => return false,
         }
         true
+    }
+
+    /// The wheel over the wave: up zooms in around the pointer, down zooms out.
+    pub fn sample_wheel(&mut self, hit: Hit, x: f32, steps: f32) {
+        let wave = match hit.spot {
+            Spot::Wave => hit.rect,
+            Spot::Trim { wave, .. } | Spot::CutAdd { wave } | Spot::CutMove { wave, .. } => wave,
+            _ => return,
+        };
+        let around = Hit { rect: wave, ..hit }.across(x);
+        self.zoom_by(steps, around);
+    }
+
+    /// Zooms by `by` steps (in when more than 0), keeping the point `around` (a share across) still.
+    fn zoom_by(&mut self, by: f32, around: f32) {
+        let Some(layer) = self.selection.layer_of(&self.project) else {
+            return;
+        };
+        let sound = layer.sound;
+        let frames = self
+            .selection
+            .sound_of(&self.project)
+            .map_or(1, |one| one.frames);
+        let (from, to) = self.view_window();
+        let span = to - from;
+        // Never closer than about a thousand frames across the wave.
+        let least = (1_000.0 / frames.max(1) as f32).min(1.0);
+        let wide = (span * 0.5f32.powf(by)).clamp(least, 1.0);
+        let still = from + around * span;
+        let from = (still - around * wide).clamp(0.0, 1.0 - wide);
+        self.zoom = (wide < 0.999).then_some((sound, from, from + wide));
+        self.changed = true;
+    }
+
+    /// Moves what is shown so the bar under the wave is centred on the pointer.
+    fn pan_to(&mut self, hit: Hit, x: f32) {
+        let Some((sound, from, to)) = self.zoom else {
+            return;
+        };
+        let wide = to - from;
+        let from = (hit.across(x) - wide / 2.0).clamp(0.0, 1.0 - wide);
+        self.zoom = Some((sound, from, from + wide));
+        self.changed = true;
+    }
+
+    /// The beats of the sound's own tempo (or the sequence's), as shares of it, from its start.
+    fn beat_shares(&self, sound: &crate::project::model::Sound, start: f32, end: f32) -> Vec<f32> {
+        if !self.snap {
+            return Vec::new();
+        }
+        let tempo = sound.bpm.unwrap_or(self.sequence().tempo).max(1.0);
+        let beat = (60.0 / tempo / sound.seconds().max(1e-6)) as f32;
+        let count = ((end - start) / beat).ceil() as usize;
+        if count > 512 {
+            return Vec::new();
+        }
+        (0..=count)
+            .map(|index| start + beat * index as f32)
+            .filter(|share| *share <= end + 1e-4)
+            .collect()
+    }
+
+    /// Trims to a point, pulled to the nearest beat when Snap is on.
+    fn trim_snapped(&mut self, end: bool, share: f32) {
+        let share = if self.snap {
+            let sound = self.selection.sound_of(&self.project).cloned();
+            let layer = self.selection.layer_of(&self.project);
+            match (sound, layer) {
+                (Some(sound), Some(layer)) => {
+                    // The beats run from the other end, so the part stays a whole number of them.
+                    let length = sound.frames.max(1) as f32;
+                    let anchor = if end { layer.start } else { layer.end } as f32 / length;
+                    let tempo = sound.bpm.unwrap_or(self.sequence().tempo).max(1.0);
+                    let beat = (60.0 / tempo / sound.seconds().max(1e-6)) as f32;
+                    let beats = ((share - anchor) / beat).round();
+                    let snapped = anchor + beats * beat;
+                    if beats == 0.0 { share } else { snapped }
+                }
+                _ => share,
+            }
+        } else {
+            share
+        };
+        self.trim(end, share.clamp(0.0, 1.0).into());
+    }
+
+    /// The arrow keys move a trim handle: one was touched on the Sample tab.
+    pub fn nudges(&self) -> bool {
+        self.os == Some(Tab::Sample) && self.nudging.is_some()
+    }
+
+    /// Moves the trim handle last touched by a few milliseconds, for the arrow keys.
+    pub fn nudge_trim(&mut self, by: i32, fine: bool) {
+        let Some(end) = self.nudging else { return };
+        let Some(sound) = self.selection.sound_of(&self.project) else {
+            return;
+        };
+        let Some(layer) = self.selection.layer_of(&self.project) else {
+            return;
+        };
+        let step = f64::from(sound.rate) * if fine { 0.001 } else { 0.01 };
+        let at = if end { layer.end } else { layer.start } as f64;
+        let to = (at + step * f64::from(by)).max(0.0);
+        let length = sound.frames.max(1) as f64;
+        let least = 480.min(sound.frames);
+        let frame = to as u64;
+        self.edit_layer("trim", |layer| {
+            if end {
+                layer.end = frame.clamp(
+                    layer.start + least,
+                    (length as u64).max(layer.start + least),
+                );
+            } else {
+                layer.start = frame.min(layer.end.saturating_sub(least));
+            }
+        });
     }
 }
 
@@ -177,30 +328,32 @@ impl App {
 }
 
 /// The outline as the pad plays it: the part that plays is drawn reversed, faded and as loud
-/// as it sounds, so every switch and slider shows on the wave.
-fn as_heard(peaks: &[f32], layer: &Layer, start: f32, end: f32, whole: f32) -> Vec<f32> {
+/// as it sounds, so every switch and slider shows on the wave. `start` and `end` are shares of
+/// what the peaks cover, and may lie outside it; `seconds` is how long the peaks cover.
+fn as_heard(peaks: &[f32], layer: &Layer, start: f32, end: f32, seconds: f32) -> Vec<f32> {
     let mut peaks = peaks.to_vec();
     let bars = peaks.len();
-    let from = ((start * bars as f32).floor() as usize).min(bars);
-    let to = ((end * bars as f32).ceil() as usize).clamp(from, bars);
+    let index = |share: f32| ((share.clamp(0.0, 1.0) * bars as f32) as usize).min(bars);
+    let (from, to) = (index(start), index(end + 0.999 / bars.max(1) as f32));
+    let to = to.max(from);
     let part = &mut peaks[from..to];
-    if part.is_empty() {
+    if part.is_empty() || end <= start {
         return peaks;
     }
-    if layer.reverse {
+    // Reversed only when all of it is in sight; the rest is not at hand.
+    if layer.reverse && start >= 0.0 && end <= 1.0 {
         part.reverse();
     }
     let mut gain = layer.gain;
     if layer.normalize {
         gain /= part.iter().copied().fold(0.001, f32::max);
     }
-    // Seconds per bar of the outline.
-    let length = (end - start) * whole;
-    let seconds = length / part.len() as f32;
-    for (index, peak) in part.iter_mut().enumerate() {
-        let at = (index as f32 + 0.5) * seconds;
-        let rise = (at / layer.fade_in.max(1e-6)).min(1.0);
-        let fall = ((length - at) / layer.fade_out.max(1e-6)).min(1.0);
+    let length = (end - start) * seconds;
+    for (offset, peak) in part.iter_mut().enumerate() {
+        let share = (from + offset) as f32 / bars as f32 + 0.5 / bars as f32;
+        let at = (share - start) * seconds;
+        let rise = (at / layer.fade_in.max(1e-6)).clamp(0.0, 1.0);
+        let fall = ((length - at) / layer.fade_out.max(1e-6)).clamp(0.0, 1.0);
         *peak = (*peak * gain * rise * fall).clamp(0.0, 1.0);
     }
     peaks
@@ -255,6 +408,45 @@ mod tests {
             0.0,
         );
         assert_eq!(app.cuts().len(), 4);
+    }
+
+    #[test]
+    fn the_wheel_zooms_around_the_pointer_and_clicks_land_where_they_look() {
+        let mut app = with_tone();
+        let wave = Hit {
+            rect: [0.0, 0.0, 100.0, 10.0],
+            spot: Spot::Wave,
+        };
+        app.sample_wheel(wave, 25.0, 1.0);
+        let (from, to) = app.view_window();
+        assert!((to - from - 0.5).abs() < 1e-4 && (from - 0.125).abs() < 1e-4);
+        // The left edge of the wave now is an eighth of the way into the sound.
+        assert!((app.unzoom(0.0) - 0.125).abs() < 1e-4);
+        let layer = app.selection.layer_of(&app.project).unwrap().clone();
+        let shown = app.os_sample(&layer).unwrap();
+        assert!(shown.start < 0.0 && shown.end > 1.0);
+        app.sample_wheel(wave, 25.0, -1.0);
+        assert_eq!(app.view_window(), (0.0, 1.0));
+        assert!(app.zoom.is_none());
+    }
+
+    #[test]
+    fn snap_trims_by_whole_beats_and_arrows_nudge() {
+        let mut app = with_tone();
+        app.open_os();
+        app.os = Some(Tab::Sample);
+        app.edit_sequence("tempo", |one| one.tempo = 240.0); // a beat is a quarter second
+        app.snap = true;
+        app.trim_snapped(true, 0.6);
+        let end = app.selection.layer_of(&app.project).unwrap().end;
+        assert!(end.abs_diff(24_000) < 600, "{end}");
+        assert!(!app.nudges());
+        app.nudging = Some(true);
+        assert!(app.nudges());
+        let before = app.selection.layer_of(&app.project).unwrap().end;
+        app.nudge_trim(-1, false);
+        let after = app.selection.layer_of(&app.project).unwrap().end;
+        assert_eq!(before - after, 480);
     }
 
     #[test]

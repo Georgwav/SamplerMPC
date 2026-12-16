@@ -235,6 +235,12 @@ pub enum Spot {
     SendParts,
     Reverse,
     Normalize,
+    /// Trims pull to the beats.
+    BeatSnap,
+    /// Zooms the wave in (more than 0) or out.
+    Zoom(i32),
+    /// The bar under a zoomed wave: where in the sound it is, to drag along.
+    ZoomBar,
     Preview,
     AddFile,
     /// The grid shows the sixteen pads, or the notes of one.

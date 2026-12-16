@@ -35,6 +35,22 @@ pub struct Sample {
     pub fade_out: f32,
     /// How far it has played, as a share of the whole sound.
     pub at: Option<f32>,
+    /// What part of the sound the wave shows, as shares of it. Every other share here is
+    /// one of what is shown, and may lie outside 0 to 1 when zoomed in.
+    pub view: (f32, f32),
+    /// Trims pull to the beats, drawn as ticks.
+    pub snap: bool,
+    pub beats: Vec<f32>,
+}
+
+impl Sample {
+    /// What part of the sound is in sight: all of it unless zoomed in.
+    fn sight(&self) -> (f32, f32) {
+        match self.view {
+            (from, to) if to > from => (from, to),
+            _ => (0.0, 1.0),
+        }
+    }
 }
 
 /// Room above the wave for the trim grips and their times.
@@ -77,8 +93,10 @@ fn empty(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 
 /// The name, how long it plays, and what acts on the whole sound.
 fn header(ui: &mut Ui, sample: &Sample, [x, y, w]: [f32; 3]) {
-    let plays = f64::from(sample.end - sample.start) * sample.seconds;
-    let length = if sample.end - sample.start < 0.999 {
+    let (from, to) = sample.sight();
+    let share = (sample.end - sample.start) * (to - from);
+    let plays = f64::from(share) * sample.seconds;
+    let length = if share < 0.999 {
         format!("{plays:.2} s of {:.2} s", sample.seconds)
     } else {
         format!("{:.2} s", sample.seconds)
@@ -101,7 +119,38 @@ fn header(ui: &mut Ui, sample: &Sample, [x, y, w]: [f32; 3]) {
         false,
         Spot::AddFile,
     );
-    right -= 110.0 + 12.0;
+    right -= 110.0 + 20.0;
+    // How the wave is looked at: closer or further, and whether trims pull to the beats.
+    let zoomed = sample.sight() != (0.0, 1.0);
+    ui.button(
+        [right - 38.0, y + 4.0, 38.0, 38.0],
+        "+",
+        false,
+        Spot::Zoom(1),
+    );
+    right -= 38.0 + 4.0;
+    if zoomed {
+        ui.button(
+            [right - 38.0, y + 4.0, 38.0, 38.0],
+            "-",
+            false,
+            Spot::Zoom(-1),
+        );
+    } else {
+        // Nothing to zoom out of: shown, but faint.
+        let rect = [right - 38.0, y + 4.0, 38.0, 38.0];
+        ui.outline(rect, 10.0, ui.inks.line, 1.5);
+        ui.text("-", rect[0] + 19.0, y + 28.0, 15.0, ui.inks.line, 0.5, 30.0);
+    }
+    right -= 38.0 + 8.0;
+    switch(
+        ui,
+        [right - 92.0, y + 4.0, 92.0, 38.0],
+        "Snap",
+        sample.snap,
+        Spot::BeatSnap,
+    );
+    right -= 92.0 + 12.0;
     let room = (right - x).max(60.0);
     ui.text(&sample.name, x, y + 24.0, 24.0, ui.inks.ink, 0.0, room);
     ui.dots(&length, x, y + 48.0, 18.0, ui.inks.dim, 0.0, room);
@@ -159,7 +208,8 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
     ];
     let [ix, iy, iw, ih] = inner;
     let middle = iy + ih / 2.0;
-    let (start_x, end_x) = (ix + iw * sample.start, ix + iw * sample.end);
+    let x_of = |share: f32| ix + iw * share.clamp(0.0, 1.0);
+    let (start_x, end_x) = (x_of(sample.start), x_of(sample.end));
     // What is cut off is shaded, so the part that plays stands out.
     for (from, to) in [(ix, start_x), (end_x, ix + iw)] {
         if to - from > 0.5 {
@@ -172,7 +222,7 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
         .filter(|(px, py)| inside(inner, *px, *py))
         .and_then(|(px, _)| part_at(sample, (px - ix) / iw));
     if let Some((from, to)) = hovered {
-        let rect = [ix + iw * from, iy, iw * (to - from), ih];
+        let rect = [x_of(from), iy, x_of(to) - x_of(from), ih];
         ui.fill(rect, RADIUS.small, mix(ui.inks.back, ui.inks.accent, 0.14));
     }
     let played_to = sample
@@ -184,17 +234,27 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
         (sample.start, sample.end, ui.inks.ink),
         (sample.start, played_to, ui.inks.accent),
     ] {
+        let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
         let shape = outline(&sample.peaks, from, to, [ix, middle, iw, ih / 2.0]);
         if shape.len() > 2 {
             ui.path(&shape, color, None);
         }
     }
     // Where it is chopped: thin lines between the parts.
-    for cut in &sample.cuts {
-        if *cut > sample.start + 0.001 && *cut < sample.end - 0.001 {
-            ui.fill([ix + iw * cut - 0.75, iy, 1.5, ih], 0.0, ui.inks.dim);
-        }
+    for cut in inner_cuts(sample) {
+        ui.fill([ix + iw * cut - 0.75, iy, 1.5, ih], 0.0, ui.inks.dim);
     }
+    // With Snap on, the beats a trim pulls to: short ticks above and below the wave.
+    for beat in sample
+        .beats
+        .iter()
+        .filter(|beat| (0.0..=1.0).contains(*beat))
+    {
+        let bx = ix + iw * beat - 0.75;
+        ui.fill([bx, iy, 1.5, 8.0], 0.0, ui.inks.dim);
+        ui.fill([bx, iy + ih - 8.0, 1.5, 8.0], 0.0, ui.inks.dim);
+    }
+    zoom_bar(ui, sample, wave);
     cut_rail(ui, sample, inner);
     if let Some((from, to)) = hovered {
         let cx = ix + iw * (from + to) / 2.0;
@@ -207,6 +267,10 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
     ui.hit(inner, Spot::Wave);
     // The trim grips: a line through the wave with a handle on top that says where it sits.
     for (end, share) in [(false, sample.start), (true, sample.end)] {
+        // Out of sight while zoomed in elsewhere.
+        if !(0.0..=1.0).contains(&share) {
+            continue;
+        }
         let at = ix + iw * share;
         let grab = [at - 16.0, wave[1], 32.0, wave[3]];
         let over = ui.over(grab);
@@ -227,7 +291,8 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
                 ui.inks.back,
             );
         }
-        let seconds = f64::from(share) * sample.seconds;
+        let (from, to) = sample.sight();
+        let seconds = f64::from(from + share * (to - from)) * sample.seconds;
         let time = format!("{seconds:.2} s");
         let (tx, align) = if end {
             (at - gw / 2.0 - 6.0, 1.0)
@@ -238,6 +303,23 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
         ui.dots(&time, tx, wave[1] + 24.0, 15.0, ink, align, 80.0);
         ui.hit(grab, Spot::Trim { end, wave: inner });
     }
+}
+
+/// While zoomed in: a thin bar along the bottom with the part in sight lit, to drag along.
+fn zoom_bar(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
+    let (from, to) = sample.sight();
+    if (from, to) == (0.0, 1.0) {
+        return;
+    }
+    let bar = [wave[0] + 12.0, wave[1] + wave[3] - 9.0, wave[2] - 24.0, 4.0];
+    let [bx, by, bw, bh] = bar;
+    ui.fill(bar, 2.0, ui.inks.line);
+    ui.fill(
+        [bx + bw * from, by, (bw * (to - from)).max(6.0), bh],
+        2.0,
+        ui.inks.dim,
+    );
+    ui.hit([bx, by - 5.0, bw, bh + 9.0], Spot::ZoomBar);
 }
 
 /// The cuts between the parts, as shares, inside the part that plays.
@@ -256,9 +338,14 @@ fn cut_rail(ui: &mut Ui, sample: &Sample, inner: [f32; 4]) {
     let [ix, iy, iw, ih] = inner;
     let rail = [ix, iy + ih + 4.0, iw, RAIL - 4.0];
     let [_, ry, _, rh] = rail;
-    let cuts = inner_cuts(sample);
+    // Numbered among all the cuts, though only those in sight are drawn.
+    let cuts: Vec<(usize, f32)> = inner_cuts(sample)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, cut)| (0.0..=1.0).contains(cut))
+        .collect();
     let near = |at: f32| [at - 10.0, ry, 42.0, rh];
-    let on_cut = cuts.iter().any(|cut| ui.over(near(ix + iw * cut)));
+    let on_cut = cuts.iter().any(|(_, cut)| ui.over(near(ix + iw * cut)));
     let pointer = ui.pointer.filter(|(px, py)| inside(rail, *px, *py));
     // Where a click would cut: a faint line through the wave and a plus under it.
     if let Some((px, _)) = pointer.filter(|_| !on_cut) {
@@ -295,7 +382,7 @@ fn cut_rail(ui: &mut Ui, sample: &Sample, inner: [f32; 4]) {
         );
     }
     ui.hit(rail, Spot::CutAdd { wave: inner });
-    for (index, cut) in cuts.iter().enumerate() {
+    for &(index, cut) in &cuts {
         let at = ix + iw * cut;
         let over = ui.over(near(at));
         let color = if over { ui.inks.ink } else { ui.inks.dim };

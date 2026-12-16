@@ -799,7 +799,10 @@ impl Desk {
             let under =
                 point.and_then(|point| os::hit_at(&self.os_hits, point).map(|hit| hit.spot));
             // Over the grid and the wave every move shows; elsewhere only a new place does.
-            let follows = matches!(under, Some(os::Spot::Cells { .. } | os::Spot::Wave));
+            let follows = matches!(
+                under,
+                Some(os::Spot::Cells { .. } | os::Spot::Wave | os::Spot::CutAdd { .. })
+            );
             if under != self.os_hover || follows {
                 self.os_hover = under;
                 self.app.os_pointer = point;
@@ -809,6 +812,10 @@ impl Desk {
                 // The tempo slides when dragged up or down, so its pointer says so.
                 shown.window.set_cursor(match under {
                     Some(os::Spot::Tempo) => CursorIcon::NsResize,
+                    // What slides sideways says so.
+                    Some(os::Spot::Trim { .. } | os::Spot::CutMove { .. } | os::Spot::ZoomBar) => {
+                        CursorIcon::EwResize
+                    }
                     Some(_) => CursorIcon::Pointer,
                     None => CursorIcon::Default,
                 });
@@ -952,6 +959,14 @@ impl Desk {
 
     fn wheel(&mut self, by: f64) {
         if self.app.os.is_some() {
+            // Over the Sample tab's wave the wheel zooms; three lines make it twice as close.
+            let under = self
+                .os_point()
+                .and_then(|point| os::hit_at(&self.os_hits, point).map(|hit| (hit, point)));
+            if let Some((hit, (x, _))) = under {
+                self.app
+                    .sample_wheel(hit, x, (by / (SCROLL_STEP * 3.0)) as f32);
+            }
             return;
         }
         match self.under().map(|touch| touch.control) {
@@ -1018,6 +1033,18 @@ impl Desk {
             return;
         }
         if self.tempo_key(code, down) {
+            return;
+        }
+        // On the Sample tab the arrows move the trim handle last touched; SHIFT makes it finer.
+        let nudge = match code {
+            KeyCode::ArrowLeft => -1,
+            KeyCode::ArrowRight => 1,
+            _ => 0,
+        };
+        if nudge != 0 && self.app.nudges() {
+            if down {
+                self.app.nudge_trim(nudge, self.modifiers.shift_key());
+            }
             return;
         }
         if down && code == KeyCode::Escape && self.app.os.is_some() {

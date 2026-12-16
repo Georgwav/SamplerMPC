@@ -257,6 +257,12 @@ pub struct App {
     sense: f32,
     /// Cuts placed by hand, inside this sound: they replace the way of chopping.
     marks: Option<(SoundId, Vec<u64>)>,
+    /// The part of this sound the Sample tab's wave shows, as shares, when zoomed in.
+    zoom: Option<(SoundId, f32, f32)>,
+    /// Trims pull to the beats of the sound's tempo.
+    snap: bool,
+    /// The trim handle the arrow keys move: the end one if true.
+    nudging: Option<bool>,
     recording: Recording,
     overdub: bool,
     song: bool,
@@ -395,6 +401,9 @@ impl App {
             parts: 0,
             sense: crate::media::chop::SENSE,
             marks: None,
+            zoom: None,
+            snap: false,
+            nudging: None,
             recording: Recording::Off,
             overdub: false,
             song: false,

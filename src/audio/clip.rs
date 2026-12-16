@@ -78,6 +78,7 @@ pub fn resample(audio: &[Frame], step: f64) -> Vec<Frame> {
     // Playing faster would fold the top back down, so it is taken off first.
     let cutoff = (1.0 / step).min(1.0) * 0.97;
     let reach = REACH / cutoff;
+    let kernel = Kernel::new(cutoff, reach);
     let length = (audio.len() as f64 / step).round() as usize;
     (0..length)
         .map(|index| {
@@ -86,21 +87,58 @@ pub fn resample(audio: &[Frame], step: f64) -> Vec<Frame> {
             let to = ((at + reach).floor() as usize + 1).min(audio.len());
             let mut sum = [0.0f64; 2];
             for (offset, frame) in audio[from.min(to)..to].iter().enumerate() {
-                let x = (from + offset) as f64 - at;
-                let angle = PI * x * cutoff;
-                let sinc = if angle.abs() < 1e-9 {
-                    1.0
-                } else {
-                    angle.sin() / angle
-                };
-                let window = (PI * x / reach / 2.0).cos().powi(2);
-                let weight = sinc * window * cutoff;
+                let weight = kernel.at((from + offset) as f64 - at);
                 sum[0] += f64::from(frame[0]) * weight;
                 sum[1] += f64::from(frame[1]) * weight;
             }
             sum.map(|x| x as f32)
         })
         .collect()
+}
+
+/// The windowed sinc, worked out once at fine steps: a sine per tap made long sounds
+/// slow to tune.
+struct Kernel {
+    table: Vec<f64>,
+    reach: f64,
+}
+
+impl Kernel {
+    /// Table points per frame; read between them in a straight line.
+    const FINE: f64 = 512.0;
+
+    fn new(cutoff: f64, reach: f64) -> Self {
+        let points = (reach * Self::FINE).ceil() as usize + 2;
+        let table = (0..points)
+            .map(|point| {
+                let x = point as f64 / Self::FINE;
+                if x > reach {
+                    return 0.0;
+                }
+                let angle = PI * x * cutoff;
+                let sinc = if angle < 1e-9 {
+                    1.0
+                } else {
+                    angle.sin() / angle
+                };
+                let window = (PI * x / reach / 2.0).cos().powi(2);
+                sinc * window * cutoff
+            })
+            .collect();
+        Self { table, reach }
+    }
+
+    fn at(&self, x: f64) -> f64 {
+        let x = x.abs();
+        if x > self.reach {
+            return 0.0;
+        }
+        let place = x * Self::FINE;
+        let index = place as usize;
+        let between = place - index as f64;
+        let (a, b) = (self.table[index], self.table[index + 1]);
+        a + (b - a) * between
+    }
 }
 
 #[cfg(test)]
@@ -140,6 +178,27 @@ mod tests {
             .filter(|pair| pair[0][0] < 0.0 && pair[1][0] >= 0.0)
             .count();
         turns as f64 * f64::from(rate) / middle.len() as f64
+    }
+
+    #[test]
+    fn the_kernel_table_matches_the_sinc_it_stands_for() {
+        let (cutoff, reach) = (0.8, 20.0);
+        let kernel = Kernel::new(cutoff, reach);
+        for step in 0..4000 {
+            let x = -21.0 + f64::from(step) * 0.0105;
+            let exact = if x.abs() > reach {
+                0.0
+            } else {
+                let angle = PI * x * cutoff;
+                let sinc = if angle.abs() < 1e-9 {
+                    1.0
+                } else {
+                    angle.sin() / angle
+                };
+                sinc * (PI * x / reach / 2.0).cos().powi(2) * cutoff
+            };
+            assert!((kernel.at(x) - exact).abs() < 1e-5, "{x}");
+        }
     }
 
     #[test]

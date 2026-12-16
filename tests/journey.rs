@@ -424,7 +424,9 @@ fn the_extra_keys_do_their_jobs() {
             .any(|(light, _, level)| *light == name && *level > 0.5)
     };
     // Resting the pointer on a control says what it does.
-    player.app.set_help(Some("TC: what recorded hits snap to"));
+    player
+        .app
+        .set_help(Some("TC: what recorded hits snap to".into()));
     assert_eq!(player.app.page().hint, "TC: what recorded hits snap to");
     player.app.set_help(None);
     assert_ne!(player.app.page().hint, "TC: what recorded hits snap to");

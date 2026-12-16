@@ -431,6 +431,7 @@ impl App {
         (self.outline, self.last_edit, self.played) = (None, None, None);
         self.screen = Screen::Home;
         self.sync();
+        self.mix_from_project();
         // Opened last is what opens next time.
         self.save();
         self.say(format!("{} is open", self.project.name));

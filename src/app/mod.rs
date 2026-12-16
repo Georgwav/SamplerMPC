@@ -25,8 +25,8 @@ use crate::audio::touch::{Touch, Touches};
 use crate::media::files::{self, Audio};
 use crate::media::kit;
 use crate::project::model::{
-    Event, Layer, Length, Move, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode, Project, Selection,
-    Sequence, Sound, SoundId, TrackKind,
+    Effect, EffectKind, Event, Layer, Length, Move, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode,
+    Project, Selection, Sequence, Sound, SoundId, TrackKind, WholeMix,
 };
 use crate::project::{pattern, store};
 
@@ -391,7 +391,29 @@ impl App {
             typing_tempo: None,
         };
         app.sync();
+        app.mix_from_project();
         app
+    }
+
+    /// Sets the Whole Mix knobs to where this project left them.
+    pub(super) fn mix_from_project(&mut self) {
+        let mix = self.project.mix;
+        (self.master.filter, self.master.echo, self.master.crunch) =
+            (mix.filter, mix.echo, mix.crunch);
+        self.send(Command::Master(self.master));
+    }
+
+    /// The Whole Mix knobs were moved by hand: the project remembers where.
+    pub(super) fn keep_mix(&mut self) {
+        let mix = WholeMix {
+            filter: self.master.filter,
+            echo: self.master.echo,
+            crunch: self.master.crunch,
+        };
+        if self.project.mix != mix {
+            self.project.mix = mix;
+            self.touched();
+        }
     }
 
     // ---------- what is selected ----------
@@ -594,7 +616,10 @@ impl App {
             });
             return;
         };
+        // Undo is for edits; the Whole Mix knobs stay where they are.
+        let mix = self.project.mix;
         to.push(std::mem::replace(&mut self.project, project));
+        self.project.mix = mix;
         self.last_edit = None;
         self.selection.sequence = self
             .selection
@@ -620,10 +645,23 @@ impl App {
         let mut wanted = HashSet::new();
         let mut jobs = Vec::new();
         let mut kit: Vec<Option<KitPad>> = Vec::with_capacity(PADS + 2);
+        // A pad's echo repeats in dotted eighths of this tempo, like the shared one.
+        let echo_time = (60.0 / self.sequence().tempo * 0.75) as f32;
         for (index, pad) in self.pads().to_vec().iter().enumerate() {
             let mut layers = Vec::new();
+            let inserts: Vec<Effect> = pad
+                .inserts
+                .iter()
+                .map(|effect| match effect.kind {
+                    EffectKind::Echo => Effect {
+                        params: [echo_time, effect.params[1], effect.params[2]],
+                        ..effect.clone()
+                    },
+                    _ => effect.clone(),
+                })
+                .collect();
             for (number, layer) in pad.layers.iter().enumerate() {
-                let key = serde_json::to_string(&(layer, &pad.inserts)).unwrap_or_default();
+                let key = serde_json::to_string(&(layer, &inserts)).unwrap_or_default();
                 if let Some(clip) = self.clips.get(&key) {
                     self.last.insert((index, number), Arc::clone(clip));
                 } else if let Some(audio) = self.audio.get(&layer.sound) {
@@ -632,7 +670,7 @@ impl App {
                             key: key.clone(),
                             audio: Arc::clone(audio),
                             layer: layer.clone(),
-                            inserts: pad.inserts.clone(),
+                            inserts: inserts.clone(),
                             rate: self.rate,
                         });
                     }
@@ -1122,6 +1160,7 @@ impl App {
     fn set_master(&mut self, filter: f32, echo: f32) {
         (self.master.filter, self.master.echo) = (filter, echo);
         self.send(Command::Master(self.master));
+        self.keep_mix();
         self.turned_master(0, filter);
         self.turned_master(1, echo);
         self.changed = true;

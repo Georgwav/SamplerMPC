@@ -271,6 +271,7 @@ impl App {
             project_name: self.project.name.clone(),
             saved: self.unsaved.is_none(),
             banner: self.banner(),
+            placing: self.placing.is_some(),
         }
     }
 

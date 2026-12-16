@@ -136,6 +136,8 @@ pub struct View {
     /// A mode that changes what the pads do is on: what it is, and how to leave it. A strip in
     /// the accent colour over every tab, with a key that leaves it.
     pub banner: Option<(String, String)>,
+    /// Waiting for a press on the pad a sound should go on: the empty pads ask for it.
+    pub placing: bool,
     pub saved: bool,
 }
 

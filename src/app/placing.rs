@@ -25,7 +25,7 @@ impl App {
             Placing::Parts { parts, .. } if parts.len() > 1 => {
                 "Press the pad for part 1; the rest go on the empty pads after it".to_owned()
             }
-            _ => "Press the pad to put it on. Blinking pads are empty".to_owned(),
+            _ => "Press the pad to put it on. Lit pads are empty".to_owned(),
         };
         self.placing = Some(placing);
         if self.os.is_some() {
@@ -79,7 +79,7 @@ impl App {
             };
             return Some((
                 format!("Press a pad: {what}"),
-                "Blinking pads are empty. BACK: cancel".to_owned(),
+                "Lit pads are empty. BACK: cancel".to_owned(),
             ));
         }
         if let Some(scale) = self.scale {

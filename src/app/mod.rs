@@ -1,6 +1,7 @@
 //! What the device does: every key, pad and knob ends up here.
 
 mod library;
+mod midi;
 mod os;
 mod pages;
 mod tempo;
@@ -90,11 +91,24 @@ enum Recording {
 }
 
 /// Ways for the pads to play notes: a name and the steps of one octave.
-const SCALES: [(&str, &[i8]); 4] = [
+/// The NOTES key steps through them in this order, so the most used come first.
+const SCALES: [(&str, &[i8]); 12] = [
     ("Minor", &[0, 2, 3, 5, 7, 8, 10]),
     ("Major", &[0, 2, 4, 5, 7, 9, 11]),
-    ("Pentatonic", &[0, 3, 5, 7, 10]),
+    ("Minor pentatonic", &[0, 3, 5, 7, 10]),
+    ("Major pentatonic", &[0, 2, 4, 7, 9]),
+    ("Blues", &[0, 3, 5, 6, 7, 10]),
+    ("Dorian", &[0, 2, 3, 5, 7, 9, 10]),
+    ("Phrygian", &[0, 1, 3, 5, 7, 8, 10]),
+    ("Lydian", &[0, 2, 4, 6, 7, 9, 11]),
+    ("Mixolydian", &[0, 2, 4, 5, 7, 9, 10]),
+    ("Harmonic minor", &[0, 2, 3, 5, 7, 8, 11]),
+    ("Melodic minor", &[0, 2, 3, 5, 7, 9, 11]),
     ("Chromatic", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+];
+/// The key the scale starts on. A sound as recorded counts as C.
+const ROOTS: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 const REPEATS: [(&str, u32); 4] = [
     ("1/16", PPQ / 4),
@@ -123,9 +137,13 @@ const CHORDS: [(&str, &[usize]); 4] = [
     ("Every pad plays a power chord", &[4, 7]),
 ];
 
-fn note(scale: usize, step: usize) -> i8 {
+/// How far a pad's note is from the sound as recorded, in semitones.
+/// Roots up to F# go up, G and above go down, so the sound never moves more than half an octave.
+fn note(scale: usize, root: usize, step: usize) -> i8 {
     let notes = SCALES[scale].1;
-    notes[step % notes.len()] + 12 * (step / notes.len()) as i8
+    let root = (root % 12) as i8;
+    let shift = if root > 6 { root - 12 } else { root };
+    shift + notes[step % notes.len()] + 12 * (step / notes.len()) as i8
 }
 
 /// The settings on the front, named as engraved, and what each of their two ends means.
@@ -220,6 +238,8 @@ pub struct App {
     bank: usize,
     repeat: Option<usize>,
     scale: Option<usize>,
+    /// The key of the scale, an index into ROOTS.
+    root: usize,
     /// Which way held notes are played in turn, with Notes and Repeat on.
     arp: Arp,
     /// Ticks recorded hits are pulled to; 0 leaves them as played.
@@ -239,6 +259,8 @@ pub struct App {
     /// The MIDI keyboard or pads plugged in, by name.
     pub midi: Option<String>,
     midi_in: Option<crate::audio::midi::Midi>,
+    /// MIDI clock, learned knobs and MIDI OUT.
+    link: midi::Link,
     /// The full-window screen and its page, while it is open.
     pub os: Option<crate::screen::os::Tab>,
     /// Where the pointer is on it, in points.
@@ -342,6 +364,7 @@ impl App {
             bank: 0,
             repeat: None,
             scale: None,
+            root: 0,
             arp: Arp::Up,
             grid: PPQ / 4,
             parts: 0,
@@ -356,6 +379,7 @@ impl App {
             played: None,
             midi: None,
             midi_in: None,
+            link: midi::Link::default(),
             os: None,
             os_pointer: None,
             grid_from: 0,
@@ -515,11 +539,7 @@ impl App {
         let words = match port {
             "phones" | "out-l" | "out-r" => format!("OUT  {}", name(host.default_output_device())),
             "in-l" | "in-r" => format!("IN  {}", name(host.default_input_device())),
-            "midi-in" | "midi-out" => format!(
-                "MIDI  {}",
-                self.midi.clone().unwrap_or_else(|| "no device".into())
-            ),
-            "sync" => format!("SYNC  own clock, {} BPM", bpm_words(self.sequence().tempo)),
+            "midi-in" | "midi-out" | "sync" => return self.midi_port(port),
             "usb" => {
                 let _ = std::process::Command::new("open").arg(&self.folder).spawn();
                 "Project folder opened".to_owned()
@@ -721,28 +741,16 @@ impl App {
     // ---------- every moment ----------
 
     /// Takes in finished work and what was played.
-    /// Listens to the MIDI pads and keyboards plugged in.
+    /// Listens to the MIDI pads, keyboards and clocks plugged in, and opens MIDI OUT.
     pub fn listen_midi(&mut self) {
         let wake = Arc::clone(&self.wake);
         self.midi_in = crate::audio::midi::Midi::open(move || wake());
         self.midi = self.midi_in.as_ref().map(|midi| midi.names.join(", "));
+        self.open_midi_out();
     }
 
     pub fn tick(&mut self) {
-        let notes: Vec<_> = self
-            .midi_in
-            .as_ref()
-            .map(|midi| midi.notes().collect())
-            .unwrap_or_default();
-        for (on, note, velocity) in notes {
-            if let Some(pad) = crate::audio::midi::pad(note) {
-                if on {
-                    self.press_pad(pad, velocity);
-                } else {
-                    self.release_pad(pad);
-                }
-            }
-        }
+        self.follow_midi();
         while let Some(done) = self.worker.next() {
             match done {
                 Done::Clip(key, clip) => {
@@ -767,6 +775,7 @@ impl App {
         self.follow_pass();
         let mut recorded = false;
         while let Some(report) = self.remote.as_mut().and_then(Remote::report) {
+            self.send_midi(&report);
             recorded |= self.played(report);
         }
         if recorded {
@@ -1006,7 +1015,7 @@ impl App {
         let (index, velocity, tune) = match self.scale {
             Some(scale) => {
                 notes_too = CHORDS[self.chords].1;
-                (self.selection.pad, velocity, note(scale, pad))
+                (self.selection.pad, velocity, note(scale, self.root, pad))
             }
             None if self.levels => (self.selection.pad, (pad as u8 + 1) * 8 - 1, 0),
             None => {
@@ -1027,7 +1036,7 @@ impl App {
         tunes.extend(
             notes_too
                 .iter()
-                .map(|step| note(self.scale.unwrap_or(0), pad + step)),
+                .map(|step| note(self.scale.unwrap_or(0), self.root, pad + step)),
         );
         for &tune in &tunes {
             self.send(Command::Hit {
@@ -1363,7 +1372,10 @@ impl App {
                 self.levels = false;
                 self.scale = next(self.scale, SCALES.len());
                 self.say(match self.scale {
-                    Some(scale) => format!("The pads play this sound in {}", SCALES[scale].0),
+                    Some(scale) => format!(
+                        "The pads play this sound in {} {}",
+                        ROOTS[self.root], SCALES[scale].0
+                    ),
                     None => "Notes are off".into(),
                 });
                 self.send(Command::Arp(self.arpeggio()));
@@ -1707,4 +1719,35 @@ fn fresh(folder: &Path) -> Project {
     }
     let _ = store::save(folder, &project);
     project
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::{ROOTS, SCALES, note};
+
+    #[test]
+    fn every_scale_is_one_rising_octave_from_its_root() {
+        for (name, steps) in SCALES {
+            assert_eq!(steps[0], 0, "{name}");
+            assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "{name}");
+            assert!(*steps.last().unwrap() < 12, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_root_moves_every_note_by_at_most_half_an_octave() {
+        let minor = 0;
+        assert_eq!(note(minor, 0, 0), 0);
+        assert_eq!(note(minor, 0, 7), 12);
+        // D minor: everything two semitones up.
+        let d = ROOTS.iter().position(|root| *root == "D").unwrap();
+        assert_eq!(note(minor, d, 0), 2);
+        assert_eq!(note(minor, d, 2), 5);
+        // A minor: three semitones down rather than nine up.
+        let a = ROOTS.iter().position(|root| *root == "A").unwrap();
+        assert_eq!(note(minor, a, 0), -3);
+        for root in 0..ROOTS.len() {
+            assert!((-6..=6).contains(&note(minor, root, 0)));
+        }
+    }
 }

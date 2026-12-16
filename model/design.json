@@ -201,7 +201,7 @@
       "inset": 0.9
     },
     "foot": {
-      "$comment": "Rubber feet shaped like a keycap: a soft rounded square, narrower at the table, near each corner so the body visibly stands on them. Moulded in the device red so they read from below and from the side.",
+      "$comment": "Rubber feet shaped like a keycap: a soft rounded square, narrower at the table, near each corner so the body visibly stands on them. Large enough to read from below.",
       "size": 1.9,
       "corner": 0.42,
       "height": 0.37,
@@ -348,14 +348,15 @@
       }
     },
     "settings": {
-      "$comment": "The settings on the front wall: five accent knobs packed towards the right end, each with a tall grip bar across its face, a ring of dots lit as far as it is turned, the name beside it and what its two ends mean below. cm, columns in grid steps.",
+      "$comment": "The settings on the front wall: five accent knobs packed towards the right end, sunk into the wall so they barely stand proud of it and never show from above, each with a tall grip bar across its face, a ring of dots lit as far as it is turned, the name beside it and what its two ends mean below. cm, columns in grid steps.",
       "firstColumn": 8.1,
       "spacing": 2.75,
       "radius": 0.44,
-      "out": 0.42,
+      "out": 0.02,
+      "recess": 0.4,
       "edge": 0.07,
       "ridge": 0.2,
-      "ridgeHeight": 0.2,
+      "ridgeHeight": 0.07,
       "seat": 0.035,
       "dots": 7,
       "dotRadius": 0.046,

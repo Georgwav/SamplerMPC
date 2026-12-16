@@ -328,7 +328,7 @@ def body(name):
     return o
 
 
-FOOT = mat("foot", BODY_COLORS["keyAccent"], rough=0.92)
+FOOT = mat("foot", BODY_COLORS["pocket"], rough=0.92)
 BASE = mat("base", BODY_COLORS["keyAccent"], rough=0.45)
 NUT = mat("nut", BODY_COLORS["nut"], rough=0.35, metal=1.0)
 PRINT_RED = mat("print_red", BODY_COLORS["keyAccent"], rough=0.55)
@@ -524,6 +524,35 @@ for c in range(n):
 for sx in (-1, 1):
     for sy in (-1, 1):
         screw(sx * (W / 2 - FEET["inset"] - 1.55), sy * (H / 2 - FEET["inset"] - 1.55))
+# Four more where the ribs cross round the corners, holding the cover to the frame as a real one is.
+for c in (1, cols - 1):
+    for r in (1, rows - 1):
+        screw(x0 + c * (cw + rib) - rib / 2, y0 + r * (ch + rib) - rib / 2)
+
+
+def seam(inset, width, depth):
+    """A hairline parting line round the cover, where it meets the frame: a thin ring cut up into it."""
+    outer = rounded_outline(CX0 + inset, CY0 + inset, CX1 - inset, CY1 - inset, 1.0, 12)
+    inner = rounded_outline(CX0 + inset + width, CY0 + inset + width, CX1 - inset - width, CY1 - inset - width, 1.0 - width, 12)
+    mesh = bpy.data.meshes.new("seam")
+    bm = bmesh.new()
+    loops = [[bm.verts.new((x * M, y * M, z * M)) for x, y in outline] for outline, z in ((outer, COVER_LOW - 1), (inner, COVER_LOW - 1), (inner, COVER_LOW + depth), (outer, COVER_LOW + depth))]
+    n = len(outer)
+    for k in range(4):
+        a, b = loops[k], loops[(k + 1) % 4]
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(mesh)
+    bm.free()
+    o = bpy.data.objects.new("seam", mesh)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(POCKET)
+    return o
+
+
+under_cuts.append(seam(0.12, 0.035, 0.05))
 # The name, small, along the front edge.
 name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, 0.3, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
 # Its cut is filled light, so it reads on the dark metal.
@@ -703,7 +732,7 @@ def face_cut(target, group, shape, fill, x, top, depth):
 
 def ridge_knob(name):
     """A short accent cylinder with a soft bar across the middle of its face, built around the origin."""
-    body = cylinder(name, 0, 0, KNOB_R, -0.2, KNOB_OUT, ACCENT_KNOB, edge=SETTING["edge"], segments=6, verts=96)
+    body = cylinder(name, 0, 0, KNOB_R, -SETTING["recess"] + 0.02, KNOB_OUT, ACCENT_KNOB, edge=SETTING["edge"], segments=6, verts=96)
     half, bar = KNOB_R * 0.94, SETTING["ridge"]
     ridge = prism(f"{name}-ridge", -half, -bar / 2, half, bar / 2, KNOB_OUT - 0.05, KNOB_OUT + SETTING["ridgeHeight"], ACCENT_KNOB, corner=bar / 2 * 0.98, edge=bar * 0.45, edge_segments=6)
     return body, ridge
@@ -712,10 +741,10 @@ def ridge_knob(name):
 for i, (ident, spec) in enumerate(SETTINGS.items()):
     name = f"setting-{ident}"
     x = LEFT + (SETTING["firstColumn"] + SETTING["spacing"] * i + 1.5) * G + SETTING["knobShift"]
-    # A shallow round seat for the knob, its floor dark.
-    seat = SETTING["seat"]
-    subtract(frame, on_wall(cylinder(f"seat-{ident}", 0, 0, KNOB_R + seat, -0.1, 1, ALU, edge=0, verts=96), x), overlapping=True)
-    remember("frame", on_wall(cylinder(f"seat_floor-{ident}", 0, 0, KNOB_R + seat, -0.12, -0.09, POCKET, edge=0, verts=96), x))
+    # A round well for the knob, deep enough that only its face stands out of the wall; its floor dark.
+    seat, recess = SETTING["seat"], SETTING["recess"]
+    subtract(frame, on_wall(cylinder(f"seat-{ident}", 0, 0, KNOB_R + seat, -recess, 1, ALU, edge=0, verts=96), x), overlapping=True)
+    remember("frame", on_wall(cylinder(f"seat_floor-{ident}", 0, 0, KNOB_R + seat, -recess - 0.02, -recess + 0.01, POCKET, edge=0, verts=96), x))
     for part in ridge_knob(name):
         remember(name, on_wall(part, x))
     # Dots on an arc from the lowest left to the lowest right, lit up to where the bar points.

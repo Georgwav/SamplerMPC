@@ -124,6 +124,9 @@ impl App {
             armed: self.recording == Recording::Armed,
             recording: self.recording == Recording::On || self.overdub,
             tempo: sequence.tempo,
+            click: self.click,
+            undo: (!self.past.is_empty(), !self.future.is_empty()),
+            counter: self.playing().then(|| self.counter()),
             typing: self.typed_tempo().map(str::to_owned),
             hint,
             sequence: Sequence {
@@ -189,6 +192,16 @@ impl App {
         }
     }
 
+    /// Where the playing sequence is, counted from one: "Bar 2  Beat 3".
+    fn counter(&self) -> String {
+        let (beats, unit) = self.sequence().meter;
+        let sixteenths = self.step_now();
+        let per_beat = (16 / usize::from(unit).max(1)).max(1);
+        let beat = sixteenths / per_beat;
+        let beats = usize::from(beats).max(1);
+        format!("Bar {}  Beat {}", beat / beats + 1, beat % beats + 1)
+    }
+
     /// A press on the full-window screen.
     pub fn os_press(&mut self, hit: Hit, (x, y): (f32, f32)) -> Ask {
         self.changed = true;
@@ -205,6 +218,8 @@ impl App {
             // A beat a click, a tenth with SHIFT held.
             Spot::TempoBy(by) => self.step_tempo(by, self.shift),
             Spot::Tap => self.press(Key::Tap),
+            Spot::Click => self.press(Key::Click),
+            Spot::Undo(back) => self.undo(back),
             Spot::Bars(by) => self.edit_sequence("bars", |one| {
                 let bars = match one.length {
                     Length::Bars(bars) => bars as i32 + by,
@@ -397,6 +412,32 @@ mod tests {
         let banks = app.os_view().banks;
         assert!(banks[2]);
         assert!(!banks[7]);
+    }
+
+    #[test]
+    fn the_top_bar_clicks_and_takes_back_on_the_device_screen() {
+        let mut app = app();
+        // The click starts on, and its key turns it off.
+        assert!(app.os_view().click);
+        let click = find_on(&mut app, Tab::Main, |spot| *spot == Spot::Click);
+        app.os_press(click, middle(click));
+        assert!(!app.os_view().click);
+        // Undo is only a key once there is something to take back.
+        let drawn = |app: &mut App, back: bool| {
+            app.open_os();
+            let (_, hits) = draw(&app.os_view(), (1270, 600), 1.2);
+            hits.into_iter().find(|hit| hit.spot == Spot::Undo(back))
+        };
+        assert!(drawn(&mut app, true).is_none());
+        let before = app.pad().map(|pad| pad.mode);
+        app.os = Some(Tab::Main);
+        let looped = find_on(&mut app, Tab::Main, |spot| *spot == Spot::Mode(2));
+        app.os_press(looped, middle(looped));
+        assert_ne!(app.pad().map(|pad| pad.mode), before);
+        let undo = drawn(&mut app, true).expect("undo is a key now");
+        app.os_press(undo, middle(undo));
+        assert_eq!(app.pad().map(|pad| pad.mode), before);
+        assert!(drawn(&mut app, false).is_some());
     }
 
     #[test]
@@ -635,5 +676,66 @@ mod tests {
         let less = find_on(&mut app, Tab::Grid, |spot| *spot == Spot::Bars(-1));
         app.os_press(less, middle(less));
         assert_eq!(app.sequence().length, Length::Bars(3));
+    }
+
+    fn ticks_of(app: &App, pad: u8) -> Vec<u32> {
+        let mut ticks: Vec<_> = app.sequence().tracks[0]
+            .events
+            .iter()
+            .filter(|event| event.pad == pad)
+            .map(|event| event.tick)
+            .collect();
+        ticks.sort_unstable();
+        ticks
+    }
+
+    fn press_tool(app: &mut App, tool: crate::screen::os::GridTool) {
+        let key = find_on(app, Tab::Grid, |spot| *spot == Spot::Tool(tool));
+        app.os_press(key, middle(key));
+    }
+
+    #[test]
+    fn the_edit_row_moves_fixes_and_doubles_the_pads_hits() {
+        use crate::screen::os::GridTool;
+        let mut app = app();
+        app.sequence_mut_for_test().tracks[0].events.clear();
+        app.sequence_mut_for_test().swing = 0.5;
+        app.recording = Recording::On;
+        app.start_pass();
+        app.grid = 0;
+        hit(&mut app, 0, 300);
+        hit(&mut app, 0, 12_100);
+        app.recording = Recording::Off;
+        app.select(0);
+        assert_eq!(ticks_of(&app, 0), [12, 484]);
+        // Back to 1/16, then onto it.
+        let snap = find_on(&mut app, Tab::Grid, |spot| *spot == Spot::Snap(1));
+        app.os_press(snap, middle(snap));
+        press_tool(&mut app, GridTool::FixTiming);
+        assert_eq!(ticks_of(&app, 0), [0, 480]);
+        press_tool(&mut app, GridTool::Later);
+        assert_eq!(ticks_of(&app, 0), [240, 720]);
+        press_tool(&mut app, GridTool::Earlier);
+        press_tool(&mut app, GridTool::Earlier);
+        assert_eq!(ticks_of(&app, 0), [240, 7440]);
+        press_tool(&mut app, GridTool::Double);
+        assert_eq!(app.sequence().length, Length::Bars(4));
+        assert_eq!(ticks_of(&app, 0), [240, 7440, 7920, 15_120]);
+        press_tool(&mut app, GridTool::Clear);
+        assert!(ticks_of(&app, 0).is_empty());
+    }
+
+    #[test]
+    fn a_finer_snap_shows_more_cells() {
+        let mut app = app();
+        app.open_os();
+        app.os = Some(Tab::Grid);
+        let sequence = app.sequence().clone();
+        assert_eq!(app.os_grid(&sequence).total, 32);
+        app.grid = PPQ / 8;
+        assert_eq!(app.os_grid(&sequence).total, 64);
+        app.grid = PPQ / 6;
+        let grid = app.os_grid(&sequence);
+        assert_eq!((grid.total, grid.bar, grid.beat), (48, 24, 6));
     }
 }

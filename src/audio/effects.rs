@@ -346,6 +346,21 @@ mod tests {
     }
 
     #[test]
+    fn the_echo_repeats_after_its_time() {
+        let mut hit = vec![Frame::default(); 100];
+        hit[0] = [1.0; 2];
+        let mut echo = effect(EffectKind::Echo, 0.3);
+        echo.params[0] = 0.375;
+        let out = apply(hit, &[echo], 48_000);
+        let first = out
+            .iter()
+            .skip(10)
+            .position(|frame| frame[0].abs() > 0.05)
+            .map(|at| at + 10);
+        assert_eq!(first, Some(18_000));
+    }
+
+    #[test]
     fn eq_tilts_both_ways() {
         let run = |hertz, amount| {
             loudness(&apply(

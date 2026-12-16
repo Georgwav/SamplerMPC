@@ -148,6 +148,22 @@ fn master_knob_moves_are_recorded_played_back_and_erased() {
 }
 
 #[test]
+fn the_whole_mix_opens_where_it_was_left() {
+    let mut player = Player::new("whole-mix");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Mix));
+    player.app.set_dial(2, 0.4);
+    let crunch = player.app.page().dials[2].value.clone();
+    assert_ne!(crunch, "0%");
+    player.app.save();
+    let mut again = Player::open(player.home.clone());
+    again.app.press(Key::Shift);
+    again.app.press(Key::Open(Screen::Mix));
+    assert_eq!(again.app.page().dials[2].value, crunch);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn add_a_loop_and_chop_it_onto_pads() {
     let mut player = Player::new("chop");
     let file = player.home.join("My loop.wav");
@@ -432,7 +448,7 @@ fn the_extra_keys_do_their_jobs() {
     assert_ne!(player.app.page().hint, "TC: what recorded hits snap to");
     // TC goes round the timings and back to as played.
     assert!(lit(&player, "led-tc"));
-    for _ in 0..4 {
+    for _ in 0..3 {
         player.app.press(Key::Tc);
     }
     assert!(!lit(&player, "led-tc"));
@@ -449,11 +465,14 @@ fn the_extra_keys_do_their_jobs() {
     assert_eq!(player.app.selection.sequence, 1);
     player.app.press(Key::Seq);
     assert_eq!(player.app.selection.sequence, 0);
-    // Click and copy light while on.
-    player.app.press(Key::Click);
+    // The click is on from the start, so a first recording has a beat to follow; it and
+    // copy light while on.
+    assert!(lit(&player, "led-click"));
     player.app.press(Key::Copy);
     assert!(lit(&player, "led-click") && lit(&player, "led-copy"));
     player.app.press(Key::Copy);
+    player.app.press(Key::Click);
+    assert!(!lit(&player, "led-click"));
     // The XY pad moves the master filter and echo while held, then lets them go.
     player.app.press(Key::Fx);
     player.app.press_pad(15, 100);

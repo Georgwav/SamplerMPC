@@ -23,6 +23,8 @@ pub struct Browser {
     pub pad: String,
     /// The selected pad holds as many layers as a pad can.
     pub pad_full: bool,
+    /// The selected pad plays the chosen sound and nothing else.
+    pub pad_is_chosen: bool,
     /// Where "Put on" puts the chosen sound: the pad it is on already, or the next empty one.
     /// None when every pad is full.
     pub place: Option<String>,
@@ -275,6 +277,25 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
         (Some(pad), true) => ui.button(put, &format!("Put on {pad}"), false, Spot::Place),
         (None, true) => off_key(ui, put, "Every pad is full"),
         _ => off_key(ui, put, "Put on a pad"),
+    }
+    by += KEY + 8.0;
+    // On the selected pad: in place of its sound, or on top of it.
+    let replace = [ax, by, about_w, KEY];
+    if live && !browser.pad_is_chosen {
+        ui.button(
+            replace,
+            &format!("Replace the sound on {}", browser.pad),
+            false,
+            Spot::Replace,
+        );
+    } else if live {
+        off_key(ui, replace, &format!("{} plays this sound", browser.pad));
+    } else {
+        off_key(
+            ui,
+            replace,
+            &format!("Replace the sound on {}", browser.pad),
+        );
     }
     by += KEY + 8.0;
     let layer = [ax, by, about_w, KEY];

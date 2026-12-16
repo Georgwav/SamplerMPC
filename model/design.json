@@ -125,7 +125,7 @@
       "gap": 0.18
     },
     "back": {
-      "$comment": "The back: one white plate set into the metal, every connection named in red above it. x runs as seen from behind, in cm from the middle.",
+      "$comment": "The back: one white plate set into the metal, every connection named in red above it. Only connections the app really has: clock sync, MIDI in and out, the computer's output and input, the input's gain, USB (the project folder) and power. x runs as seen from behind, in cm from the middle.",
       "logoFont": "/System/Library/Fonts/Supplemental/Futura.ttc",
       "labelFont": "/System/Library/Fonts/Avenir Next Condensed.ttc",
       "logo": {
@@ -136,67 +136,61 @@
       "ports": [
         {
           "kind": "jack",
-          "label": "PHONES",
-          "x": -6.35,
-          "r": 0.25
-        },
-        {
-          "kind": "jack",
           "label": "SYNC",
-          "x": -5.45,
+          "x": -6.2,
           "r": 0.25
         },
         {
           "kind": "jack",
           "label": "MIDI OUT",
-          "x": -4.5,
+          "x": -5.2,
           "r": 0.25
         },
         {
           "kind": "jack",
           "label": "MIDI IN",
-          "x": -3.5,
+          "x": -4.2,
           "r": 0.25
         },
         {
           "kind": "jack",
           "label": "OUT L",
-          "x": -2.3,
+          "x": -2.6,
           "r": 0.36
         },
         {
           "kind": "jack",
           "label": "OUT R",
-          "x": -1.25,
+          "x": -1.55,
           "r": 0.36
         },
         {
           "kind": "jack",
           "label": "IN L",
-          "x": 0.0,
+          "x": -0.1,
           "r": 0.36
         },
         {
           "kind": "jack",
           "label": "IN R",
-          "x": 1.05,
+          "x": 0.95,
           "r": 0.36
         },
         {
           "kind": "knob",
           "label": "REC GAIN",
-          "x": 2.5,
+          "x": 2.4,
           "r": 0.4
         },
         {
           "kind": "usb",
           "label": "USB",
-          "x": 4.0
+          "x": 3.9
         },
         {
           "kind": "power",
           "label": "POWER",
-          "x": 5.5,
+          "x": 5.4,
           "r": 0.36
         }
       ],

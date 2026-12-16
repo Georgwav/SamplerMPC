@@ -257,7 +257,10 @@ impl Renderer {
             label: Some("shader.wgsl"),
             source: wgpu::ShaderSource::Wgsl(lit_source().into()),
         });
-        let post = device.create_shader_module(wgpu::include_wgsl!("post.wgsl"));
+        let post = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(post_source().into()),
+        });
         let pipeline = |spec: Spec| {
             let groups: Vec<_> = spec.groups.iter().map(|group| Some(*group)).collect();
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -953,6 +956,10 @@ fn lit_source() -> String {
         ("TABLE_TONE", number("material.table.tone")),
         ("TABLE_CLOUDS", number("material.table.clouds")),
         ("TABLE_MOTTLE", number("material.table.mottle")),
+        ("SCREEN_GLASS", number("material.glass.reflection")),
+        ("ROOM_TONE", number("studio.room")),
+        ("POOL_SIZE", number("studio.pool.size")),
+        ("POOL_EDGE", number("studio.pool.edge")),
     ];
     let mut source: String = tokens
         .iter()
@@ -960,6 +967,16 @@ fn lit_source() -> String {
         .collect();
     source.push_str(include_str!("shader.wgsl"));
     source
+}
+
+/// The finishing pass, its exposure and contrast taken from the design system.
+fn post_source() -> String {
+    format!(
+        "const EXPOSURE = {:?};\nconst CONTRAST = {:?};\n{}",
+        design::number("studio.exposure"),
+        design::number("studio.contrast"),
+        include_str!("post.wgsl")
+    )
 }
 
 /// A GPU to draw with, matched to a window's surface if there is one.

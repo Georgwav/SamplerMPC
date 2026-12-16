@@ -122,7 +122,8 @@ impl App {
                 Tab::Grid => "",
                 // The Sample tab's grips, shading and play marks say it themselves.
                 Tab::Sample => "",
-                Tab::Program => "Drag any value. Notes and Timing work for every pad",
+                // Program's cards show which values are this pad's and which every pad's.
+                Tab::Program => "",
                 Tab::Mixer => "",
                 Tab::Sounds => "Click a sound to hear it, then put it on a pad",
             }

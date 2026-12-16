@@ -1,11 +1,12 @@
-//! The Program tab: every value of the selected pad, on cards, and what dragging them does.
+//! The Program tab: every value of the selected pad, on cards, and what clicking and dragging them does.
 
 use super::*;
 use crate::app::pages::{PAD_PAGES, choice, share_of};
 use crate::app::{CHORDS, REPEATS, ROOTS, SCALES, TIMINGS};
 use crate::audio::engine::{Arp, Command};
 use crate::project::model::PADS;
-use crate::screen::os::Card;
+use crate::screen::Dial;
+use crate::screen::os::{Card, Control};
 
 const ARPS: [(Arp, &str); 4] = [
     (Arp::Up, "Up"),
@@ -14,29 +15,62 @@ const ARPS: [(Arp, &str); 4] = [
     (Arp::Random, "Random"),
 ];
 const CHORD_NAMES: [&str; 4] = ["Single", "Chord", "Rich", "Power"];
+const GROUPS: [&str; 9] = ["Off", "1", "2", "3", "4", "5", "6", "7", "8"];
 
-fn choose(name: &str, names: &[&str], at: usize) -> Knob {
-    Knob {
+fn choose(name: &str, names: &[&str], at: usize) -> Control {
+    let at = at.min(names.len() - 1);
+    Control {
         name: name.to_owned(),
-        value: names[at.min(names.len() - 1)].to_owned(),
+        value: names[at].to_owned(),
         share: share_of(at, names.len()) as f32,
+        options: names.iter().map(|name| (*name).to_owned()).collect(),
+        middle: false,
+        live: true,
     }
 }
 
 impl App {
+    /// A pad value as the Program tab shows it: picked from its choices,
+    /// or dragged, from the middle for those whose middle is nothing.
+    fn pad_control(&self, row: usize, index: usize, dial: &Dial, live: bool) -> Control {
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let options: Vec<String> = match (row, index) {
+            (0, 0) => names(&["Once", "Hold", "Loop"]),
+            (0, 1) => names(&GROUPS),
+            (0, _) => names(&["Warp", "Vinyl"]),
+            (5, 0) => {
+                let count = self.pad().map_or(1, |pad| pad.layers.len().max(1));
+                (1..=count).map(|at| format!("{at} of {count}")).collect()
+            }
+            (5, 2) => names(&["By hit", "In turn"]),
+            _ => Vec::new(),
+        };
+        Control {
+            name: dial.name.to_owned(),
+            value: dial.value.clone(),
+            share: dial.share,
+            options,
+            middle: matches!((row, index), (2, _) | (3, 2)),
+            live,
+        }
+    }
+
     /// Every value of the selected pad, then the notes and timing every pad shares.
     pub(super) fn os_cards(&self) -> Vec<Card> {
         let pad = self.pad().cloned().unwrap_or_default();
         let layer = self.selection.layer_of(&self.project);
+        let live = layer.is_some();
         let mut cards: Vec<Card> = PAD_PAGES
             .iter()
             .enumerate()
             .map(|(row, (name, _))| Card {
                 name: (*name).to_owned(),
-                knobs: self
+                shared: false,
+                controls: self
                     .pad_dials_at(&pad, layer, row)
                     .iter()
-                    .map(knob)
+                    .enumerate()
+                    .map(|(index, dial)| self.pad_control(row, index, dial, live))
                     .collect(),
             })
             .collect();
@@ -50,7 +84,8 @@ impl App {
             .unwrap_or(0);
         cards.push(Card {
             name: "Notes".into(),
-            knobs: vec![
+            shared: true,
+            controls: vec![
                 choose("Scale", &scales, self.scale.map_or(0, |scale| scale + 1)),
                 choose("Key", &ROOTS, self.root),
                 choose("Chords", &CHORD_NAMES, self.chords),
@@ -70,7 +105,8 @@ impl App {
             .unwrap_or(0);
         cards.push(Card {
             name: "Timing".into(),
-            knobs: vec![
+            shared: true,
+            controls: vec![
                 choose("Repeat", &repeats, self.repeat.map_or(0, |at| at + 1)),
                 choose("Snap", &snaps, snap),
                 choose("Metronome", &["Off", "On"], usize::from(self.click)),
@@ -131,7 +167,15 @@ impl App {
                 self.select(pad);
             }
             Spot::Knob { card, index } => self.set_card(card, index, across),
-            Spot::PadBy(_) => {}
+            Spot::Choose { card, index, pick } if first => {
+                let count = self
+                    .os_cards()
+                    .get(card)
+                    .and_then(|one| one.controls.get(index))
+                    .map_or(1, |control| control.options.len());
+                self.set_card(card, index, share_of(pick, count));
+            }
+            Spot::PadBy(_) | Spot::Choose { .. } => {}
             _ => return false,
         }
         self.changed = true;
@@ -149,25 +193,53 @@ mod tests {
         let mut app = app();
         let cards = app.os_cards();
         assert_eq!(cards.len(), PAD_PAGES.len() + 2);
-        let notes = &cards[PAD_PAGES.len()];
-        assert_eq!(notes.name, "Notes");
-        assert_eq!(notes.knobs.len(), 4);
+        assert_eq!(cards[PAD_PAGES.len()].controls.len(), 4);
         assert!(
             cards
                 .iter()
                 .filter(|card| card.name != "Notes")
-                .all(|card| card.knobs.len() == 3)
+                .all(|card| card.controls.len() == 3)
         );
+        assert!(cards[..PAD_PAGES.len()].iter().all(|card| !card.shared));
+        assert!(cards[PAD_PAGES.len()..].iter().all(|card| card.shared));
+        assert_eq!(cards[PAD_PAGES.len()].name, "Notes");
+        // Arpeggio steps on to the next way.
         let arp = find_on(&mut app, Tab::Program, |spot| {
             *spot
-                == Spot::Knob {
+                == Spot::Choose {
                     card: PAD_PAGES.len(),
                     index: 3,
+                    pick: 1,
                 }
         });
-        let [x, y, w, h] = arp.rect;
-        app.os_press(arp, (x + w - 1.0, y + h / 2.0));
-        assert_eq!(app.arp, Arp::Random);
+        app.os_press(arp, super::super::tests::middle(arp));
+        assert_eq!(app.arp, Arp::Down);
+    }
+
+    #[test]
+    fn a_choice_is_one_click_and_an_empty_pad_has_nothing_to_set() {
+        let mut app = app();
+        // Metronome: Off and On side by side.
+        let timing = PAD_PAGES.len() + 1;
+        let on = find_on(&mut app, Tab::Program, |spot| {
+            *spot
+                == Spot::Choose {
+                    card: timing,
+                    index: 2,
+                    pick: 1,
+                }
+        });
+        app.os_press(on, super::super::tests::middle(on));
+        assert!(app.click);
+        // Nothing on the pad yet: its values can't be set, and Sounds is a click away.
+        if app.selection.layer_of(&app.project).is_none() {
+            let cards = app.os_cards();
+            assert!(cards[0].controls.iter().all(|control| !control.live));
+            let sounds = find_on(&mut app, Tab::Program, |spot| {
+                *spot == Spot::Tab(Tab::Sounds)
+            });
+            assert!(sounds.rect[1] > 60.0);
+        }
     }
 
     #[test]
@@ -175,16 +247,16 @@ mod tests {
         let mut app = app();
         let key = find_on(&mut app, Tab::Program, |spot| {
             *spot
-                == Spot::Knob {
+                == Spot::Choose {
                     card: PAD_PAGES.len(),
                     index: 1,
+                    pick: 1,
                 }
         });
-        let [x, y, w, h] = key.rect;
-        app.os_press(key, (x + w - 1.0, y + h / 2.0));
-        assert_eq!(ROOTS[app.root], "B");
+        app.os_press(key, super::super::tests::middle(key));
+        assert_eq!(app.root, 1);
         assert_eq!(app.scale, Some(0));
         let cards = app.os_cards();
-        assert_eq!(cards[PAD_PAGES.len()].knobs[1].value, "B");
+        assert_eq!(cards[PAD_PAGES.len()].controls[1].value, ROOTS[1]);
     }
 }

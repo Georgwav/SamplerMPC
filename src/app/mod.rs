@@ -1410,7 +1410,7 @@ impl App {
             .get(index)
             .is_some_and(|pad| pad.layers.is_empty())
         {
-            self.say("This pad is empty. Drop a sound on the device");
+            self.say("This pad is empty. SOUNDS puts one on it");
         }
         let mut tunes = vec![tune];
         tunes.extend(
@@ -1699,9 +1699,16 @@ impl App {
             }
             (Key::Tc, false) => {
                 let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
-                let (name, grid) = TIMINGS[(now.unwrap_or(0) + 1) % TIMINGS.len()];
-                self.grid = grid;
-                self.say(format!("Recording snaps to {name}"));
+                let at = (now.unwrap_or(0) + 1) % TIMINGS.len();
+                // The last timing leaves hits as played: snap is off.
+                let words =
+                    |(name, grid): (&'static str, u32)| if grid == 0 { "off" } else { name };
+                let next = words(TIMINGS[(at + 1) % TIMINGS.len()]);
+                self.grid = TIMINGS[at].1;
+                self.say(format!(
+                    "Snap: {} (press again: {next})",
+                    words(TIMINGS[at])
+                ));
             }
             (Key::Tc, true) => {
                 let now = self.sequence().swing;
@@ -1767,7 +1774,7 @@ impl App {
                 self.xy = !self.xy;
                 self.end_xy();
                 self.say(if self.xy {
-                    "Hold pads: across is the filter, up is the echo"
+                    "FX PADS: hold a pad"
                 } else {
                     "The pads play again"
                 });
@@ -2463,5 +2470,51 @@ mod light_tests {
         assert_ne!(app.folder, was, "a new beat, in its own folder");
         assert_eq!(app.screen, Screen::Home);
         let _ = std::fs::remove_dir_all(&app.folder);
+    }
+
+    #[test]
+    fn snap_says_what_the_next_press_gives() {
+        let mut app = app();
+        app.grid = TIMINGS[1].1;
+        app.press(Key::Tc);
+        assert_eq!(app.page().hint, "Snap: 1/16 triplet (press again: 1/32)");
+        app.press(Key::Tc);
+        assert_eq!(app.page().hint, "Snap: 1/32 (press again: off)");
+        app.press(Key::Tc);
+        assert_eq!(app.page().hint, "Snap: off (press again: 1/8)");
+    }
+
+    #[test]
+    fn the_screen_names_the_device_s_own_controls() {
+        let mut app = app();
+        assert!(app.page().hint.contains("STEPS"), "Home says where to go");
+        app.press(Key::Open(Screen::Steps));
+        let page = app.page();
+        assert!(page.subject.ends_with("bar 1 of 2"), "{}", page.subject);
+        assert!(page.hint.starts_with("Pads 1-16 are the steps"));
+        app.press(Key::Back);
+        app.press(Key::Bank);
+        let page = app.page();
+        assert_eq!(page.title, "BANK B");
+        let crate::screen::Body::Words { big, small } = page.body else {
+            panic!("an empty bank says so");
+        };
+        assert_eq!(big, "Bank B is empty");
+        assert!(small.contains("on to C") && small.contains("back to A"));
+        app.press(Key::Fx);
+        assert_eq!(app.page().title, "FX PADS");
+    }
+
+    #[test]
+    fn select_steps_the_tempo_on_its_page() {
+        let mut app = app();
+        app.press(Key::Tap);
+        let tempo = app.sequence().tempo;
+        app.turn_select(2);
+        assert_eq!(app.sequence().tempo, tempo.floor() + 2.0);
+        app.shift = true;
+        app.turn_select(-1);
+        assert!((app.sequence().tempo - (tempo.floor() + 1.9)).abs() < 0.01);
+        assert!(!app.page().hint.contains("arrows"));
     }
 }

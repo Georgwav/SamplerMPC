@@ -108,6 +108,9 @@ pub struct View {
     pub export: Option<ExportView>,
     /// The project sheet, over everything, while it is open.
     pub project: Option<ProjectView>,
+    /// The open project's name, and whether all of it is saved.
+    pub project_name: String,
+    pub saved: bool,
 }
 
 /// One value on a card, set by dragging along it.
@@ -705,6 +708,7 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
 fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
     let base = tall - STATUS / 2.0 + 5.0;
     let right = format!("{}  {}", view.chosen.label, view.chosen.name);
+    let pad_w = measure(&TEXT, &right, 14.0).min(wide * 0.2);
     ui.text(
         &right,
         wide - EDGE,
@@ -712,8 +716,15 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
         14.0,
         ui.inks.ink,
         1.0,
-        wide * 0.25,
+        wide * 0.2,
     );
+    // The project, and that it is saved: everything saves by itself, and this says so.
+    if !view.project_name.is_empty() {
+        let state = if view.saved { "Saved" } else { "Saving" };
+        let words = format!("{}  ·  {state}", view.project_name);
+        let x = wide - EDGE - pad_w - 28.0;
+        ui.text(&words, x, base, 13.0, ui.inks.dim, 1.0, wide * 0.18);
+    }
     if let Some((share, words)) = &view.progress {
         ui.fill([EDGE, base - 12.0, 12.0, 12.0], 6.0, ui.inks.accent);
         ui.text(words, EDGE + 20.0, base, 14.0, ui.inks.ink, 0.0, 220.0);
@@ -732,7 +743,8 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
             ui.fill([EDGE, base - 11.0, 10.0, 10.0], 5.0, ui.inks.ink);
             ui.text(counter, EDGE + 20.0, base, 14.0, ui.inks.ink, 0.0, 220.0);
         }
-        _ => ui.text(&view.hint, EDGE, base, 14.0, ui.inks.dim, 0.0, wide * 0.72),
+        // Clear of the project and pad on the right.
+        _ => ui.text(&view.hint, EDGE, base, 14.0, ui.inks.dim, 0.0, wide * 0.58),
     }
 }
 

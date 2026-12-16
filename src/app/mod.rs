@@ -878,6 +878,8 @@ impl App {
     }
 
     pub fn undo(&mut self, back: bool) {
+        let old_pads = self.pads().to_vec();
+        let old_sequences = self.project.sequences.clone();
         let (from, to) = if back {
             (&mut self.past, &mut self.future)
         } else {
@@ -899,16 +901,30 @@ impl App {
         to.push(std::mem::replace(&mut self.project, project));
         self.project.mix = mix;
         self.last_edit = None;
+        // What changed comes into view, so the undo is seen: its sequence, then its pad.
+        if self.project.sequences.len() == old_sequences.len()
+            && let Some(at) = (self.project.sequences.iter())
+                .zip(&old_sequences)
+                .position(|(new, old)| new != old)
+        {
+            self.selection.sequence = at;
+        }
         self.selection.sequence = self
             .selection
             .sequence
             .min(self.project.sequences.len() - 1);
         self.selection.track = self.selection.track.min(self.sequence().tracks.len() - 1);
         self.selection.layer = 0;
+        let mut place = String::new();
+        if let Some(pad) = (self.pads().iter().zip(&old_pads)).position(|(new, old)| new != old) {
+            self.select(pad);
+            place = format!(" on pad {}", self.pad_name());
+        }
         self.sync();
         self.clamp_row();
         self.unsaved = Some(Instant::now());
-        self.say(if back { "Undone" } else { "Redone" });
+        let done = if back { "Undone" } else { "Redone" };
+        self.say(format!("{done}{place}"));
     }
 
     /// Whether the work is kept, in a word: it saves by itself, and every screen says so.

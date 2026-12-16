@@ -805,7 +805,7 @@ impl App {
             }));
         }
         kit.extend([false, true].map(|accent| {
-            let clip = Arc::new(Clip(kit::click(accent)));
+            let clip = Arc::new(Clip::new(kit::click(accent)));
             let layers = vec![KitLayer {
                 clip,
                 velocity: (1, 127),

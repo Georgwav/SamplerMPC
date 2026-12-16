@@ -33,8 +33,20 @@ const KIT: usize = PADS + 2;
 /// What a preview plays on, apart from every pad.
 const PREVIEW: u8 = u8::MAX;
 
-/// A finished piece of audio, already stretched, faded and at the output's rate.
-pub struct Clip(pub Vec<Frame>);
+/// A finished piece of audio, already stretched, faded and at the output's rate, and,
+/// for a sound that may be played higher, softer copies of it to play higher from.
+pub struct Clip(pub Vec<Frame>, pub Vec<Vec<Frame>>);
+
+impl Clip {
+    /// A clip that is only ever played at its own pitch, or is fine to sound harsh higher up.
+    pub fn new(frames: Vec<Frame>) -> Self {
+        Self(frames, Vec::new())
+    }
+}
+
+/// How much faster each copy in a clip's second list is than the one before:
+/// half an octave, so no copy is ever played more than that faster.
+pub const HIGHER: f64 = std::f64::consts::SQRT_2;
 
 #[derive(Clone)]
 pub struct KitLayer {
@@ -226,6 +238,8 @@ struct Voice {
     position: f64,
     /// Frames of the clip per frame of output.
     step: f64,
+    /// Which copy it plays: 0 the clip itself, 1 on the softer ones from the second list.
+    level: usize,
     gain: Frame,
     send: f32,
     looped: bool,
@@ -664,6 +678,7 @@ impl Engine {
                     tune: 0,
                     position: 0.0,
                     step: 1.0,
+                    level: 0,
                     gain: [0.9; 2],
                     send: 0.0,
                     looped: false,
@@ -747,15 +762,18 @@ impl Engine {
             self.make_room();
             let level = sound.level * track_level * layer.gain * f32::from(velocity) / 127.0;
             let side = |share: f32| level * share * std::f32::consts::SQRT_2;
+            let looped = sound.mode == PadMode::Loop;
+            let (copy, step) = higher(&layer.clip, (f64::from(tune) / 12.0).exp2(), looped);
             self.voices.push(Voice {
                 clip: Arc::clone(&layer.clip),
                 pad,
                 tune,
                 position: 0.0,
-                step: (f64::from(tune) / 12.0).exp2(),
+                step,
+                level: copy,
                 gain: [side(angle.cos()), side(angle.sin())],
                 send: sound.send,
-                looped: sound.mode == PadMode::Loop,
+                looped,
                 held: sound.mode == PadMode::Hold,
                 release_in: length.filter(|_| sound.mode == PadMode::Hold),
                 fade: 1.0,
@@ -853,11 +871,29 @@ impl Engine {
     }
 }
 
+/// Which copy of the clip to play `step` times faster, and how much faster to play it:
+/// above its own pitch, the copy that leaves nothing too high to be played back.
+/// A loop always plays the clip itself, so it keeps its exact length.
+fn higher(clip: &Clip, step: f64, looped: bool) -> (usize, f64) {
+    if step <= 1.0 + 1e-6 || looped || clip.1.is_empty() {
+        return (0, step);
+    }
+    let copy = ((step.log2() * 2.0).floor() as usize + 1).min(clip.1.len());
+    (copy, step / HIGHER.powi(copy as i32 - 1))
+}
+
 impl Voice {
+    fn frames(&self) -> &[Frame] {
+        match self.level {
+            0 => &self.clip.0,
+            copy => &self.clip.1[copy - 1],
+        }
+    }
+
     /// False once it has nothing left to play.
     fn render(&mut self, output: &mut [Frame], bus: &mut [Frame], fall: f32) -> bool {
         for (frame, send) in output.iter_mut().zip(bus) {
-            let length = self.clip.0.len() as f64;
+            let length = self.frames().len() as f64;
             if self.position >= length {
                 if !self.looped || length == 0.0 {
                     return false;
@@ -889,7 +925,7 @@ impl Voice {
 
     /// The clip where the voice is, smoothly between frames when it plays at another pitch.
     fn source(&self) -> Frame {
-        let clip = &self.clip.0;
+        let clip = self.frames();
         let at = self.position as usize;
         let between = self.position.fract() as f32;
         if between == 0.0 {
@@ -935,7 +971,7 @@ mod tests {
     fn pad(length: usize, mode: PadMode, choke: Option<u8>) -> Option<KitPad> {
         Some(KitPad {
             layers: vec![KitLayer {
-                clip: Arc::new(Clip(vec![[0.5; 2]; length])),
+                clip: Arc::new(Clip::new(vec![[0.5; 2]; length])),
                 velocity: (1, 127),
                 gain: 1.0,
             }],
@@ -1112,7 +1148,7 @@ mod tests {
         let mut two = pad(10, PadMode::OneShot, None).unwrap();
         two.layers[0].velocity = (1, 63);
         two.layers.push(KitLayer {
-            clip: Arc::new(Clip(vec![[-0.5; 2]; 10])),
+            clip: Arc::new(Clip::new(vec![[-0.5; 2]; 10])),
             velocity: (64, 127),
             gain: 1.0,
         });
@@ -1411,5 +1447,51 @@ mod tests {
         assert!(sound[0] > 0.3 && sound[0] < 0.49, "{}", sound[0]);
         engine.quiet();
         assert_eq!(remote.status.voices.load(Relaxed), 0);
+    }
+
+    fn tone_pad(hertz: f32) -> Option<KitPad> {
+        let tone = (0..RATE as usize)
+            .map(|i| [(i as f32 / RATE as f32 * hertz * std::f32::consts::TAU).sin() * 0.5; 2])
+            .collect();
+        pad(1, PadMode::OneShot, None).map(|mut pad| {
+            pad.layers[0].clip = Arc::new(crate::audio::clip::with_higher(tone, RATE));
+            pad
+        })
+    }
+
+    fn played(hertz: f32, tune: i8) -> Vec<f32> {
+        let (mut remote, mut engine) = with(vec![tone_pad(hertz)]);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune,
+        });
+        run(&mut engine, RATE as usize, 128)
+    }
+
+    #[test]
+    fn played_higher_nothing_folds_back_down() {
+        let peak = |sound: &[f32]| sound.iter().fold(0.0f32, |p, x| p.max(x.abs()));
+        // An octave up, 15 kHz would be 30 kHz: too high to play, so it must be gone,
+        // not heard as 18 kHz.
+        for tune in [7, 12, 19, 30] {
+            let high = played(15_000.0, tune);
+            assert!(
+                peak(&high[2000..10_000]) < 0.02,
+                "{tune}: {}",
+                peak(&high[2000..10_000])
+            );
+        }
+        // What can still be played stays as loud, and an octave up is twice as fast.
+        for tune in [1, 5, 12, 24] {
+            let low = played(1_000.0, tune);
+            assert!(
+                peak(&low[2000..10_000]) > 0.45,
+                "{tune}: {}",
+                peak(&low[2000..10_000])
+            );
+        }
+        let octave = played(1_000.0, 12);
+        assert!(octave[23_000].abs() > 0.0 && octave[24_500] == 0.0);
     }
 }

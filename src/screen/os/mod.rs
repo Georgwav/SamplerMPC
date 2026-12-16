@@ -119,6 +119,8 @@ pub struct Sequence {
     pub meter: (u8, u8),
     pub swing: f64,
     pub seconds: f64,
+    /// The new name typed so far, while the sequence is being renamed.
+    pub naming: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -183,6 +185,10 @@ pub enum Spot {
     Undo(bool),
     Sequence(i32),
     NewSequence,
+    /// Type a new name for the sequence.
+    RenameSequence,
+    CopySequence,
+    DeleteSequence,
     Bars(i32),
     Meter,
     Track(usize),

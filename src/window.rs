@@ -13,7 +13,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::app::{App, Ask, Key, Screen, TypeKey, worker::Wake};
+use crate::app::{App, Ask, Key, NameKey, Screen, TypeKey, worker::Wake};
 use crate::audio::output::{Output, Speakers};
 use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
@@ -996,6 +996,24 @@ impl Desk {
         let down = event.state == ElementState::Pressed;
         // Command keys belong to the menu bar.
         if self.modifiers.super_key() {
+            return;
+        }
+        // While a sequence is being renamed, the keys type its name.
+        if self.app.naming().is_some() {
+            if down {
+                let key = match code {
+                    KeyCode::Backspace | KeyCode::Delete => Some(NameKey::Erase),
+                    KeyCode::Enter | KeyCode::NumpadEnter => Some(NameKey::Done),
+                    KeyCode::Escape => Some(NameKey::Cancel),
+                    _ => event
+                        .text
+                        .as_ref()
+                        .map(|text| NameKey::Text(text.to_string())),
+                };
+                if let Some(key) = key {
+                    self.app.type_name(key);
+                }
+            }
             return;
         }
         if self.tempo_key(code, down) {

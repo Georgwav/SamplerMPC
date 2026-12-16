@@ -120,6 +120,13 @@ pub enum Command {
         tune: i8,
     },
     Play,
+    /// Clicks `beats` beats `every` so many frames apart, the first one accented each `bar`
+    /// beats, then plays from the start.
+    CountIn {
+        beats: u32,
+        every: u64,
+        bar: u32,
+    },
     Stop,
     /// Cuts every voice, and the sequence with them.
     Silence,
@@ -218,6 +225,9 @@ pub struct Engine {
     clock: u64,
     repeat: u64,
     repeat_from: u64,
+    /// While counting in: frames into it, how long it is, frames between clicks, and beats
+    /// in a bar, whose first is accented.
+    count_in: (u64, u64, u64, u32),
     luck: u32,
     touches: Vec<(Arc<Clip>, usize)>,
     master: Chain,
@@ -312,6 +322,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         clock: 0,
         repeat: 0,
         repeat_from: 0,
+        count_in: (0, 0, 1, 4),
         luck: 1,
         touches: Vec::with_capacity(TOUCHES),
         master: Chain::new(rate as f32),
@@ -353,6 +364,14 @@ impl Engine {
         let mut done = 0;
         while done < output.len() {
             let mut block = (output.len() - done).min(self.repeat_held());
+            if self.playing && self.count_in.0 < self.count_in.1 {
+                block = block.min(self.count());
+                self.render(&mut output[done..done + block]);
+                done += block;
+                self.clock += block as u64;
+                self.count_in.0 += block as u64;
+                continue;
+            }
             if self.playing {
                 block = block.min(self.start_due_hits());
                 block = block.min(self.start_waiting());
@@ -459,6 +478,24 @@ impl Engine {
             }
         }
         (self.repeat - late) as usize
+    }
+
+    /// Clicks the count-in when a click is due; returns the frames until the next one,
+    /// or until the sequence starts after the last.
+    fn count(&mut self) -> usize {
+        let (into, length, every, bar) = self.count_in;
+        let every = every.max(1);
+        if into.is_multiple_of(every) {
+            let beat = into / every;
+            let pad = if beat.is_multiple_of(u64::from(bar.max(1))) {
+                CLICK_ACCENT
+            } else {
+                CLICK
+            };
+            self.hit(pad, 127, 0, Some(1), LIVE);
+        }
+        let to_click = every - into % every;
+        to_click.min(length - into).max(1) as usize
     }
 
     /// Starts the hits waiting for the beat once it comes; returns the frames until it does.
@@ -588,6 +625,11 @@ impl Engine {
                 self.next_hit = 0;
                 self.clock = 0;
                 self.repeat_from = 0;
+                self.count_in = (0, 0, 1, 4);
+            }
+            Command::CountIn { beats, every, bar } => {
+                self.apply(Command::Play);
+                self.count_in = (0, u64::from(beats) * every, every.max(1), bar);
             }
             Command::Stop => {
                 self.playing = false;
@@ -1002,6 +1044,40 @@ mod tests {
                 [0, 301, 999, 1000, 1301, 1999, 2000, 2301],
                 "{block}"
             );
+        }
+    }
+
+    #[test]
+    fn a_count_in_holds_the_sequence_back_by_its_beats() {
+        for block in [1, 64, 333] {
+            let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
+            remote.send(Command::Pattern(Arc::new(Pattern {
+                hits: vec![Hit {
+                    frame: 0,
+                    pad: 0,
+                    velocity: 127,
+                    tune: 0,
+                    length: 10,
+                    after: 0,
+                    chance: 100,
+                    gain: 1.0,
+                    pan: 0.0,
+                }],
+                length: 1000,
+                beat: 0.0,
+            })));
+            remote.send(Command::CountIn {
+                beats: 4,
+                every: 100,
+                bar: 4,
+            });
+            let found: Vec<usize> = run(&mut engine, 2500, block)
+                .iter()
+                .enumerate()
+                .filter(|(_, sample)| **sample > 0.1)
+                .map(|(frame, _)| frame)
+                .collect();
+            assert_eq!(found, [400, 1400, 2400], "{block}");
         }
     }
 

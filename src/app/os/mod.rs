@@ -11,6 +11,7 @@ mod sounds;
 pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
+pub use main::NameKey;
 
 use super::{App, Key, Recording, Screen};
 use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode};
@@ -140,6 +141,7 @@ impl App {
                 meter: sequence.meter,
                 swing: sequence.swing,
                 seconds: sequence.seconds(),
+                naming: self.naming.clone(),
             },
             tracks: sequence
                 .tracks
@@ -205,6 +207,10 @@ impl App {
     /// A press on the full-window screen.
     pub fn os_press(&mut self, hit: Hit, (x, y): (f32, f32)) -> Ask {
         self.changed = true;
+        // A click anywhere else keeps the name typed so far.
+        if hit.spot != Spot::RenameSequence {
+            self.finish_naming();
+        }
         if self.tab_press(hit, (x, y), true) {
             return Ask::Nothing;
         }
@@ -784,5 +790,62 @@ mod tests {
         let view = app.os_view();
         assert_eq!(view.grid.lane_kind, 2);
         assert_eq!(view.grid.marks[0][0].1, 4);
+    }
+
+    #[test]
+    fn play_while_armed_counts_in_before_it_records() {
+        let mut app = app();
+        app.press(Key::Record);
+        assert_eq!(app.recording, Recording::Armed);
+        app.press(Key::Play);
+        assert_eq!(app.recording, Recording::On);
+        assert!(app.counting_in());
+        assert!(app.record_progress().unwrap().1.starts_with("Count-in"));
+        let before = app.sequence().tracks[0].events.len();
+        hit(&mut app, 3, 0);
+        assert_eq!(app.sequence().tracks[0].events.len(), before);
+    }
+
+    #[test]
+    fn a_sequence_is_renamed_copied_and_deleted_from_the_main_tab() {
+        let mut app = app();
+        let delete = |app: &mut App| {
+            app.open_os();
+            app.os = Some(Tab::Main);
+            let (_, hits) = draw(&app.os_view(), (1080, 800), 1.0);
+            hits.into_iter()
+                .find(|hit| hit.spot == Spot::DeleteSequence)
+        };
+        // One sequence can't be deleted.
+        assert!(delete(&mut app).is_none());
+        let rename = find_on(&mut app, Tab::Main, |spot| *spot == Spot::RenameSequence);
+        app.os_press(rename, middle(rename));
+        assert!(app.naming().is_some());
+        for _ in 0..20 {
+            app.type_name(NameKey::Erase);
+        }
+        app.type_name(NameKey::Text("Verse".into()));
+        app.type_name(NameKey::Done);
+        assert_eq!(app.sequence().name, "Verse");
+        let copy = find_on(&mut app, Tab::Main, |spot| *spot == Spot::CopySequence);
+        app.os_press(copy, middle(copy));
+        assert_eq!(app.project.sequences.len(), 2);
+        assert_eq!(app.sequence().name, "Verse copy");
+        assert_eq!(
+            app.sequence().tracks[0].events,
+            app.project.sequences[0].tracks[0].events
+        );
+        app.project.song = vec![crate::project::model::SongStep {
+            sequence: app.sequence().id,
+            repeats: 2,
+        }];
+        app.show_sequence(0);
+        let delete = delete(&mut app).expect("two can lose one");
+        app.os_press(delete, middle(delete));
+        assert_eq!(app.project.sequences.len(), 1);
+        assert_eq!(app.sequence().name, "Verse copy");
+        assert!(app.project.song.is_empty() || app.project.song[0].sequence == app.sequence().id);
+        app.undo(true);
+        assert_eq!(app.project.sequences.len(), 2);
     }
 }

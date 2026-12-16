@@ -36,8 +36,15 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let new = 52.0;
     ui.button([x, top, 36.0, row], "<", false, Spot::Sequence(-1));
     let name = [x + 42.0, top, w - 42.0 * 2.0 - new - 6.0, row];
+    // The name is a field: clicking it lets you type a new one.
+    let typed = one.naming.as_ref().map(|typed| format!("{typed}|"));
+    if typed.is_some() {
+        ui.outline(name, 10.0, ui.inks.accent, 2.0);
+    } else if ui.over(name) {
+        ui.fill(name, 10.0, ui.inks.line);
+    }
     ui.text(
-        &one.name,
+        typed.as_deref().unwrap_or(&one.name),
         name[0] + 6.0,
         top + 18.0,
         16.0,
@@ -45,6 +52,7 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         0.0,
         name[2] - 12.0,
     );
+    ui.hit(name, Spot::RenameSequence);
     ui.text(
         &format!("{} of {}", one.index + 1, one.count),
         name[0] + 6.0,
@@ -66,7 +74,30 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         false,
         Spot::NewSequence,
     );
-    top += row + 14.0;
+    top += row + 8.0;
+    // What can be done to this sequence, each key saying it in a word.
+    let third = (w - GAP * 2.0) / 3.0;
+    let naming = one.naming.is_some();
+    let keys = [
+        (
+            if naming { "Done" } else { "Rename" },
+            true,
+            Spot::RenameSequence,
+        ),
+        ("Copy", true, Spot::CopySequence),
+        ("Delete", one.count > 1, Spot::DeleteSequence),
+    ];
+    for (index, (words, enabled, spot)) in keys.into_iter().enumerate() {
+        let rect = [x + index as f32 * (third + GAP), top, third, 30.0];
+        if enabled {
+            ui.button(rect, words, naming && index == 0, spot);
+        } else {
+            let faint = mix(ui.inks.line, ui.inks.back, 0.4);
+            ui.outline(rect, 12.0, faint, 2.0);
+            ui.label(words, rect, 15.0, mix(ui.inks.dim, ui.inks.back, 0.5));
+        }
+    }
+    top += 30.0 + 12.0;
     // Bars and the meter side by side.
     let half = (w - GAP) / 2.0;
     ui.caption("LENGTH", x, top + 10.0, half);

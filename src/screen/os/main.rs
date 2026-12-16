@@ -246,12 +246,18 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     }
     ui.caption("HEARD", x, top + 10.0, w);
     top += 18.0;
-    let words = if chosen.mute {
-        "Muted: click to hear it"
-    } else {
-        "Mute this pad"
-    };
-    ui.button([x, top, w, KEY_H.medium], words, chosen.mute, Spot::Mute);
+    let words = if chosen.mute { "Muted" } else { "Mute" };
+    let half = (w - 8.0) / 2.0;
+    ui.button([x, top, half, KEY_H.medium], words, chosen.mute, Spot::Mute);
+    // SHIFT + ERASE on the device, CLEAR PAD: the sound comes off, its hits stay.
+    if chosen.used {
+        ui.button(
+            [x + half + 8.0, top, half, KEY_H.medium],
+            "Clear pad",
+            false,
+            Spot::ClearPad,
+        );
+    }
 }
 
 /// The sixteen pads of a bank, with the bank keys above.
@@ -343,7 +349,8 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             );
         }
         // Waiting for the pad a sound goes on: the empty ones say so, in the accent colour.
-        let asks = view.placing && !pad.used;
+        // While COPY, MUTE, SOLO or ERASE has the pads, the ones a press acts on say what it does.
+        let asks = (view.placing && !pad.used) || pad.does.is_some();
         if asks {
             ui.fill(rect, RADIUS.medium, mix(base, ui.inks.accent, 0.18));
             ui.outline(rect, RADIUS.medium, ui.inks.accent, 2.5);
@@ -354,6 +361,7 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             ui.inks.dim
         };
         let name = match (pad.used, pad.mute, &pad.plays) {
+            _ if let Some(does) = &pad.does => does.as_str(),
             (false, _, _) if asks => "Put it here",
             (false, _, _) => "Empty",
             (true, true, _) => "Muted",
@@ -473,6 +481,7 @@ mod tests {
             Spot::NewSequence,
             Spot::TrackMute(0),
             Spot::Mute,
+            Spot::ClearPad,
             Spot::Mode(2),
             Spot::Meter,
             Spot::Bars(1),

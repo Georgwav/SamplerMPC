@@ -19,7 +19,7 @@ pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
 
-use super::{App, Key, Recording, Screen};
+use super::{App, Key, PadRole, Recording, Screen};
 use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
 use crate::screen::os::{
@@ -73,7 +73,9 @@ impl App {
 
     /// Something on the full-window screen moves by itself: a pad fading, a playhead.
     pub fn os_moving(&self) -> bool {
+        // An armed RECORD or OVERDUB blinks.
         self.playing()
+            || self.recording == Recording::Armed
             || self.play_share().is_some()
             || self
                 .lit
@@ -89,17 +91,20 @@ impl App {
         let pads = self.pads().to_vec();
         let chosen_pad = self.pad().cloned().unwrap_or_default();
         let chosen_name = self.name();
+        let role = self.pad_role();
         let cells = (first..first + PADS_PER_BANK)
             .map(|index| {
                 let key = index - first;
                 // Notes and 16 Levels: every pad plays the selected sound, its own way.
-                let plays = match self.scale {
-                    Some(scale) => Some((crate::app::note_name(self.pad_note(scale, key)), None)),
-                    None if self.levels => {
+                let plays = match role {
+                    PadRole::Notes(scale) => {
+                        Some((crate::app::note_name(self.pad_note(scale, key)), None))
+                    }
+                    PadRole::Levels => {
                         let (_, name, fill) = self.levels_of.play(key, 100);
                         Some((name, Some(fill)))
                     }
-                    None => None,
+                    _ => None,
                 };
                 if let Some((plays, level)) = plays {
                     return PadCell {
@@ -114,6 +119,7 @@ impl App {
                         },
                         plays: Some(plays),
                         level,
+                        does: None,
                     };
                 }
                 let pad = pads.get(index).cloned().unwrap_or_default();
@@ -133,6 +139,7 @@ impl App {
                     lit,
                     plays: None,
                     level: None,
+                    does: self.pad_does(role, index),
                 }
             })
             .collect();
@@ -172,9 +179,12 @@ impl App {
             light: self.light,
             playing: self.playing(),
             armed: self.recording == Recording::Armed,
-            recording: self.recording == Recording::On || self.overdub,
+            recording: self.recording == Recording::On,
+            overdub: self.overdub,
+            blink: crate::app::blink(),
+            shift: self.shift,
             tempo: sequence.tempo,
-            click: self.click,
+            click: self.click_light() > 0.5,
             undo: (!self.past.is_empty(), !self.future.is_empty()),
             counter: self.playing().then(|| self.counter()),
             typing: self.typed_tempo().map(str::to_owned),
@@ -329,6 +339,7 @@ impl App {
             Spot::Play => self.press(Key::Play),
             Spot::Stop => self.press(Key::Stop),
             Spot::Record => self.press(Key::Record),
+            Spot::Overdub => self.press(Key::Overdub),
             Spot::Tempo => self.os_from = self.sequence().tempo,
             // A beat a click, a tenth with SHIFT held.
             Spot::TempoBy(by) => self.step_tempo(by, self.shift),
@@ -353,9 +364,7 @@ impl App {
                 }
             }),
             // The selected pad moves along, as with the BANK key.
-            Spot::Bank(bank) => {
-                self.select(bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK)
-            }
+            Spot::Bank(bank) => self.show_bank(bank),
             // Higher up on a pad is harder, as on the device.
             Spot::Pad(pad) | Spot::Row(pad) => {
                 let velocity = crate::screen::os::pad_velocity(hit.up(y));
@@ -422,6 +431,7 @@ impl App {
             }
             Spot::Pad(pad) | Spot::Row(pad) => self.release_pad(pad),
             Spot::Key(row) => self.release_pad(KEY_HELD + row),
+            Spot::Xy => self.end_xy(),
             _ => {}
         }
         self.os_paint = None;

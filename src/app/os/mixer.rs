@@ -182,7 +182,11 @@ impl App {
                 });
             }
             Spot::EchoTime(time) if first => self.set_echo_time(time),
+            // As on the FX pads: held, it moves the effects; let go, they spring back.
             Spot::Xy => {
+                if self.xy_from.is_none() {
+                    self.xy_from = Some(self.master);
+                }
                 self.turn_master(0, across);
                 self.turn_master(1, f64::from(hit.up(y)));
             }
@@ -368,5 +372,19 @@ mod tests {
         let done = find_on(&mut app, Tab::Main, |spot| *spot == Spot::XyOff);
         app.os_press(done, middle(done));
         assert!(app.os_view().xy.is_none());
+    }
+
+    #[test]
+    fn the_fx_square_springs_back_like_the_fx_pads() {
+        let mut app = app();
+        app.press(Key::Fx);
+        let (filter, echo) = (app.master.filter, app.master.echo);
+        let square = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::Xy);
+        let [x, y, w, h] = square.rect;
+        app.os_press(square, (x + w * 0.95, y + h * 0.05));
+        assert!(app.master.filter > 0.8 && app.master.echo > 0.8);
+        app.os_release(square);
+        assert_eq!((app.master.filter, app.master.echo), (filter, echo));
+        assert_eq!(app.project.mix.filter, filter);
     }
 }

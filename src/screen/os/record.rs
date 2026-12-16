@@ -39,6 +39,8 @@ pub struct Rec {
     /// The inputs that can be recorded from, and the one chosen.
     pub inputs: Vec<String>,
     pub input: usize,
+    /// REC GAIN on the back, in decibels.
+    pub gain_db: f32,
 }
 
 /// A level from 0 to 1 as a share of the meter, which runs from QUIETEST to 0 dB.
@@ -76,7 +78,8 @@ pub(super) fn record_button(ui: &mut Ui, rect: [f32; 4], words: &str) {
     ui.hit(rect, Spot::RecToggle);
 }
 
-/// Where it records from, when it starts and how long it runs: three rows, `[x, y, w]`.
+/// Where it records from, when it starts and how long it runs, and how loud the input is
+/// now: four rows, `[x, y, w]`.
 pub(super) fn record_settings(ui: &mut Ui, rec: &Rec, [x, y, w]: [f32; 3]) {
     let label = 96.0;
     let row = |index: f32| y + index * 50.0;
@@ -136,6 +139,8 @@ pub(super) fn record_settings(ui: &mut Ui, rec: &Rec, [x, y, w]: [f32; 3]) {
         );
         cx += wide + 6.0;
     }
+    // How loud it hears now, so REC GAIN and Starts can be set before recording.
+    meter(ui, rec, [x, row(3.0), w, 44.0]);
 }
 
 /// While it listens or records: the wave so far, the meter, and the key that ends it.
@@ -154,7 +159,7 @@ pub(super) fn record_page(ui: &mut Ui, rec: &Rec, [x, y, w, h]: [f32; 4]) {
                     "Bar {} of {bars}, then it stops by itself",
                     ((share * bars as f32) as u32 + 1).min(bars)
                 ),
-                _ => "It goes on the pad when you stop".to_owned(),
+                _ => "When you stop, press a pad for it".to_owned(),
             };
             (format!("Recording  {:.1} s", rec.seconds), small)
         }
@@ -206,11 +211,11 @@ fn meter(ui: &mut Ui, rec: &Rec, [x, y, w, _]: [f32; 4]) {
     ui.caption("INPUT", x, y + 12.0, 80.0);
     let db = 20.0 * rec.level.max(1e-6).log10();
     let said = if db <= QUIETEST {
-        "Silent".to_owned()
+        format!("Silent  ·  Rec gain {:+.0} dB", rec.gain_db)
     } else {
-        format!("{db:.0} dB")
+        format!("{db:.0} dB  ·  Rec gain {:+.0} dB", rec.gain_db)
     };
-    ui.dots(&said, x + w, y + 14.0, 18.0, ui.inks.dim, 1.0, 120.0);
+    ui.dots(&said, x + w, y + 14.0, 18.0, ui.inks.dim, 1.0, 320.0);
     let bar = [x, y + 24.0, w, 12.0];
     ui.fill(bar, 6.0, ui.inks.tile);
     let share = meter_share(rec.level);
@@ -223,7 +228,7 @@ fn meter(ui: &mut Ui, rec: &Rec, [x, y, w, _]: [f32; 4]) {
         };
         ui.fill([x, y + 24.0, w * share, 12.0], 6.0, color);
     }
-    if rec.threshold > QUIETEST && rec.state == RecState::Listening {
+    if rec.threshold > QUIETEST && rec.state != RecState::Recording {
         let at = x + w * meter_share(10f32.powf(rec.threshold / 20.0));
         ui.fill([at - 1.0, y + 18.0, 2.0, 24.0], 1.0, ui.inks.accent);
     }

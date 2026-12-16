@@ -128,47 +128,97 @@ impl App {
             }
             Spot::SongMove(by) if count > 0 => {
                 let to = (at as i32 + by).clamp(0, count as i32 - 1) as usize;
-                self.edit("song", |project, _| project.song.swap(at, to));
-                self.song_at = to;
-                self.send_pattern();
+                self.song_move(at, to);
             }
             Spot::SongRepeats(by) if count > 0 => {
-                self.edit("song repeats", |project, _| {
-                    let step = &mut project.song[at];
-                    step.repeats = (step.repeats as i32 + by).clamp(1, 64) as u32;
-                });
-                self.send_pattern();
+                let repeats = self.project.song[at].repeats as i32 + by;
+                self.song_repeats(at, repeats, "song repeats");
             }
-            Spot::SongRemove if count > 0 => {
-                self.edit("song", |project, _| {
-                    project.song.remove(at);
-                });
-                self.song_at = at.saturating_sub(1);
-                if self.project.song.is_empty() && self.song {
-                    self.stop();
-                }
-                self.send_pattern();
-            }
+            Spot::SongRemove if count > 0 => self.song_remove(at),
             Spot::SongAdd(index) => {
-                let Some(id) = self.project.sequences.get(index).map(|one| one.id) else {
-                    return true;
-                };
-                let place = if count == 0 { 0 } else { at + 1 };
-                self.edit("song", |project, _| {
-                    project.song.insert(
-                        place,
-                        SongStep {
-                            sequence: id,
-                            repeats: 1,
-                        },
-                    );
-                });
-                self.song_at = place;
-                self.send_pattern();
+                self.song_add(index);
             }
             _ => return false,
         }
         true
+    }
+
+    // ---------- the song's parts, the same from the Song tab and the SONG page ----------
+
+    /// Moves the part at `at` to `to`, the others making room.
+    pub(in crate::app) fn song_move(&mut self, at: usize, to: usize) {
+        let count = self.project.song.len();
+        if at >= count || to >= count || at == to {
+            return;
+        }
+        self.edit("song", |project, _| {
+            let step = project.song.remove(at);
+            project.song.insert(to, step);
+        });
+        self.song_at = to;
+        self.send_pattern();
+    }
+
+    /// How many times the part at `at` plays, 1 to 64.
+    pub(in crate::app) fn song_repeats(&mut self, at: usize, repeats: i32, what: &'static str) {
+        if at >= self.project.song.len() {
+            return;
+        }
+        let repeats = repeats.clamp(1, 64) as u32;
+        self.edit(what, |project, _| project.song[at].repeats = repeats);
+        self.song_at = at;
+        self.send_pattern();
+    }
+
+    /// Takes the part at `at` out of the song; its sequence stays.
+    pub(in crate::app) fn song_remove(&mut self, at: usize) {
+        if at >= self.project.song.len() {
+            return;
+        }
+        self.edit("song", |project, _| {
+            project.song.remove(at);
+        });
+        self.song_at = at.saturating_sub(1);
+        if self.project.song.is_empty() && self.song {
+            self.stop();
+        }
+        self.send_pattern();
+    }
+
+    /// Adds sequence `index` to the song, once, after the part last chosen. Where it went.
+    pub(in crate::app) fn song_add(&mut self, index: usize) -> Option<usize> {
+        let id = self.project.sequences.get(index)?.id;
+        let count = self.project.song.len();
+        let place = if count == 0 {
+            0
+        } else {
+            self.song_at.min(count - 1) + 1
+        };
+        self.edit("song", |project, _| {
+            project.song.insert(
+                place,
+                SongStep {
+                    sequence: id,
+                    repeats: 1,
+                },
+            );
+        });
+        self.song_at = place;
+        self.send_pattern();
+        Some(place)
+    }
+
+    /// Which sequence the part at `at` plays.
+    pub(in crate::app) fn song_part_sequence(&mut self, at: usize, index: usize) {
+        let Some(id) = self.project.sequences.get(index).map(|one| one.id) else {
+            return;
+        };
+        if at >= self.project.song.len() {
+            return;
+        }
+        self.edit("part sequence", |project, _| project.song[at].sequence = id);
+        self.song_at = at;
+        self.send_pattern();
     }
 }
 
@@ -236,5 +286,22 @@ mod tests {
         let spots: Vec<_> = hits.into_iter().map(|hit| hit.spot).collect();
         assert!(!spots.contains(&Spot::SongMove(-1)) && !spots.contains(&Spot::SongMove(1)));
         assert!(!spots.contains(&Spot::SongRepeats(-1)) && spots.contains(&Spot::SongRepeats(1)));
+    }
+
+    #[test]
+    fn quick_presses_on_the_song_are_each_one_undo() {
+        let mut app = app();
+        press(&mut app, Spot::SongAdd(0));
+        press(&mut app, Spot::SongAdd(0));
+        press(&mut app, Spot::SongRepeats(1));
+        press(&mut app, Spot::SongRepeats(1));
+        assert_eq!(order(&app), [(0, 1), (0, 3)]);
+        app.undo(true);
+        assert_eq!(order(&app), [(0, 1), (0, 2)]);
+        assert_eq!(app.os_view().hint, "Undone: song repeats");
+        app.undo(true);
+        app.undo(true);
+        assert_eq!(order(&app).len(), 1);
+        assert_eq!(app.os_view().hint, "Undone: song order");
     }
 }

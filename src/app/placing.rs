@@ -5,6 +5,56 @@ use super::{App, LevelsOf, ROOTS, SCALES, Screen};
 use crate::project::model::{Layer, SoundId};
 use crate::screen::os::Tab;
 
+/// The keys that take the pads over. Only one is on at a time: turning one on turns the
+/// others off, and says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Takes {
+    Fx,
+    Notes,
+    Levels,
+    Mute,
+    Solo,
+    Erase,
+    Copy,
+}
+
+/// What a press on a pad does right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadRole {
+    /// A sound or the parts of a chop wait for the pad they go on.
+    Place,
+    /// COPY: the pad pressed takes a copy of pad `from`.
+    Copy { from: usize },
+    /// SHIFT + MUTE: the pads pressed are the only ones heard.
+    Solo,
+    /// MUTE: the pads pressed go quiet, or come back.
+    Mute,
+    /// SHIFT + ERASE, CLEAR PAD: the pad pressed loses its sound.
+    Clear,
+    /// ERASE on STEPS: the step pressed loses its hit.
+    EraseStep,
+    /// ERASE: the pad pressed loses its hits in the sequence.
+    Erase,
+    /// FX PADS: holding a pad moves the filter and echo.
+    Fx,
+    /// STEPS: the pads are the steps of the selected pad.
+    Steps,
+    /// NOTES or 16 LEVELS with SHIFT: the pad pressed is the sound they play.
+    Pick,
+    /// NOTES: each pad a note of the scale, of the selected sound.
+    Notes(usize),
+    /// 16 LEVELS: each pad a level of the selected sound.
+    Levels,
+    /// SOUNDS turned to a sound: an empty pad takes it, the others play.
+    Put(SoundId),
+    /// SOUNDS turned to a Library row: an empty pad brings that sound in, the others play.
+    Bring(usize),
+    /// CHOP: pad N plays part N of the sound being chopped.
+    Part,
+    /// Each pad plays its own sound.
+    Play,
+}
+
 /// What the next press on a pad puts there.
 #[derive(Clone, Debug)]
 pub(crate) enum Placing {
@@ -36,6 +86,9 @@ impl App {
     }
 
     pub(super) fn cancel_placing(&mut self) {
+        if self.leave_fresh() {
+            return;
+        }
         if self.placing.take().is_some() {
             self.say("Nothing was put on a pad");
         }
@@ -51,87 +104,475 @@ impl App {
                     return;
                 };
                 let pad = super::library::new_pad(id, sound);
+                let was = self.pads().get(at).and_then(|pad| pad.layers.first());
+                let was = was.and_then(|layer| self.project.sounds.get(&layer.sound));
+                let was = was.map(|sound| sound.name.clone());
                 self.select(at);
-                self.edit_pad("put", |old| *old = pad);
-                self.say(format!(
-                    "{} is on pad {}. Play it, or press REC to record it",
-                    self.name(),
-                    self.pad_name()
-                ));
+                // On a pad in use only the sound changes: its level, pan, effects and mode
+                // stay, as the touch screen's Replace does.
+                self.edit_pad("put", |old| {
+                    if old.layers.is_empty() {
+                        *old = pad;
+                    } else {
+                        old.layers = pad.layers;
+                    }
+                });
+                self.settle_put(id);
+                self.say(match was {
+                    Some(was) => format!(
+                        "{} replaced {was} on {}. UNDO: back",
+                        self.name(),
+                        self.pad_name()
+                    ),
+                    None => format!(
+                        "{} is on pad {}. Play it, or press REC to record it",
+                        self.name(),
+                        self.pad_name()
+                    ),
+                });
             }
-            Placing::Parts { layer, parts } => self.put_parts(layer, &parts, at),
+            Placing::Parts { layer, parts } => {
+                self.put_parts(layer, &parts, at);
+                self.screen = Screen::Home;
+            }
         }
-        self.screen = Screen::Home;
     }
 
     /// On SOUNDS, the sound SELECT is turned to, if it is one of the project's own: pressing an
-    /// empty pad puts it there, no push needed.
+    /// empty pad puts it there, no push needed. Not while a key has taken the pads over.
     pub(super) fn sound_turned_to(&self) -> Option<SoundId> {
-        if self.screen != Screen::Sounds || self.row == 0 || self.erase {
+        if self.screen != Screen::Sounds || self.row == 0 || self.taken().is_some() {
             return None;
         }
         self.project.sounds.keys().rev().nth(self.row - 1).copied()
     }
 
-    /// While a mode changes what the pads do: what is on, and how to leave it. Both screens
-    /// show it as a strip that stays until it is left.
-    pub(crate) fn banner(&self) -> Option<(String, String)> {
-        if let Some(placing) = &self.placing {
-            let what = match placing {
-                Placing::Sound(id) => self
-                    .project
-                    .sounds
-                    .get(id)
-                    .map_or_else(String::new, |sound| sound.name.clone()),
-                Placing::Parts { parts, .. } if parts.len() > 1 => format!("{} parts", parts.len()),
-                Placing::Parts { .. } => "The part".to_owned(),
-            };
-            return Some((
-                format!("Press a pad: {what}"),
-                "Lit pads are empty. BACK: cancel".to_owned(),
-            ));
-        }
-        if let Some(scale) = self.scale {
-            return Some((
-                format!("Notes: {} {}", ROOTS[self.root], SCALES[scale].0),
-                "Pad 9 plays it as it is. NOTES again: off".to_owned(),
-            ));
-        }
-        if self.levels {
-            let how = match self.levels_of {
-                LevelsOf::Pitch => "Pad 9 plays it as it is",
-                LevelsOf::Loudness => "Softest on pad 1, hardest on 16",
-                LevelsOf::Filter | LevelsOf::Length => "Pad 1 to 16, least to most",
-            };
-            return Some((
-                format!("16 Levels: {}", self.levels_of.name()),
-                format!("{how}. 16 LEVELS again: off"),
-            ));
-        }
+    /// The key that has taken the pads over, if one has. Only one at a time.
+    pub(super) fn taken(&self) -> Option<Takes> {
         if self.xy {
-            return Some((
-                "FX pads".to_owned(),
-                "The pads move the effects. FX PADS again: off".to_owned(),
-            ));
+            Some(Takes::Fx)
+        } else if self.scale.is_some() {
+            Some(Takes::Notes)
+        } else if self.levels {
+            Some(Takes::Levels)
+        } else if self.mute {
+            Some(Takes::Mute)
+        } else if self.soloing {
+            Some(Takes::Solo)
+        } else if self.erase {
+            Some(Takes::Erase)
+        } else if self.copy {
+            Some(Takes::Copy)
+        } else {
+            None
         }
-        None
     }
 
-    /// Leaves whatever mode the banner names, as its leave key on the touch screen does.
-    pub(crate) fn leave_mode(&mut self) {
-        if self.placing.is_some() {
-            self.cancel_placing();
-        } else if let Some(scale) = self.scale {
+    /// Turns off every key that takes the pads over but `keep`, and gives back the words that
+    /// say so, as ". Notes are off", to put after the message of the key that was pressed.
+    pub(super) fn take_pads(&mut self, keep: Takes) -> String {
+        let mut off = Vec::new();
+        if keep != Takes::Fx && self.xy {
+            self.xy = false;
+            self.end_xy();
+            off.push("FX pads are off");
+        }
+        if keep != Takes::Notes
+            && let Some(scale) = self.scale.take()
+        {
             self.kept_scale = scale;
-            self.scale = None;
             self.send(super::Command::Arp(super::Arp::Off));
             self.leave(Screen::Notes);
-            self.say("Notes are off");
-        } else if self.levels {
+            off.push("Notes are off");
+        }
+        if keep != Takes::Levels && self.levels {
             self.levels = false;
-            self.say("Levels are off");
+            off.push("16 Levels are off");
+        }
+        if keep != Takes::Mute && self.mute {
+            self.mute = false;
+            off.push("Mute is off");
+        }
+        if keep != Takes::Solo && self.soloing {
+            self.soloing = false;
+            off.push("Solo is off");
+        }
+        if keep != Takes::Erase && self.erase {
+            (self.erase, self.clearing) = (false, false);
+            off.push("Erase is off");
+        }
+        if keep != Takes::Copy && self.copy {
+            self.copy = false;
+            off.push("Copy is off");
+        }
+        off.iter().map(|words| format!(". {words}")).collect()
+    }
+
+    /// Notes on, in the scale they had last, with whatever else had the pads turned off.
+    pub(crate) fn notes_on(&mut self) {
+        if self.scale.is_some() {
+            return;
+        }
+        let off = self.take_pads(Takes::Notes);
+        self.scale = Some(self.kept_scale);
+        self.send(super::Command::Arp(self.arpeggio()));
+        if !off.is_empty() {
+            self.say(format!("Notes are on{off}"));
+        }
+    }
+
+    /// 16 Levels on, with whatever else had the pads turned off. Always Hard goes off only when
+    /// the levels are of loudness: with pitch, filter or length they play together.
+    pub(crate) fn levels_on(&mut self) -> String {
+        let mut off = if self.levels {
+            String::new()
+        } else {
+            self.take_pads(Takes::Levels)
+        };
+        self.levels = true;
+        if self.full && self.levels_of == LevelsOf::Loudness {
+            self.full = false;
+            off.push_str(". Always Hard is off");
+        }
+        off
+    }
+
+    /// What a press on a pad does right now. The press, the pad lights, the banner on both
+    /// screens and BACK all ask this, so they never disagree.
+    /// What SHIFT + SOFT TO HARD turns the 16 levels to next.
+    pub(crate) fn next_levels(&self) -> LevelsOf {
+        let now = LevelsOf::ALL.iter().position(|one| *one == self.levels_of);
+        LevelsOf::ALL[now.map_or(0, |now| (now + 1) % LevelsOf::ALL.len())]
+    }
+
+    pub(crate) fn pad_role(&self) -> PadRole {
+        let notes_or_levels = self.scale.is_some() || self.levels;
+        if self.placing.is_some() {
+            PadRole::Place
+        } else if self.copy {
+            PadRole::Copy {
+                from: self.copy_from,
+            }
+        } else if self.soloing {
+            PadRole::Solo
+        } else if self.mute {
+            PadRole::Mute
+        } else if self.erase && (self.clearing || self.shift) {
+            PadRole::Clear
+        } else if self.erase && self.screen == Screen::Steps {
+            PadRole::EraseStep
+        } else if self.erase {
+            PadRole::Erase
         } else if self.xy {
-            self.press(super::Key::Fx);
+            PadRole::Fx
+        } else if self.screen == Screen::Steps && !self.shift {
+            PadRole::Steps
+        } else if notes_or_levels && self.shift {
+            PadRole::Pick
+        } else if let Some(scale) = self.scale {
+            PadRole::Notes(scale)
+        } else if self.levels {
+            PadRole::Levels
+        } else if let Some(id) = self.sound_turned_to().filter(|_| !self.shift) {
+            PadRole::Put(id)
+        } else if let Some(at) = self.shelf_turned_to().filter(|_| !self.shift) {
+            PadRole::Bring(at)
+        } else if self.chop_pads() {
+            PadRole::Part
+        } else {
+            PadRole::Play
+        }
+    }
+
+    /// A pad's name, as A05.
+    pub(crate) fn label_of(index: usize) -> String {
+        format!(
+            "{}{:02}",
+            char::from(b'A' + (index / super::PADS_PER_BANK) as u8),
+            index % super::PADS_PER_BANK + 1
+        )
+    }
+
+    /// The name of the sound on a pad, if it has one.
+    pub(super) fn sound_on(&self, index: usize) -> Option<String> {
+        let pad = self.pads().get(index)?;
+        let layer = pad.layers.first()?;
+        self.project
+            .sounds
+            .get(&layer.sound)
+            .map(|sound| sound.name.clone())
+    }
+
+    /// While a key changes what the pads do: what is on, and how to leave it. Both screens
+    /// show it as a strip that stays until it is left. It names what the pads do now, never a
+    /// mode they are not following.
+    pub(crate) fn banner(&self) -> Option<(String, String)> {
+        // A sample take runs on every page, so it is named before any pad mode.
+        if let Some(take) = self.take_banner() {
+            return Some(take);
+        }
+        // At HOME, BACK leaves the mode too; on a page it first goes HOME.
+        let off = |key: &str| {
+            if self.screen == Screen::Home {
+                format!("{key} or BACK: off")
+            } else {
+                format!("{key} again: off")
+            }
+        };
+        let (what, leave) = match self.pad_role() {
+            PadRole::Place => {
+                let Some(placing) = &self.placing else {
+                    return None;
+                };
+                let what = match placing {
+                    Placing::Sound(id) => self
+                        .project
+                        .sounds
+                        .get(id)
+                        .map_or_else(String::new, |sound| sound.name.clone()),
+                    Placing::Parts { parts, .. } if parts.len() > 1 => {
+                        format!("{} parts", parts.len())
+                    }
+                    Placing::Parts { .. } => "The part".to_owned(),
+                };
+                (
+                    format!("Press a pad: {what}"),
+                    self.placing_leave().to_owned(),
+                )
+            }
+            PadRole::Copy { from } => (
+                format!(
+                    "Copy {} {}",
+                    Self::label_of(from),
+                    self.sound_on(from).unwrap_or_default()
+                ),
+                "Press the pad to copy it to. COPY or BACK: cancel".to_owned(),
+            ),
+            PadRole::Solo => (
+                "Solo".to_owned(),
+                "Press pads to hear only those. SHIFT + MUTE or BACK: off".to_owned(),
+            ),
+            PadRole::Mute => (
+                "Mute".to_owned(),
+                "Press pads to mute them. MUTE or BACK: off".to_owned(),
+            ),
+            PadRole::Clear => (
+                "Clear pad".to_owned(),
+                "Press a pad to take its sound off. BACK: cancel".to_owned(),
+            ),
+            PadRole::EraseStep => (
+                "Erase steps".to_owned(),
+                "Press a lit step to take it away. ERASE or BACK: off".to_owned(),
+            ),
+            PadRole::Erase if self.screen == Screen::Sounds => (
+                "Erase".to_owned(),
+                "Press a pad to erase its hits, or push on a sound. ERASE or BACK: off".to_owned(),
+            ),
+            PadRole::Erase => (
+                "Erase".to_owned(),
+                "Press a pad to erase its hits. ERASE or BACK: off".to_owned(),
+            ),
+            PadRole::Fx => (
+                "FX pads".to_owned(),
+                format!("The pads move the effects. {}", off("FX PADS")),
+            ),
+            // STEPS keeps its pads: Notes and Levels wait until it is left.
+            PadRole::Steps if self.scale.is_some() => (
+                "Steps · notes wait".to_owned(),
+                "The pads are steps here. NOTES again: off".to_owned(),
+            ),
+            PadRole::Steps if self.levels => (
+                "Steps · levels wait".to_owned(),
+                "The pads are steps here. SOFT TO HARD again: off".to_owned(),
+            ),
+            PadRole::Steps => return None,
+            PadRole::Pick => (
+                "Pick a sound".to_owned(),
+                format!(
+                    "Press the pad whose sound the pads play. Now: {}",
+                    self.name()
+                ),
+            ),
+            PadRole::Notes(scale) => (
+                format!(
+                    "Notes: {} in {} {}{}",
+                    self.name(),
+                    ROOTS[self.root],
+                    SCALES[scale].0,
+                    self.repeat_words()
+                ),
+                format!("Pad 9 plays it as it is. {}", off("NOTES")),
+            ),
+            PadRole::Levels => {
+                let how = match self.levels_of {
+                    LevelsOf::Pitch => "Pad 9 plays it as it is",
+                    LevelsOf::Loudness => "Softest on pad 1, hardest on 16",
+                    LevelsOf::Filter | LevelsOf::Length => "Pad 1 to 16, least to most",
+                };
+                (
+                    format!(
+                        "16 Levels: {} {}{}",
+                        self.name(),
+                        self.levels_of.name(),
+                        self.repeat_words()
+                    ),
+                    format!(
+                        "{how}. {}. SHIFT + it: {}",
+                        off("SOFT TO HARD"),
+                        self.next_levels().name().to_lowercase()
+                    ),
+                )
+            }
+            PadRole::Put(_) | PadRole::Play if !self.solo.is_empty() => {
+                let pads: Vec<_> = self.solo.iter().map(|&pad| Self::label_of(pad)).collect();
+                (
+                    format!("Solo on: {}", pads.join(" ")),
+                    if self.screen == Screen::Home {
+                        "Only these are heard. BACK: hear every pad".to_owned()
+                    } else {
+                        "Only these are heard. SHIFT + MUTE: change it".to_owned()
+                    },
+                )
+            }
+            PadRole::Put(_) | PadRole::Play if self.latch && !self.latched.is_empty() => (
+                format!("Repeat{} · latched", self.repeat_words()),
+                format!(
+                    "Press a pad again to stop it. {}",
+                    off("SHIFT + REPEAT").replace(": off", ": all off")
+                ),
+            ),
+            PadRole::Put(_) | PadRole::Bring(_) | PadRole::Part | PadRole::Play => return None,
+        };
+        Some((what, leave))
+    }
+
+    /// What a press on a pad does, in the hint line, while COPY, MUTE, SOLO or ERASE is on.
+    pub(super) fn pad_hint(&self) -> Option<String> {
+        Some(match self.pad_role() {
+            PadRole::Copy { .. } => format!("Press a pad to copy {} to it", self.name_of_copy()),
+            PadRole::Solo => "Press pads to hear only those".into(),
+            PadRole::Mute => "Press the pads to mute".into(),
+            PadRole::Clear => "Press a pad to clear its sound".into(),
+            PadRole::EraseStep => "Press a lit step to take it away".into(),
+            PadRole::Erase if self.screen == Screen::Sounds => {
+                "Push SELECT on a sound to remove it, or press a pad to erase its hits".into()
+            }
+            PadRole::Erase => "Press a pad to erase its hits".into(),
+            _ => return None,
+        })
+    }
+
+    fn name_of_copy(&self) -> String {
+        self.sound_on(self.copy_from).unwrap_or_default()
+    }
+
+    /// On the touch screen's pads, while a key has them: what a press on pad `index` does, so
+    /// they show the mode as the device's pad lights do.
+    pub(crate) fn pad_does(&self, role: PadRole, index: usize) -> Option<String> {
+        let used = self
+            .pads()
+            .get(index)
+            .is_some_and(|pad| !pad.layers.is_empty());
+        let muted = self.pads().get(index).is_some_and(|pad| pad.mute);
+        let words = match role {
+            PadRole::Copy { from } if from == index => "Copying this",
+            PadRole::Copy { .. } => "Copy here",
+            PadRole::Solo if self.solo.contains(&index) => "Solo",
+            PadRole::Solo if used => "Solo it",
+            PadRole::Mute if used && muted => "Muted: unmute",
+            PadRole::Mute if used => "Mute it",
+            PadRole::Erase if self.has_hits(index) => "Erase hits",
+            PadRole::Clear if used => "Take it off",
+            PadRole::Pick if used => "Pick it",
+            _ => return None,
+        };
+        Some(words.to_owned())
+    }
+
+    /// With REPEAT on, how often, after a dot: " · 1/16", and whether let-go pads keep going.
+    fn repeat_words(&self) -> String {
+        match self.repeat {
+            Some(repeat) if self.latch => format!(" · {} latched", super::REPEATS[repeat].0),
+            Some(repeat) => format!(" · repeat {}", super::REPEATS[repeat].0),
+            None => String::new(),
+        }
+    }
+
+    /// Turns one key that takes the pads off, and says so.
+    pub(super) fn mode_off(&mut self, which: Takes) {
+        match which {
+            Takes::Copy => {
+                self.copy = false;
+                self.say("Copy is off. Nothing was copied");
+            }
+            Takes::Solo => {
+                self.soloing = false;
+                self.say(if self.solo.is_empty() {
+                    "Solo is off"
+                } else {
+                    "Solo keys off. The soloed pads stay: BACK at HOME hears every pad"
+                });
+                self.sync();
+            }
+            Takes::Mute => {
+                self.mute = false;
+                self.say("Mute is off");
+            }
+            Takes::Erase => {
+                (self.erase, self.clearing) = (false, false);
+                self.say("Erase is off");
+            }
+            Takes::Fx => {
+                self.xy = false;
+                self.end_xy();
+                self.say("The pads play again");
+            }
+            Takes::Notes => {
+                if let Some(scale) = self.scale.take() {
+                    self.kept_scale = scale;
+                }
+                self.send(super::Command::Arp(super::Arp::Off));
+                self.leave(Screen::Notes);
+                self.say("Notes are off");
+            }
+            Takes::Levels => {
+                self.levels = false;
+                self.say("16 Levels are off");
+            }
+        }
+        self.changed = true;
+    }
+
+    /// Leaves whatever mode the banner names, as its leave key on the touch screen does, and
+    /// BACK does too.
+    pub(crate) fn leave_mode(&mut self) {
+        if self.take.is_some() {
+            self.end_take();
+            return;
+        }
+        match self.pad_role() {
+            PadRole::Place => self.cancel_placing(),
+            PadRole::Put(_)
+            | PadRole::Bring(_)
+            | PadRole::Part
+            | PadRole::Play
+            | PadRole::Steps
+                if self.taken().is_none() =>
+            {
+                if !self.solo.is_empty() {
+                    self.solo.clear();
+                    self.sync();
+                    self.say("Every pad is heard again");
+                } else if self.latch {
+                    self.set_latch(false);
+                    self.say("The latched pads stop");
+                }
+            }
+            _ => {
+                if let Some(which) = self.taken() {
+                    self.mode_off(which);
+                }
+            }
         }
         self.changed = true;
     }
@@ -158,5 +599,265 @@ impl App {
             self.start_placing(Placing::Sound(id));
         }
         self.changed = true;
+    }
+}
+
+#[cfg(test)]
+mod pad_role_tests {
+    use super::super::{App, Key, Screen, worker};
+    use super::{LevelsOf, PadRole};
+
+    fn app() -> App {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-roles-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: worker::Wake = std::sync::Arc::new(|| {});
+        App::new(&home, None, 48_000, &wake)
+    }
+
+    fn said(app: &App) -> String {
+        app.message
+            .as_ref()
+            .map(|(words, _)| words.clone())
+            .unwrap_or_default()
+    }
+
+    /// Hits for pad `pad` on steps `steps`, put there on STEPS.
+    fn steps(app: &mut App, pad: usize, steps: &[usize]) {
+        app.select(pad);
+        app.press(Key::Open(Screen::Steps));
+        for &step in steps {
+            app.press_pad(step, 100);
+        }
+        app.press(Key::Back);
+    }
+
+    #[test]
+    fn one_key_has_the_pads_at_a_time_and_says_what_went_off() {
+        let mut app = app();
+        app.press(Key::Notes);
+        assert!(matches!(app.pad_role(), PadRole::Notes(_)));
+        app.press(Key::Fx);
+        assert_eq!(app.pad_role(), PadRole::Fx);
+        assert!(app.scale.is_none());
+        assert!(said(&app).contains("Notes are off"), "{}", said(&app));
+        assert!(app.banner().unwrap().0.starts_with("FX"));
+        app.press(Key::Mute);
+        assert_eq!(app.pad_role(), PadRole::Mute);
+        assert!(!app.xy && said(&app).contains("FX pads are off"));
+        let (what, leave) = app.banner().expect("MUTE is named");
+        assert_eq!(what, "Mute");
+        assert!(leave.contains("BACK"), "{leave}");
+        // The pads, the banner and the press all follow MUTE.
+        app.press_pad(2, 100);
+        assert!(app.pads()[2].mute);
+        assert_eq!(app.pad_light(2), (2, 0.6));
+        app.press(Key::Back);
+        assert_eq!(app.pad_role(), PadRole::Play);
+        assert!(app.banner().is_none());
+    }
+
+    #[test]
+    fn notes_pads_light_the_sound_and_bank_keeps_it() {
+        let mut app = app();
+        app.select(0);
+        let color = app.pad().unwrap().color;
+        app.press(Key::Back);
+        app.press(Key::Notes);
+        let (what, _) = app.banner().unwrap();
+        assert!(what.contains(&app.name()), "{what}");
+        // Every pad plays the sound, so every pad is lit in its colour; pad 9 the brightest.
+        assert!((0..16).all(|pad| app.pad_light(pad).0 == color && app.pad_light(pad).1 > 0.0));
+        assert!(app.pad_light(8).1 > app.pad_light(9).1);
+        app.press(Key::Bank);
+        assert_eq!(app.selection.pad, 0, "BANK keeps the sound the notes play");
+        assert_eq!(app.bank, 1);
+        assert!(said(&app).contains("SHIFT"), "{}", said(&app));
+        // SHIFT + a pad picks the sound.
+        app.press(Key::Shift);
+        app.press(Key::Bank);
+        assert_eq!(app.bank, 0, "SHIFT + BANK goes back");
+        app.press(Key::Shift);
+        assert_eq!(app.pad_role(), PadRole::Pick);
+        app.press_pad(3, 100);
+        assert_eq!(app.selection.pad, 3);
+        assert!(said(&app).starts_with("Notes now play"));
+        assert!(matches!(app.pad_role(), PadRole::Notes(_)));
+    }
+
+    #[test]
+    fn erase_on_steps_takes_the_step_not_another_pad() {
+        let mut app = app();
+        steps(&mut app, 4, &[0, 4]);
+        steps(&mut app, 0, &[4, 8]);
+        assert!(app.has_hits(4));
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Erase);
+        assert_eq!(app.pad_role(), PadRole::EraseStep);
+        assert_eq!(app.pad_light(4), (0, 0.6), "the step with a hit lights red");
+        assert_eq!(app.pad_light(5).1, 0.0);
+        app.press_pad(4, 100);
+        assert_eq!(app.selection.pad, 0, "still on the same sound");
+        assert_eq!(
+            app.step_levels()
+                .iter()
+                .filter(|level| **level > 0.0)
+                .count(),
+            1
+        );
+        assert!(app.has_hits(4), "pad A05 keeps its hits");
+        assert!(said(&app).starts_with("Step 5"), "{}", said(&app));
+    }
+
+    #[test]
+    fn copy_keeps_its_pad_past_bank_and_says_what_it_replaced() {
+        let mut app = app();
+        app.select(20);
+        app.press(Key::Copy);
+        assert!(!app.copy, "an empty pad is not copied");
+        assert!(said(&app).contains("Pick a pad with a sound"));
+        app.select(0);
+        let kick = app.name();
+        app.press(Key::Copy);
+        assert_eq!(app.pad_role(), PadRole::Copy { from: 0 });
+        assert!(app.banner().unwrap().0.contains(&kick));
+        app.press_pad(0, 100);
+        assert!(app.copy, "the same pad: press another");
+        app.press(Key::Bank);
+        app.press_pad(4, 100);
+        assert_eq!(app.pads()[20].layers, app.pads()[0].layers);
+        assert!(!app.copy);
+        // Over a pad in use, it says what was there.
+        app.select(1);
+        app.press(Key::Copy);
+        app.press_pad(2, 100);
+        assert!(said(&app).contains("UNDO"), "{}", said(&app));
+    }
+
+    #[test]
+    fn copy_on_sounds_copies_rather_than_putting_the_sound_turned_to() {
+        let mut app = app();
+        app.select(0);
+        let layers = app.pads()[0].layers.clone();
+        app.press(Key::Open(Screen::Sounds));
+        app.turn_select(1);
+        app.press(Key::Copy);
+        app.bank = 1;
+        app.press_pad(0, 100);
+        assert_eq!(app.pads()[16].layers, layers);
+        assert!(!app.copy);
+    }
+
+    #[test]
+    fn shift_erase_is_clear_pad_and_goes_off_after_one() {
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Erase);
+        assert_eq!(app.pad_role(), PadRole::Clear);
+        assert!(app.banner().unwrap().0.starts_with("Clear pad"));
+        assert!(!app.pads()[2].layers.is_empty());
+        app.press_pad(2, 100);
+        assert!(
+            app.pads()[2].layers.is_empty(),
+            "the tapped SHIFT was not lost"
+        );
+        assert!(!app.erase, "one pad, then it is off");
+        assert!(said(&app).contains("UNDO"));
+    }
+
+    #[test]
+    fn solos_stay_until_asked_and_are_shown() {
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Mute);
+        assert_eq!(app.pad_role(), PadRole::Solo);
+        app.press_pad(2, 100);
+        app.press(Key::Mute);
+        assert_eq!(app.pad_role(), PadRole::Mute);
+        app.press(Key::Back);
+        assert!(app.solo.contains(&2), "leaving MUTE keeps the solo");
+        let (what, leave) = app.banner().expect("solo is shown");
+        assert!(what.contains("A03"), "{what}");
+        assert!(leave.contains("BACK"), "{leave}");
+        assert!(app.pad_light(0).1 < app.pad_light(2).1);
+        app.press(Key::Back);
+        assert!(app.solo.is_empty());
+        assert!(app.banner().is_none());
+    }
+
+    #[test]
+    fn back_at_home_leaves_the_mode_before_stopping() {
+        let mut app = app();
+        app.press(Key::Levels);
+        app.press(Key::Open(Screen::Pad));
+        app.press(Key::Back);
+        assert_eq!(app.screen, Screen::Home);
+        assert!(app.levels, "leaving a page keeps the mode");
+        assert!(app.banner().unwrap().1.contains("BACK"));
+        app.press(Key::Back);
+        assert!(!app.levels);
+    }
+
+    #[test]
+    fn always_hard_only_ends_levels_of_loudness() {
+        let mut app = app();
+        app.levels_of = LevelsOf::Pitch;
+        app.press(Key::Levels);
+        app.press(Key::Full);
+        assert!(app.levels && app.full, "pitch levels play at full strength");
+        app.press(Key::Full);
+        app.levels_of = LevelsOf::Loudness;
+        app.press(Key::Full);
+        assert!(!app.levels);
+        assert!(said(&app).contains("16 Levels are off"));
+        // LEVELS keeps the scale Notes had, and leaves its page.
+        app.press(Key::Notes);
+        app.kept_scale = 0;
+        app.scale = Some(5);
+        app.press(Key::Levels);
+        assert_eq!(app.kept_scale, 5);
+        assert_ne!(app.screen, Screen::Notes);
+        assert!(!app.full, "loudness levels end Always Hard");
+        app.press(Key::Shift);
+        app.press(Key::Notes);
+        assert_eq!(
+            app.scale,
+            Some(5),
+            "SHIFT + NOTES comes back in the same scale"
+        );
+        assert_eq!(app.screen, Screen::Notes);
+    }
+
+    #[test]
+    fn latch_shows_and_rate_off_lets_go() {
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Repeat);
+        assert!(app.latch);
+        assert_eq!(app.screen, Screen::Repeat, "the latch is on its page");
+        app.press_pad(0, 100);
+        app.release_pad(0);
+        assert!(!app.latched.is_empty());
+        app.press(Key::Back);
+        let (what, _) = app.banner().expect("latched pads are named");
+        assert!(what.contains("latched"), "{what}");
+        // Rate turned to Off on the REPEAT page: as the REPEAT key, it lets go of them too.
+        app.screen = Screen::Repeat;
+        app.set_dial(0, 0.0);
+        assert!(app.repeat.is_none());
+        assert!(!app.latch && app.latched.is_empty());
+    }
+
+    #[test]
+    fn steps_pause_notes_and_say_so() {
+        let mut app = app();
+        app.press(Key::Notes);
+        app.press(Key::Open(Screen::Steps));
+        assert_eq!(app.pad_role(), PadRole::Steps);
+        let (what, _) = app.banner().unwrap();
+        assert!(what.starts_with("Steps"), "{what}");
     }
 }

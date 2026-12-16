@@ -33,6 +33,7 @@ pub enum Job {
         folder: PathBuf,
         name: String,
         origin: Origin,
+        to: Goes,
     },
     Analyse {
         sound: SoundId,
@@ -81,8 +82,14 @@ pub struct Export {
 /// Where a file brought in goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Goes {
-    /// Onto the next empty pad: one file on its own.
+    /// Onto the pad pressed next: one file on its own.
     Pad,
+    /// A take: onto the pad pressed next, or thrown away.
+    Take,
+    /// Saved as it sounds: onto the pad pressed next, played as it is.
+    Edit,
+    /// Onto this pad of the 128.
+    At(usize),
     /// Only into Sounds: one of many.
     Sounds,
     /// In place of a sound whose file went missing.
@@ -172,7 +179,8 @@ fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
             folder,
             name,
             origin,
-        } => Done::Added(Goes::Pad, keep(frames, rate, &folder, &name, origin)),
+            to,
+        } => Done::Added(to, keep(frames, rate, &folder, &name, origin, to)),
         Job::Analyse { sound, audio } => {
             let mono = audio.mono();
             Done::Analysed(
@@ -240,6 +248,7 @@ fn keep(
     folder: &Path,
     name: &str,
     origin: Origin,
+    to: Goes,
 ) -> Result<Added, String> {
     // A name that is also a file name: no slashes or colons from a sound's name.
     let name: String = name
@@ -256,7 +265,7 @@ fn keep(
         .map_err(|error| format!("{name} can't be saved: {error}"))?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     Ok(Added {
-        to: Goes::Pad,
+        to,
         origin,
         name: path
             .file_stem()

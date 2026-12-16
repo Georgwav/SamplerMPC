@@ -38,6 +38,35 @@ const ONE_EDIT: Duration = Duration::from_millis(900);
 const SAVE_AFTER: Duration = Duration::from_millis(700);
 const SAVE_RETRY: Duration = Duration::from_secs(10);
 const MOST_UNDO: usize = 200;
+/// Edits made by a press, not a turn: never joined with the one before.
+const STEPWISE: &[&str] = &[
+    "add",
+    "chop",
+    "clear row",
+    "copy",
+    "delete sequence",
+    "double",
+    "erase",
+    "find file",
+    "fix timing",
+    "fx",
+    "hit again",
+    "hits",
+    "layer",
+    "loop",
+    "mute",
+    "normalise",
+    "remove",
+    "rename",
+    "replace",
+    "reverse",
+    "sequence",
+    "sound",
+    "split",
+    "step",
+    "track mute",
+    "tracks",
+];
 const MESSAGE: Duration = Duration::from_secs(4);
 /// How long a knob you let go of stays yours before recorded moves take it back.
 const HOLD: Duration = Duration::from_millis(400);
@@ -332,7 +361,8 @@ pub struct App {
     outline: Option<Outline>,
     past: Vec<Project>,
     future: Vec<Project>,
-    last_edit: Option<(&'static str, Instant)>,
+    /// The last edit: what, on which pad and sequence, and when. Knob turns join it.
+    last_edit: Option<(&'static str, Selection, Instant)>,
     unsaved: Option<Instant>,
     /// The last save went wrong; it is tried again.
     save_failed: bool,
@@ -739,16 +769,21 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let same = self
-            .last_edit
-            .is_some_and(|(last, at)| last == what && now - at < ONE_EDIT);
+        // Only turns and drags join up: each press is its own step, and so is another pad.
+        let here = self.selection;
+        let same = !STEPWISE.contains(&what)
+            && self.last_edit.is_some_and(|(last, on, at)| {
+                last == what
+                    && (on.pad, on.sequence, on.layer) == (here.pad, here.sequence, here.layer)
+                    && now - at < ONE_EDIT
+            });
         if !same {
             self.past.push(before);
             if self.past.len() > MOST_UNDO {
                 self.past.remove(0);
             }
         }
-        self.last_edit = Some((what, now));
+        self.last_edit = Some((what, here, now));
         self.future.clear();
         self.sync();
         self.clamp_row();
@@ -2648,5 +2683,50 @@ mod swarm_tests {
         let popup = app.page().popup.unwrap();
         assert_eq!(popup.name, "Pad A01 level");
         assert_eq!(popup.value, "50%");
+    }
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::*;
+
+    fn app() -> App {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-undo-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: worker::Wake = Arc::new(|| {});
+        App::new(&home, None, 48_000, &wake)
+    }
+
+    #[test]
+    fn each_press_is_its_own_undo_step() {
+        let mut app = app();
+        app.select(0);
+        app.edit_pad("mute", |pad| pad.mute = true);
+        app.select(1);
+        app.edit_pad("mute", |pad| pad.mute = true);
+        app.undo(true);
+        assert!(app.pads()[0].mute);
+        assert!(!app.pads()[1].mute);
+        app.undo(true);
+        assert!(!app.pads()[0].mute);
+    }
+
+    #[test]
+    fn a_turn_joins_up_but_not_across_pads() {
+        let mut app = app();
+        app.select(0);
+        app.set_level(0.5);
+        app.set_level(0.4);
+        app.select(1);
+        app.set_level(0.3);
+        app.undo(true);
+        assert_eq!(app.pads()[0].level, 0.4);
+        app.undo(true);
+        assert_ne!(app.pads()[0].level, 0.4);
+        assert_ne!(app.pads()[0].level, 0.5);
     }
 }

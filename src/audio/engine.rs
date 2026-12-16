@@ -89,6 +89,9 @@ pub struct Hit {
 pub struct Pattern {
     pub hits: Vec<Hit>,
     pub length: u64,
+    /// Frames in a beat, or 0 if the beat is not even. A new tempo keeps the place in
+    /// the music, not in time, so a beat followed from outside never jumps.
+    pub beat: f64,
 }
 
 pub enum Command {
@@ -282,6 +285,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         pattern: Arc::new(Pattern {
             hits: Vec::new(),
             length: u64::from(rate),
+            beat: 0.0,
         }),
         voices: Vec::with_capacity(VOICES),
         cycle: [0; KIT],
@@ -437,8 +441,12 @@ impl Engine {
                 self.discard(Trash::Kit(old));
             }
             Command::Pattern(pattern) => {
+                let (old_beat, new_beat) = (self.pattern.beat, pattern.beat);
                 let old = std::mem::replace(&mut self.pattern, pattern);
                 self.discard(Trash::Pattern(old));
+                if old_beat > 0.0 && new_beat > 0.0 && old_beat != new_beat {
+                    self.position = (self.position as f64 * new_beat / old_beat).round() as u64;
+                }
                 // Carries on in time; nothing already played plays twice.
                 self.position %= self.pattern.length.max(1);
                 let position = self.position;
@@ -840,6 +848,7 @@ mod tests {
             remote.send(Command::Pattern(Arc::new(Pattern {
                 hits: vec![hit(0), hit(301), hit(999)],
                 length: 1000,
+                beat: 0.0,
             })));
             remote.send(Command::Play);
             let found: Vec<usize> = run(&mut engine, 2500, block)
@@ -966,10 +975,30 @@ mod tests {
                 chance: 100,
             }],
             length: 1000,
+            beat: 0.0,
         })));
         remote.send(Command::Play);
         let sound = run(&mut engine, 2000, 64);
         assert_eq!((sound[500], sound[1500] > 0.4), (0.0, true));
+    }
+
+    #[test]
+    fn a_new_tempo_keeps_the_place_in_the_beat() {
+        let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
+        let beats = |beat: f64| {
+            Arc::new(Pattern {
+                hits: Vec::new(),
+                length: (beat * 4.0) as u64,
+                beat,
+            })
+        };
+        remote.send(Command::Pattern(beats(1000.0)));
+        remote.send(Command::Play);
+        run(&mut engine, 1500, 100);
+        // A beat and a half in; twice as fast, it is still a beat and a half in.
+        remote.send(Command::Pattern(beats(500.0)));
+        run(&mut engine, 1, 1);
+        assert_eq!(remote.status.position.load(Relaxed), 751);
     }
 
     #[test]

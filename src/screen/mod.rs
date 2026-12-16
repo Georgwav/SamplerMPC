@@ -17,8 +17,8 @@ const EDGE: f32 = 44.0;
 const TOP: f32 = 112.0;
 const BOTTOM: f32 = 376.0;
 pub const ROWS: usize = 4;
-/// The zoom button in the top right corner.
-const ZOOM: [f32; 4] = [WIDTH - EDGE - 72.0, 18.0, 72.0, 72.0];
+/// The zoom button in the top right corner: wide enough to say what it does.
+const ZOOM: [f32; 4] = [WIDTH - EDGE - 232.0, 18.0, 232.0, 72.0];
 /// Where the three values start, down to the bottom.
 const DIALS_TOP: f32 = 452.0;
 
@@ -86,6 +86,7 @@ pub struct Strip {
 }
 
 struct Inks {
+    light: bool,
     back: Color,
     ink: Color,
     dim: Color,
@@ -101,6 +102,7 @@ fn inks(light: bool) -> Inks {
     let theme = if light { "light" } else { "dark" };
     let ink = |name: &str| rgb(design::color(&format!("os.{theme}.{name}")));
     Inks {
+        light,
         back: ink("background"),
         ink: ink("ink"),
         dim: ink("dim"),
@@ -109,11 +111,12 @@ fn inks(light: bool) -> Inks {
     }
 }
 
-/// The dials' own colours, the same lights as the rings round the knobs.
-fn dial_color(index: usize) -> Color {
-    rgb(design::color(
-        ["color.light.navy", "color.light.green", "color.light.red"][index % 3],
-    ))
+/// The dials' own colours: the knob rings' navy, green and red, in the screen's theme so they
+/// read on its background.
+fn dial_color(index: usize, light: bool) -> Color {
+    let theme = if light { "light" } else { "dark" };
+    let name = ["navy", "green", "accent"][index % 3];
+    rgb(design::color(&format!("os.{theme}.{name}")))
 }
 
 static TEXT: LazyLock<FontVec> = LazyLock::new(|| {
@@ -309,7 +312,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
         canvas.chevron((EDGE + 14.0, 52.0), 16.0, inks.ink);
         title_x += 50.0;
     }
-    canvas.text(&page.title, (title_x, 72.0), 58.0, inks.ink, 0.0, 660.0);
+    canvas.text(&page.title, (title_x, 72.0), 58.0, inks.ink, 0.0, 560.0);
     canvas.write(
         &DOTS,
         &page.note,
@@ -354,7 +357,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
             canvas.rounded(
                 [x, bar, room * share, thick],
                 thick / 2.0,
-                dial_color(index),
+                dial_color(index, inks.light),
                 None,
             );
         }
@@ -368,7 +371,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
                 knob * 2.0,
             ],
             knob,
-            dial_color(index),
+            dial_color(index, inks.light),
             None,
         );
         canvas.text(dial.name, (x, 552.0), 36.0, inks.dim, 0.0, room * 0.5);
@@ -385,28 +388,30 @@ pub fn draw(page: &Page) -> Vec<u8> {
     canvas.pixels.take()
 }
 
-/// The zoom button: corners pointing out to go close, in to come back.
+/// The zoom button: corners pointing in and a word, to open the touch screen over the whole
+/// view; corners pointing out once the camera is down over the screen.
 fn zoom(canvas: &mut Canvas, zoomed: bool, over: bool, inks: &Inks) {
-    let [x, y, w, h] = ZOOM;
+    let [x, y, _, h] = ZOOM;
+    canvas.rounded(ZOOM, 20.0, inks.line, None);
     if over {
-        canvas.rounded(ZOOM, 18.0, inks.line, None);
+        canvas.rounded(
+            [x + 2.0, y + 2.0, ZOOM[2] - 4.0, h - 4.0],
+            18.0,
+            inks.ink,
+            Some(3.0),
+        );
     }
-    canvas.rounded(
-        [x + 4.0, y + 4.0, w - 8.0, h - 8.0],
-        16.0,
-        inks.dim,
-        Some(3.0),
-    );
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (cx, cy) = (x + 42.0, y + h / 2.0);
     // Four corners: out at the edge pointing in to zoom in, near the middle pointing out to come back.
-    let (reach, way) = if zoomed { (6.0, 1.0) } else { (17.0, -1.0) };
-    let arm = 11.0;
+    let (reach, way) = if zoomed { (5.0, 1.0) } else { (14.0, -1.0) };
+    let arm = 9.0;
     for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let (px, py) = (cx + sx * reach, cy + sy * reach);
         let (ex, ey) = (px + sx * way * arm, py + sy * way * arm);
         canvas.rect(px.min(ex) - 2.0, py - 2.0, arm + 4.0, 4.0, inks.ink);
         canvas.rect(px - 2.0, py.min(ey) - 2.0, 4.0, arm + 4.0, inks.ink);
     }
+    canvas.text("Expand", (x + 76.0, cy + 13.0), 36.0, inks.ink, 0.0, 140.0);
 }
 
 fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {

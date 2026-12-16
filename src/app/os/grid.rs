@@ -1,8 +1,10 @@
 //! The Grid tab: the step grid of the sixteen pads, or the piano roll of one, and what painting on it does.
 
 use super::*;
+use crate::app::TIMINGS;
+use crate::project::model::PPQ;
 use crate::project::model::{Event, Sequence};
-use crate::screen::os::{Grid, Keys};
+use crate::screen::os::{Grid, GridTool, Keys};
 
 /// Keys of the piano roll the grid shows at once.
 pub(super) const KEYS: i8 = 16;
@@ -28,16 +30,51 @@ fn note_name(tune: i8) -> String {
 const GRID_STEPS: usize = 64;
 
 impl App {
+    /// Sixteenths in one beat: a dotted quarter in 6/8, 9/8 and 12/8.
+    pub(super) fn beat_steps(&self) -> usize {
+        match self.sequence().meter {
+            (beats, 8) if beats % 3 == 0 => 6,
+            (_, unit) => (16 / usize::from(unit).max(1)).max(1),
+        }
+    }
+
+    /// Ticks in one cell of the grid: the snap, or a sixteenth when hits are left as played.
+    pub(super) fn cell_ticks(&self) -> u32 {
+        if self.grid == 0 { STEP } else { self.grid }
+    }
+
+    /// Cells in one bar and in one beat.
+    fn bar_cells(&self) -> usize {
+        let (beats, unit) = self.sequence().meter;
+        let bar = u32::from(beats) * PPQ * 4 / u32::from(unit).max(1);
+        (bar / self.cell_ticks()).max(1) as usize
+    }
+
+    fn beat_cells(&self) -> usize {
+        (self.beat_steps() as u32 * STEP / self.cell_ticks()).max(1) as usize
+    }
+
     fn per_page(&self) -> usize {
-        let bar = self.bar_steps();
+        let bar = self.bar_cells();
         (GRID_STEPS / bar).max(1) * bar
+    }
+
+    /// Where the snap is in the row of choices the Grid tab shows.
+    fn snap_index(&self) -> usize {
+        TIMINGS
+            .iter()
+            .position(|(_, ticks)| *ticks == self.grid)
+            .unwrap_or(1)
     }
 
     /// What the Grid tab shows of `sequence`. The grid follows the playhead from page to page.
     pub(super) fn os_grid(&mut self, sequence: &Sequence) -> Grid {
-        let total = (sequence.ticks() / STEP).max(1) as usize;
+        let cell = self.cell_ticks();
+        let total = (sequence.ticks() / cell).max(1) as usize;
         let per = self.per_page();
-        let now = self.playing().then(|| self.step_now() % total);
+        let now = self
+            .playing()
+            .then(|| (self.step_now() as u32 * STEP / cell) as usize % total);
         // The grid follows the playhead from page to page.
         if let Some(now) = now {
             self.grid_from = now / per * per;
@@ -49,10 +86,16 @@ impl App {
         let steps = per.min(total - from);
         let first = self.bank * PADS_PER_BANK;
         let mut hits = vec![vec![0.0f32; steps]; PADS_PER_BANK];
+        let mut late = vec![vec![0.0f32; steps]; PADS_PER_BANK];
         let mut lane = vec![0.0f32; steps];
         let chosen_pad = self.selection.pad;
-        for event in &sequence.tracks[self.selection.track].events {
-            let (pad, step) = (usize::from(event.pad), (event.tick / STEP) as usize);
+        let events = &sequence.tracks[self.selection.track].events;
+        let pad_hits = events
+            .iter()
+            .filter(|event| usize::from(event.pad) == chosen_pad)
+            .count();
+        for event in events {
+            let (pad, step) = (usize::from(event.pad), (event.tick / cell) as usize);
             if !(from..from + steps).contains(&step) {
                 continue;
             }
@@ -71,8 +114,11 @@ impl App {
                     .then(|| pad - first),
             };
             if let Some(row) = row {
-                let cell = &mut hits[row][step - from];
-                *cell = cell.max(level);
+                let here = &mut hits[row][step - from];
+                if level >= *here {
+                    late[row][step - from] = (event.tick % cell) as f32 / cell as f32;
+                }
+                *here = here.max(level);
             }
         }
         let keys = self.os_notes.map(|low| Keys {
@@ -85,12 +131,16 @@ impl App {
             from,
             steps,
             total,
-            bar: self.bar_steps(),
-            beat: 4,
+            bar: self.bar_cells(),
+            beat: self.beat_cells(),
             hits,
             now,
             lane,
             keys,
+            late,
+            snap: self.snap_index(),
+            pad_hits,
+            can_double: matches!(sequence.length, Length::Bars(bars) if bars <= 32),
         }
     }
 
@@ -122,8 +172,15 @@ impl App {
                 self.play_tune(KEY_HELD + row, tune, 100);
             }
             Spot::Lane { .. } => self.set_velocity(hit, x, y),
+            Spot::Snap(index) => {
+                let (name, ticks) = TIMINGS[index.min(TIMINGS.len() - 1)];
+                self.grid = ticks;
+                self.grid_from = 0;
+                self.say(format!("The grid and recording snap to {name}"));
+            }
+            Spot::Tool(tool) => self.grid_tool(tool),
             Spot::Page(by) => {
-                let total = (self.sequence().ticks() / STEP).max(1) as i32;
+                let total = (self.sequence().ticks() / self.cell_ticks()).max(1) as i32;
                 let per = self.per_page() as i32;
                 let last = (total - 1) / per * per;
                 self.grid_from = (self.grid_from as i32 + by * per).clamp(0, last) as usize;
@@ -159,30 +216,32 @@ impl App {
     }
 
     pub(super) fn has_hit(&self, pad: usize, step: usize, tune: Option<i8>) -> bool {
+        let cell = self.cell_ticks();
         self.sequence().tracks[self.selection.track]
             .events
             .iter()
             .any(|event| {
                 usize::from(event.pad) == pad
-                    && (event.tick / STEP) as usize == step
+                    && (event.tick / cell) as usize == step
                     && tune.is_none_or(|tune| event.tune == tune)
             })
     }
 
     fn set_hit(&mut self, pad: usize, step: usize, tune: Option<i8>, on: bool) {
         let (track, pad, step) = (self.selection.track, pad as u8, step as u32);
+        let cell = self.cell_ticks();
         self.edit_sequence("paint", |sequence| {
             let events = &mut sequence.tracks[track].events;
             let here = |event: &Event| {
                 event.pad == pad
-                    && event.tick / STEP == step
+                    && event.tick / cell == step
                     && tune.is_none_or(|tune| event.tune == tune)
             };
             if !on {
                 events.retain(|event| !here(event));
             } else if !events.iter().any(here) {
                 events.push(Event {
-                    tick: step * STEP,
+                    tick: step * cell,
                     pad,
                     velocity: 100,
                     tune: tune.unwrap_or(0),
@@ -201,12 +260,101 @@ impl App {
         };
         let velocity = (hit.up(y) * 126.0).round() as u8 + 1;
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
+        // In the piano roll, only the notes shown.
+        let notes = self.os_notes;
+        let cell = self.cell_ticks();
+        let shown =
+            move |tune: i8| notes.is_none_or(|low| (low..low.saturating_add(KEYS)).contains(&tune));
         self.edit_sequence("velocity", |sequence| {
             for event in &mut sequence.tracks[track].events {
-                if event.pad == pad && (event.tick / STEP) as usize == step {
+                if event.pad == pad && (event.tick / cell) as usize == step && shown(event.tune) {
                     event.velocity = velocity;
                 }
             }
         });
+    }
+
+    /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
+    fn grid_tool(&mut self, tool: GridTool) {
+        let (track, pad) = (self.selection.track, self.selection.pad as u8);
+        let (cell, snap) = (self.cell_ticks(), self.grid);
+        let ticks = self.sequence().ticks().max(1);
+        let name = self.pad_name();
+        match tool {
+            GridTool::Clear => {
+                self.edit_sequence("clear row", |sequence| {
+                    sequence.tracks[track]
+                        .events
+                        .retain(|event| event.pad != pad);
+                });
+                self.say(format!("{name}'s hits are gone from this sequence"));
+            }
+            GridTool::Earlier | GridTool::Later => {
+                let by = if tool == GridTool::Later {
+                    cell
+                } else {
+                    ticks - cell % ticks
+                };
+                self.edit_sequence("nudge", |sequence| {
+                    for event in &mut sequence.tracks[track].events {
+                        if event.pad == pad {
+                            event.tick = (event.tick + by) % ticks;
+                        }
+                    }
+                });
+            }
+            GridTool::FixTiming if snap > 0 => {
+                self.edit_sequence("fix timing", |sequence| {
+                    let events = &mut sequence.tracks[track].events;
+                    for event in events.iter_mut().filter(|event| event.pad == pad) {
+                        event.tick = crate::project::pattern::quantize(event.tick, snap, ticks);
+                    }
+                    // Two hits pulled onto the same line become one, the harder one.
+                    events.sort_by_key(|event| {
+                        (event.pad, event.tune, event.tick, u8::MAX - event.velocity)
+                    });
+                    events.dedup_by_key(|event| (event.pad, event.tune, event.tick));
+                    events.sort_by_key(|event| event.tick);
+                });
+                self.say(format!("{name}'s hits are on the grid"));
+            }
+            GridTool::FixTiming => {}
+            GridTool::Double => {
+                let Length::Bars(bars) = self.sequence().length else {
+                    return;
+                };
+                if bars > 32 {
+                    return;
+                }
+                self.edit_sequence("double", |sequence| {
+                    for track in &mut sequence.tracks {
+                        let copies: Vec<Event> = track
+                            .events
+                            .iter()
+                            .filter(|event| event.tick < ticks)
+                            .map(|event| Event {
+                                tick: event.tick + ticks,
+                                ..*event
+                            })
+                            .collect();
+                        track.events.retain(|event| event.tick < ticks);
+                        track.events.extend(copies);
+                    }
+                    let moves: Vec<_> = sequence
+                        .moves
+                        .iter()
+                        .filter(|one| one.tick < ticks)
+                        .map(|one| crate::project::model::Move {
+                            tick: one.tick + ticks,
+                            ..*one
+                        })
+                        .collect();
+                    sequence.moves.retain(|one| one.tick < ticks);
+                    sequence.moves.extend(moves);
+                    sequence.length = Length::Bars(bars * 2);
+                });
+                self.say(format!("{} bars, playing what was there twice", bars * 2));
+            }
+        }
     }
 }

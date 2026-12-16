@@ -16,6 +16,8 @@ use crate::project::model::{LayerPick, PADS, PadMode};
 pub type Frame = [f32; 2];
 
 const VOICES: usize = 64;
+/// Room for voices that were made to give way, while they fade.
+const GIVING_WAY: usize = 16;
 /// Seconds a cut-off voice takes to fade, so it never clicks.
 const RELEASE: f32 = 0.008;
 const COMMANDS: usize = 1024;
@@ -47,6 +49,8 @@ pub struct KitPad {
     pub pick: LayerPick,
     pub mode: PadMode,
     pub choke: Option<u8>,
+    /// Played by hand while the sequence runs, it waits for the next beat.
+    pub snap: bool,
     pub level: f32,
     pub pan: f32,
     pub send: f32,
@@ -59,6 +63,7 @@ impl Default for KitPad {
             pick: LayerPick::default(),
             mode: PadMode::default(),
             choke: None,
+            snap: false,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -68,6 +73,9 @@ impl Default for KitPad {
 
 /// Every pad as the engine plays it.
 pub struct Kit(pub Vec<Option<KitPad>>);
+
+/// Level and pan for a hit played by hand rather than from a track.
+const LIVE: (f32, f32) = (1.0, 0.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
@@ -83,6 +91,10 @@ pub struct Hit {
     pub after: u64,
     /// Percent.
     pub chance: u8,
+    /// The level of the track it comes from, 0 to 1.
+    pub gain: f32,
+    /// The track's pan, added to the pad's own: -1 left to 1 right.
+    pub pan: f32,
 }
 
 /// One sequence laid out in frames, its hits in order.
@@ -155,6 +167,8 @@ pub struct Status {
     /// Frames since Play, or since the start.
     pub clock: AtomicU64,
     pub voices: AtomicU32,
+    /// The shared echo still has something to say.
+    pub ringing: AtomicBool,
     peaks: [AtomicU32; 2],
 }
 
@@ -221,6 +235,9 @@ pub struct Engine {
     /// The note the arpeggio played last, and whether it is on its way down.
     arp_last: Option<(u8, i8)>,
     arp_falling: bool,
+    /// Hits of pads that wait for the beat: pad, velocity, tuning, and whether
+    /// they were let go before it came.
+    waiting: Vec<(u8, u8, i8, bool)>,
     volume: f32,
     target_volume: f32,
 }
@@ -288,7 +305,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
             length: u64::from(rate),
             beat: 0.0,
         }),
-        voices: Vec::with_capacity(VOICES),
+        voices: Vec::with_capacity(VOICES + GIVING_WAY),
         cycle: [0; KIT],
         playing: false,
         position: 0,
@@ -308,6 +325,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         arp: Arp::Off,
         arp_last: None,
         arp_falling: false,
+        waiting: Vec::with_capacity(NOTES),
         volume: 1.0,
         target_volume: 1.0,
     };
@@ -327,7 +345,7 @@ impl Engine {
     pub fn process(&mut self, output: &mut [Frame]) {
         output.fill([0.0; 2]);
         // Leaves commands waiting rather than risk freeing memory here.
-        while self.trash.slots() > VOICES {
+        while self.trash.slots() > VOICES + GIVING_WAY {
             let Ok(command) = self.commands.pop() else {
                 break;
             };
@@ -338,6 +356,7 @@ impl Engine {
             let mut block = (output.len() - done).min(self.repeat_held());
             if self.playing {
                 block = block.min(self.start_due_hits());
+                block = block.min(self.start_waiting());
             }
             self.render(&mut output[done..done + block]);
             done += block;
@@ -371,6 +390,32 @@ impl Engine {
         self.status.position.store(self.position, Relaxed);
         self.status.clock.store(self.clock, Relaxed);
         self.status.voices.store(self.voices.len() as u32, Relaxed);
+        self.status.ringing.store(self.echo.ringing(), Relaxed);
+    }
+
+    /// Lets every sound go at once, while nothing can be heard anyway.
+    pub fn quiet(&mut self) {
+        while let Some(voice) = self.voices.pop() {
+            self.discard(Trash::Clip(voice.clip));
+        }
+        while let Some((clip, _)) = self.touches.pop() {
+            self.discard(Trash::Clip(clip));
+        }
+        self.status.voices.store(0, Relaxed);
+    }
+
+    /// Takes in everything sent while nothing could be heard, without playing any of it.
+    pub fn catch_up(&mut self) {
+        while self.trash.slots() > VOICES + GIVING_WAY {
+            let Ok(command) = self.commands.pop() else {
+                break;
+            };
+            match command {
+                Command::Hit { .. } => {}
+                Command::Preview(clip) | Command::Touch(clip) => self.discard(Trash::Clip(clip)),
+                other => self.apply(other),
+            }
+        }
     }
 
     fn touch(&mut self, output: &mut [Frame]) {
@@ -405,16 +450,41 @@ impl Engine {
             let next = self.arp_next();
             let (pad, velocity, tune) = self.notes.get(next).copied().unwrap_or(self.notes[0]);
             self.arp_last = Some((pad, tune));
-            self.hit(pad, velocity, tune, None);
+            self.hit(pad, velocity, tune, None, LIVE);
         } else if late == 0 {
             for pad in 0..PADS {
                 let (velocity, tune) = self.held[pad];
                 if velocity > 0 {
-                    self.hit(pad as u8, velocity, tune, None);
+                    self.hit(pad as u8, velocity, tune, None, LIVE);
                 }
             }
         }
         (self.repeat - late) as usize
+    }
+
+    /// Starts the hits waiting for the beat once it comes; returns the frames until it does.
+    fn start_waiting(&mut self) -> usize {
+        let beat = self.pattern.beat;
+        if self.waiting.is_empty() || beat < 1.0 {
+            return usize::MAX;
+        }
+        let into = self.position as f64 % beat;
+        if into >= 1.0 {
+            return ((beat - into).ceil() as usize).max(1);
+        }
+        let short = (beat / 4.0) as u64;
+        while let Some((pad, velocity, tune, let_go)) = self.waiting.pop() {
+            self.hit(pad, velocity, tune, None, LIVE);
+            // Let go before the beat: a held pad still sounds, for a sixteenth.
+            if let_go {
+                for voice in &mut self.voices {
+                    if voice.pad == pad && voice.tune == tune && voice.held && !voice.fading {
+                        voice.release_in = Some(short);
+                    }
+                }
+            }
+        }
+        beat.ceil() as usize
     }
 
     /// Starts everything that falls on this very frame; returns the frames until the next event.
@@ -429,7 +499,13 @@ impl Engine {
             }
             self.next_hit += 1;
             if self.clock >= hit.after && self.lucky(hit.chance) {
-                self.hit(hit.pad, hit.velocity, hit.tune, Some(hit.length));
+                self.hit(
+                    hit.pad,
+                    hit.velocity,
+                    hit.tune,
+                    Some(hit.length),
+                    (hit.gain, hit.pan),
+                );
             }
         }
         (self.pattern.length - self.position).max(1) as usize
@@ -475,11 +551,25 @@ impl Engine {
                         .partition_point(|note| (note.0, note.2) < (pad, tune));
                     self.notes.insert(at, (pad, velocity, tune));
                 }
-                if self.repeat == 0 {
-                    self.hit(pad, velocity, tune, None);
+                let snap = self
+                    .kit
+                    .0
+                    .get(usize::from(pad))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|sound| sound.snap);
+                if self.repeat == 0 && snap && self.playing && self.pattern.beat >= 1.0 {
+                    self.waiting.retain(|one| (one.0, one.2) != (pad, tune));
+                    if self.waiting.len() < NOTES {
+                        self.waiting.push((pad, velocity, tune, false));
+                    }
+                } else if self.repeat == 0 {
+                    self.hit(pad, velocity, tune, None, LIVE);
                 }
             }
             Command::Release { pad, tune } => {
+                for one in &mut self.waiting {
+                    one.3 |= (one.0, one.2) == (pad, tune);
+                }
                 self.notes.retain(|note| (note.0, note.2) != (pad, tune));
                 let still = self.notes.iter().find(|note| note.0 == pad);
                 if let Some(held) = self.held.get_mut(usize::from(pad)) {
@@ -502,6 +592,7 @@ impl Engine {
             }
             Command::Stop => {
                 self.playing = false;
+                self.waiting.clear();
                 for voice in &mut self.voices {
                     voice.fading |= voice.looped || voice.held;
                 }
@@ -546,10 +637,11 @@ impl Engine {
         }
     }
 
-    fn hit(&mut self, pad: u8, velocity: u8, tune: i8, length: Option<u64>) {
+    /// `track` is the level and pan of the track a sequenced hit comes from.
+    fn hit(&mut self, pad: u8, velocity: u8, tune: i8, length: Option<u64>, track: (f32, f32)) {
         let kit = Arc::clone(&self.kit);
         if let Some(Some(sound)) = kit.0.get(usize::from(pad)) {
-            self.start(pad, sound, velocity, tune, length);
+            self.start(pad, sound, velocity, tune, length, track);
         }
         if usize::from(pad) < PADS {
             let _ = self.reports.push(Report::Hit {
@@ -565,7 +657,15 @@ impl Engine {
         drop(kit);
     }
 
-    fn start(&mut self, pad: u8, sound: &KitPad, velocity: u8, tune: i8, length: Option<u64>) {
+    fn start(
+        &mut self,
+        pad: u8,
+        sound: &KitPad,
+        velocity: u8,
+        tune: i8,
+        length: Option<u64>,
+        (track_level, track_pan): (f32, f32),
+    ) {
         let mut was_looping = false;
         for voice in &mut self.voices {
             if voice.pad == pad {
@@ -590,7 +690,7 @@ impl Engine {
         let turn = usize::from(self.cycle[usize::from(pad)]);
         self.cycle[usize::from(pad)] = ((turn + 1) % sound.layers.len().max(1)) as u8;
         // Equal power, so a sound keeps its loudness as it moves across.
-        let angle = (sound.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+        let angle = ((sound.pan + track_pan).clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
         for (index, layer) in sound.layers.iter().enumerate() {
             let chosen = match sound.pick {
                 LayerPick::Velocity => (layer.velocity.0..=layer.velocity.1).contains(&velocity),
@@ -600,7 +700,7 @@ impl Engine {
                 continue;
             }
             self.make_room();
-            let level = sound.level * layer.gain * f32::from(velocity) / 127.0;
+            let level = sound.level * track_level * layer.gain * f32::from(velocity) / 127.0;
             let side = |share: f32| level * share * std::f32::consts::SQRT_2;
             self.voices.push(Voice {
                 clip: Arc::clone(&layer.clip),
@@ -662,10 +762,21 @@ impl Engine {
         self.luck % 100 < u32::from(chance)
     }
 
-    /// The oldest voice gives way once all are busy.
+    /// Once every voice is busy, the oldest one still sounding fades away to make room,
+    /// so it never stops with a click. Only if even the room for fading voices is full
+    /// does the one closest to silence stop at once.
     fn make_room(&mut self) {
-        if self.voices.len() == VOICES {
-            let old = self.voices.remove(0);
+        let sounding = self.voices.iter().filter(|voice| !voice.fading).count();
+        if sounding >= VOICES
+            && let Some(old) = self.voices.iter_mut().find(|voice| !voice.fading)
+        {
+            old.fading = true;
+        }
+        if self.voices.len() >= VOICES + GIVING_WAY {
+            let quietest = (0..self.voices.len())
+                .min_by(|&a, &b| self.voices[a].fade.total_cmp(&self.voices[b].fade))
+                .unwrap_or(0);
+            let old = self.voices.remove(quietest);
             self.discard(Trash::Clip(old.clip));
         }
     }
@@ -784,6 +895,7 @@ mod tests {
             pick: LayerPick::Velocity,
             mode,
             choke,
+            snap: false,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -869,6 +981,8 @@ mod tests {
             length: 10,
             after: 0,
             chance: 100,
+            gain: 1.0,
+            pan: 0.0,
         };
         for block in [1, 64, 128, 777, 4096] {
             let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
@@ -989,6 +1103,37 @@ mod tests {
     }
 
     #[test]
+    fn a_track_turned_down_and_panned_plays_its_hits_that_way() {
+        let both = |gain, pan| {
+            let (mut remote, mut engine) = with(vec![pad(100, PadMode::OneShot, None)]);
+            remote.send(Command::Pattern(Arc::new(Pattern {
+                hits: vec![Hit {
+                    frame: 0,
+                    pad: 0,
+                    velocity: 127,
+                    tune: 0,
+                    length: 10,
+                    after: 0,
+                    chance: 100,
+                    gain,
+                    pan,
+                }],
+                length: 1000,
+                beat: 0.0,
+            })));
+            remote.send(Command::Play);
+            let mut output = vec![[0.0; 2]; 50];
+            engine.process(&mut output);
+            output[20]
+        };
+        let [left, right] = both(1.0, 0.0);
+        let [half, _] = both(0.5, 0.0);
+        assert!((half - left * 0.5).abs() < 0.02, "{half} vs {left}");
+        let [hard_left, quiet] = both(1.0, -1.0);
+        assert!(hard_left > left && quiet.abs() < 1e-3 && (left - right).abs() < 1e-3);
+    }
+
+    #[test]
     fn a_hit_just_played_is_not_heard_twice() {
         let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
         remote.send(Command::Pattern(Arc::new(Pattern {
@@ -1000,6 +1145,8 @@ mod tests {
                 length: 1,
                 after: 900,
                 chance: 100,
+                gain: 1.0,
+                pan: 0.0,
             }],
             length: 1000,
             beat: 0.0,
@@ -1081,6 +1228,37 @@ mod tests {
     }
 
     #[test]
+    fn a_pad_set_to_the_beat_waits_for_it_while_the_sequence_plays() {
+        let snapped = pad(100, PadMode::OneShot, None).map(|pad| KitPad { snap: true, ..pad });
+        let (mut remote, mut engine) = with(vec![snapped]);
+        remote.send(Command::Pattern(Arc::new(Pattern {
+            hits: Vec::new(),
+            length: 4000,
+            beat: 1000.0,
+        })));
+        remote.send(Command::Play);
+        run(&mut engine, 300, 100);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        let sound = run(&mut engine, 800, 64);
+        // Silent until the beat at frame 1000, which is 700 frames on.
+        assert!(sound[..700].iter().all(|x| x.abs() < 1e-6));
+        assert!(sound[700] > 0.4);
+        // Stopped, it plays at once again.
+        remote.send(Command::Stop);
+        run(&mut engine, 200, 100);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        assert!(run(&mut engine, 10, 10)[0] > 0.4);
+    }
+
+    #[test]
     fn held_pads_repeat_on_the_grid_and_are_reported() {
         let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
         remote.send(Command::Repeat(300));
@@ -1115,5 +1293,60 @@ mod tests {
         });
         let sound = run(&mut engine, 1000, 128);
         assert!(sound[490] > 0.4 && sound[510] == 0.0);
+    }
+
+    #[test]
+    fn a_voice_made_to_give_way_fades_instead_of_clicking() {
+        let pads = (0..16)
+            .map(|_| pad(48_000, PadMode::OneShot, None))
+            .collect();
+        let (mut remote, mut engine) = with(pads);
+        // Different notes of a pad ring together, so this fills every voice.
+        for tune in 0..VOICES as i8 {
+            remote.send(Command::Hit {
+                pad: (tune % 16) as u8,
+                velocity: 2,
+                tune,
+            });
+        }
+        run(&mut engine, 128, 128);
+        assert_eq!(remote.status.voices.load(Relaxed) as usize, VOICES);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 2,
+            tune: -1,
+        });
+        let sound = run(&mut engine, 1000, 128);
+        let step = sound
+            .windows(2)
+            .map(|w| (w[0] - w[1]).abs())
+            .fold(0.0, f32::max);
+        // One quiet voice, 2/127 of 0.5, comes in; nothing drops away at once.
+        assert!(step < 0.01, "{step}");
+        assert_eq!(remote.status.voices.load(Relaxed) as usize, VOICES);
+    }
+
+    #[test]
+    fn what_is_sent_while_nothing_is_heard_is_taken_in_but_not_played() {
+        let (mut remote, mut engine) = with(vec![pad(100, PadMode::OneShot, None)]);
+        engine.catch_up();
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        remote.send(Command::Volume(0.5));
+        engine.catch_up();
+        assert!(run(&mut engine, 200, 128).iter().all(|x| *x == 0.0));
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        let sound = run(&mut engine, 200, 128);
+        // Plays now, and already on its way to the volume sent while it was quiet.
+        assert!(sound[0] > 0.3 && sound[0] < 0.49, "{}", sound[0]);
+        engine.quiet();
+        assert_eq!(remote.status.voices.load(Relaxed), 0);
     }
 }

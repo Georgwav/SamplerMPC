@@ -703,6 +703,7 @@ impl App {
         let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
         self.master.delay = (beat * 0.75) as usize;
         self.send(Command::Master(self.master));
+        self.keep_mix();
         let value = [self.master.filter, self.master.echo, self.master.crunch];
         self.turned_master(index.min(2), value[index.min(2)]);
         self.changed = true;

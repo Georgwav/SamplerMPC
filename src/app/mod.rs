@@ -25,8 +25,8 @@ use crate::audio::touch::{Touch, Touches};
 use crate::media::files::{self, Audio};
 use crate::media::kit;
 use crate::project::model::{
-    Event, Layer, Length, Move, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode, Project, Selection,
-    Sequence, Sound, SoundId, TrackKind,
+    Effect, EffectKind, Event, Layer, Length, Move, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode,
+    Project, Selection, Sequence, Sound, SoundId, TrackKind, WholeMix,
 };
 use crate::project::{pattern, store};
 
@@ -116,13 +116,14 @@ const REPEATS: [(&str, u32); 4] = [
     ("1/32", PPQ / 8),
     ("1/16 triplet", PPQ / 6),
 ];
-/// What recorded hits snap to; the first one means as played.
-const TIMINGS: [(&str, u32); 5] = [
-    ("as played", 0),
-    ("1/16", PPQ / 4),
+/// What the grid's cells and recorded hits snap to, coarse to fine, as the Grid tab
+/// shows them; the last one leaves hits as played.
+pub(crate) const TIMINGS: [(&str, u32); 5] = [
     ("1/8", PPQ / 2),
-    ("1/32", PPQ / 8),
+    ("1/16", PPQ / 4),
     ("1/16 triplet", PPQ / 6),
+    ("1/32", PPQ / 8),
+    ("as played", 0),
 ];
 const SWINGS: [f64; 5] = [0.5, 0.54, 0.58, 0.62, 0.66];
 
@@ -253,6 +254,8 @@ pub struct App {
     /// What each pad held down started: where it plays and which notes.
     held: HashMap<usize, (usize, Vec<i8>)>,
     sounding: HashMap<u8, (u32, u64)>,
+    /// Pads played over in this recording pass; their older hits are gone.
+    replaced: std::collections::HashSet<u8>,
     taps: Vec<Instant>,
     message: Option<(String, Instant)>,
     played: Option<(usize, Instant)>,
@@ -358,7 +361,7 @@ impl App {
             xy_held: Vec::new(),
             xy_from: None,
             auto: false,
-            click: false,
+            click: true,
             bank: 0,
             repeat: None,
             scale: None,
@@ -372,6 +375,7 @@ impl App {
             fresh: Vec::new(),
             held: HashMap::new(),
             sounding: HashMap::new(),
+            replaced: std::collections::HashSet::new(),
             taps: Vec::new(),
             message: message.map(|message| (message, Instant::now())),
             played: None,
@@ -391,7 +395,29 @@ impl App {
             typing_tempo: None,
         };
         app.sync();
+        app.mix_from_project();
         app
+    }
+
+    /// Sets the Whole Mix knobs to where this project left them.
+    pub(super) fn mix_from_project(&mut self) {
+        let mix = self.project.mix;
+        (self.master.filter, self.master.echo, self.master.crunch) =
+            (mix.filter, mix.echo, mix.crunch);
+        self.send(Command::Master(self.master));
+    }
+
+    /// The Whole Mix knobs were moved by hand: the project remembers where.
+    pub(super) fn keep_mix(&mut self) {
+        let mix = WholeMix {
+            filter: self.master.filter,
+            echo: self.master.echo,
+            crunch: self.master.crunch,
+        };
+        if self.project.mix != mix {
+            self.project.mix = mix;
+            self.touched();
+        }
     }
 
     // ---------- what is selected ----------
@@ -571,6 +597,11 @@ impl App {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn sequence_mut_for_test(&mut self) -> &mut Sequence {
+        &mut self.project.sequences[self.selection.sequence]
+    }
+
     fn edit_sequence(&mut self, what: &'static str, change: impl FnOnce(&mut Sequence)) {
         self.edit(what, |project, selection| {
             change(&mut project.sequences[selection.sequence])
@@ -594,7 +625,10 @@ impl App {
             });
             return;
         };
+        // Undo is for edits; the Whole Mix knobs stay where they are.
+        let mix = self.project.mix;
         to.push(std::mem::replace(&mut self.project, project));
+        self.project.mix = mix;
         self.last_edit = None;
         self.selection.sequence = self
             .selection
@@ -620,10 +654,23 @@ impl App {
         let mut wanted = HashSet::new();
         let mut jobs = Vec::new();
         let mut kit: Vec<Option<KitPad>> = Vec::with_capacity(PADS + 2);
+        // A pad's echo repeats in dotted eighths of this tempo, like the shared one.
+        let echo_time = (60.0 / self.sequence().tempo * 0.75) as f32;
         for (index, pad) in self.pads().to_vec().iter().enumerate() {
             let mut layers = Vec::new();
+            let inserts: Vec<Effect> = pad
+                .inserts
+                .iter()
+                .map(|effect| match effect.kind {
+                    EffectKind::Echo => Effect {
+                        params: [echo_time, effect.params[1], effect.params[2]],
+                        ..effect.clone()
+                    },
+                    _ => effect.clone(),
+                })
+                .collect();
             for (number, layer) in pad.layers.iter().enumerate() {
-                let key = serde_json::to_string(&(layer, &pad.inserts)).unwrap_or_default();
+                let key = serde_json::to_string(&(layer, &inserts)).unwrap_or_default();
                 if let Some(clip) = self.clips.get(&key) {
                     self.last.insert((index, number), Arc::clone(clip));
                 } else if let Some(audio) = self.audio.get(&layer.sound) {
@@ -632,7 +679,7 @@ impl App {
                             key: key.clone(),
                             audio: Arc::clone(audio),
                             layer: layer.clone(),
-                            inserts: pad.inserts.clone(),
+                            inserts: inserts.clone(),
                             rate: self.rate,
                         });
                     }
@@ -663,6 +710,7 @@ impl App {
                 pick: pad.pick,
                 mode: pad.mode,
                 choke: pad.choke,
+                snap: pad.snap,
                 level: if pad.mute || self.solo.is_some_and(|solo| solo != index) {
                     0.0
                 } else {
@@ -721,9 +769,13 @@ impl App {
         });
         self.send(Command::Repeat(repeat.round() as u64));
         self.send(Command::Arp(self.arpeggio()));
-        // A dotted eighth, the echo that sits best in a groove.
+        self.send(Command::EchoTime(self.echo_time()));
+    }
+
+    /// A dotted eighth, the echo that sits best in a groove.
+    pub(super) fn echo_time(&self) -> usize {
         let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
-        self.send(Command::EchoTime((beat * 0.75) as usize));
+        (beat * 0.75) as usize
     }
 
     /// With Notes and Repeat both on, held notes play one after another.
@@ -829,7 +881,9 @@ impl App {
                     return false;
                 }
                 let ticks = self.sequence().ticks();
-                let played = (position as f64 / per_tick).round() as u32;
+                // Swing is added again when it plays, so the hit is kept where it sits unswung.
+                let played = pattern::unswung(position as f64 / per_tick, self.sequence().swing)
+                    .round() as u32;
                 let event = Event {
                     tick: pattern::quantize(played, self.grid, ticks),
                     pad,
@@ -842,9 +896,14 @@ impl App {
                 let half = (f64::from(ticks) * per_tick / 2.0) as u64;
                 self.fresh.push((event, clock + half));
                 self.sounding.insert(pad, (event.tick, clock));
+                // Recording, not overdubbing, plays a pad over: its old hits make way.
+                let fresh_pad = self.recording == Recording::On && self.replaced.insert(pad);
                 let track = &mut self.project.sequences[self.selection.sequence].tracks
                     [self.selection.track];
                 track.events.retain(|old| {
+                    if fresh_pad && old.pad == pad {
+                        return false;
+                    }
                     (old.tick, old.pad, old.tune) != (event.tick, event.pad, event.tune)
                 });
                 track.events.push(event);
@@ -1054,15 +1113,13 @@ impl App {
         self.held.insert(pad, (index, tunes));
     }
 
-    /// Armed, the first thing played starts the recording: this track starts over, and it plays.
+    /// Armed, the first thing played starts the recording, and it plays.
+    /// Only the pads played over lose their old hits; the rest of the beat stays.
     fn start_armed(&mut self) {
         if self.recording == Recording::Armed {
             self.recording = Recording::On;
             self.start_pass();
             self.past_record();
-            self.project.sequences[self.selection.sequence].tracks[self.selection.track]
-                .events
-                .clear();
             self.send_pattern();
             self.send(Command::Play);
         }
@@ -1126,6 +1183,7 @@ impl App {
     fn set_master(&mut self, filter: f32, echo: f32) {
         (self.master.filter, self.master.echo) = (filter, echo);
         self.send(Command::Master(self.master));
+        self.keep_mix();
         self.turned_master(0, filter);
         self.turned_master(1, echo);
         self.changed = true;
@@ -1436,6 +1494,7 @@ impl App {
 
     /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.
     fn start_pass(&mut self) {
+        self.replaced.clear();
         let seconds = self.sequence().seconds().max(0.1);
         let now = Instant::now();
         self.record_pass = Some((now, now + Duration::from_secs_f64(seconds)));

@@ -21,6 +21,29 @@ pub struct Grid {
     pub lane: Vec<f32>,
     /// Shown as notes of the selected pad instead of the sixteen pads.
     pub keys: Option<Keys>,
+    /// How far after the start of its cell each hit was played, 0 to 1.
+    pub late: Vec<Vec<f32>>,
+    /// What the cells and recorded hits snap to, by its place in SNAP_NAMES.
+    pub snap: usize,
+    /// How many hits the selected pad has in the whole sequence.
+    pub pad_hits: usize,
+    /// Whether the sequence can be doubled: whole bars, 32 or fewer.
+    pub can_double: bool,
+}
+
+/// What the cells and recorded hits snap to, coarse to fine; the last one leaves them as played.
+pub const SNAP_NAMES: [&str; 5] = ["1/8", "1/16", "1/16T", "1/32", "Off"];
+
+/// The keys of the edit row, for the selected pad's hits or the whole sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridTool {
+    Clear,
+    Earlier,
+    Later,
+    /// Moves the hits onto the snap.
+    FixTiming,
+    /// Twice as long, playing what is there twice.
+    Double,
 }
 
 /// The piano roll: the selected pad's sound at sixteen pitches.
@@ -37,15 +60,18 @@ pub struct Keys {
 /// The row of keys above the grid: a caption over each group, as on the Main tab.
 const HEAD: f32 = 52.0;
 const KEY: f32 = 34.0;
+/// The edit row under it: the snap, then keys for the selected pad's hits.
+const TOOLS: f32 = 30.0;
 
 pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let grid = &view.grid;
     let names = (w * 0.15).clamp(110.0, 160.0);
     let keys = grid.keys.as_ref();
     head(ui, view, [x, y, w]);
+    tools(ui, view, [x, y + HEAD + 8.0, w]);
     let lane = (h * 0.16).clamp(48.0, 84.0);
-    let top = y + HEAD + 10.0;
-    let tall = h - HEAD - 10.0 - lane - 10.0;
+    let top = y + HEAD + 8.0 + TOOLS + 10.0;
+    let tall = h - (top - y) - lane - 10.0;
     let row = tall / 16.0;
     let cells = [x + names, top, w - names, tall];
     let step_w = cells[2] / grid.steps.max(1) as f32;
@@ -62,11 +88,13 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             mix(ui.inks.back, ui.inks.accent, 0.3),
         );
     }
+    let light = ui.inks.light;
     let row_color = |index: usize| {
         pad_color(
             keys.map_or(view.pads.get(index).map_or(0, |pad| pad.color), |keys| {
                 keys.color
             }),
+            light,
         )
     };
     for (index, hits) in grid.hits.iter().enumerate().take(16) {
@@ -129,8 +157,12 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             );
             ui.text(&label, x + 18.0, base, size, ink, 0.0, names - 48.0);
             // A muted pad says so where its play mark goes.
+            // A muted pad says so where its play mark goes; otherwise the key that plays it.
             if pad.mute && !over {
                 ui.text("M", x + names - 22.0, base, size * 0.9, ink, 0.5, 14.0);
+            } else if !over && let Some((_, key)) = crate::keys::PADS.get(index) {
+                let dim = if chosen { ink } else { ui.inks.dim };
+                ui.text(key, x + names - 22.0, base, size * 0.9, dim, 0.5, 14.0);
             }
             ui.hit(name_rect, Spot::Row(index));
             (false, ink)
@@ -152,9 +184,19 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             );
         }
         let muted = keys.is_none() && view.pads[index].mute;
+        let lates = grid.late.get(index);
         for (step, level) in hits.iter().enumerate() {
             let sx = cells[0] + step as f32 * step_w;
-            let cell = [sx + 1.5, ry + 1.5, step_w - 3.0, row - 3.0];
+            let mut cell = [sx + 1.5, ry + 1.5, step_w - 3.0, row - 3.0];
+            // A hit played after the line sits later in its cell, so its timing shows.
+            if *level > 0.0 {
+                let late = lates
+                    .and_then(|late| late.get(step))
+                    .copied()
+                    .unwrap_or(0.0);
+                let by = (step_w - 3.0) * 0.5 * late;
+                cell = [cell[0] + by, cell[1], cell[2] - by, cell[3]];
+            }
             let fill = if *level > 0.0 {
                 if muted {
                     ui.inks.dim
@@ -291,9 +333,74 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
             let each = ((end - left) / 8.0 - 4.0).clamp(16.0, KEY);
             for bank in 0..8 {
                 let rect = [left + bank as f32 * (each + 4.0), top, each, KEY];
-                let name = char::from(b'A' + bank as u8).to_string();
-                ui.button(rect, &name, bank == view.bank, Spot::Bank(bank));
+                ui.bank_key(rect, bank, view);
             }
+        }
+    }
+}
+
+/// The edit row: the snap as a row of choices, then keys that change the selected pad's hits.
+/// A key that can't do anything right now is drawn faint.
+fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
+    let grid = &view.grid;
+    let h = TOOLS;
+    let size = 13.0;
+    let base = y + h / 2.0 + size * 0.36;
+    ui.text("Snap", x, base, size, ui.inks.dim, 0.0, 44.0);
+    let each = if w < 720.0 { 40.0 } else { 52.0 };
+    let mut left = x + 44.0;
+    for (index, name) in SNAP_NAMES.iter().enumerate() {
+        let rect = [left, y, each - 4.0, h];
+        let on = index == grid.snap;
+        let ink = ui.face(rect, on);
+        ui.label(name, rect, size, ink);
+        if !on {
+            ui.hit(rect, Spot::Snap(index));
+        }
+        left += each;
+    }
+    left += GAP;
+    let has = grid.pad_hits > 0;
+    let keys: [(&str, bool, GridTool); 5] = [
+        ("Clear", has, GridTool::Clear),
+        ("< Earlier", has, GridTool::Earlier),
+        ("Later >", has, GridTool::Later),
+        (
+            "Fix timing",
+            has && grid.snap + 1 < SNAP_NAMES.len(),
+            GridTool::FixTiming,
+        ),
+        ("Double", grid.can_double, GridTool::Double),
+    ];
+    // The pad's name says whose hits the first four keys change.
+    let whose = if view.chosen.name.is_empty() {
+        format!("{}:", view.chosen.label)
+    } else {
+        format!("{}:", view.chosen.name)
+    };
+    let named = (w * 0.12).clamp(70.0, 120.0);
+    let room = x + w - left - named;
+    let wide = (room / 5.0).min(110.0);
+    let start = x + w - wide * 5.0;
+    ui.text(
+        &whose,
+        start - named,
+        base,
+        size,
+        ui.inks.dim,
+        0.0,
+        named - 8.0,
+    );
+    for (index, (name, enabled, tool)) in keys.into_iter().enumerate() {
+        let rect = [start + index as f32 * wide, y, wide - 4.0, h];
+        if enabled {
+            let ink = ui.face(rect, false);
+            ui.label(name, rect, size, ink);
+            ui.hit(rect, Spot::Tool(tool));
+        } else {
+            let faint = mix(ui.inks.line, ui.inks.back, 0.4);
+            ui.outline(rect, 12.0, faint, 2.0);
+            ui.label(name, rect, size, mix(ui.inks.dim, ui.inks.back, 0.5));
         }
     }
 }
@@ -301,18 +408,18 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
 /// Pads or Notes as two halves of one key: the half shown is filled in, the other one switches.
 fn switch(ui: &mut Ui, rect: [f32; 4], notes: bool) {
     let [x, y, w, h] = rect;
-    ui.outline(rect, 12.0, ui.inks.line, 2.0);
+    ui.outline(rect, RADIUS.medium, ui.inks.line, 2.0);
     let half = w / 2.0;
     for (index, name) in ["Pads", "Notes"].into_iter().enumerate() {
         let side = [x + half * index as f32, y, half, h];
         let on = (index == 1) == notes;
         let inner = [side[0] + 3.0, y + 3.0, half - 6.0, h - 6.0];
         let ink = if on {
-            ui.fill(inner, 9.0, ui.inks.ink);
+            ui.fill(inner, RADIUS.medium - 3.0, ui.inks.ink);
             ui.inks.back
         } else {
             if ui.over(side) {
-                ui.fill(inner, 9.0, ui.inks.line);
+                ui.fill(inner, RADIUS.medium - 3.0, ui.inks.line);
             }
             ui.hit(side, Spot::Notes);
             ui.inks.ink
@@ -344,7 +451,7 @@ fn step_key(ui: &mut Ui, rect: [f32; 4], words: &str, enabled: bool, spot: Spot)
         ui.button(rect, words, false, spot);
     } else {
         let faint = mix(ui.inks.line, ui.inks.back, 0.4);
-        ui.outline(rect, 12.0, faint, 2.0);
+        ui.outline(rect, RADIUS.medium, faint, 2.0);
         ui.label(words, rect, 15.0, mix(ui.inks.dim, ui.inks.back, 0.5));
     }
 }
@@ -355,7 +462,7 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
     let grid = &view.grid;
     let [lx, ly, lw, lh] = lane;
     let step_w = lw / grid.steps.max(1) as f32;
-    ui.outline(lane, 8.0, ui.inks.line, 1.5);
+    ui.outline(lane, RADIUS.medium, ui.inks.line, 1.5);
     ui.caption("HOW HARD", x, ly + 14.0, names - 12.0);
     ui.text(
         &view.chosen.label,
@@ -366,10 +473,13 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
         0.0,
         names - 12.0,
     );
-    let color = pad_color(match &grid.keys {
-        Some(keys) => keys.color,
-        None => view.pad.map_or(0, |pad| view.pads[pad].color),
-    });
+    let color = pad_color(
+        match &grid.keys {
+            Some(keys) => keys.color,
+            None => view.pad.map_or(0, |pad| view.pads[pad].color),
+        },
+        ui.inks.light,
+    );
     let spot = Spot::Lane {
         from: grid.from,
         steps: grid.steps,

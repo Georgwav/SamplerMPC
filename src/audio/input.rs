@@ -1,14 +1,16 @@
 //! The way in from a microphone or an instrument.
 
-use std::sync::mpsc::{Receiver, channel};
-
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rtrb::{Consumer, RingBuffer};
 
 use super::engine::Frame;
 
+/// Seconds of sound kept for the app to collect.
+const KEPT: u32 = 4;
+
 pub struct Input {
     pub rate: u32,
-    sound: Receiver<Vec<Frame>>,
+    sound: Consumer<Frame>,
     _stream: cpal::Stream,
 }
 
@@ -20,10 +22,12 @@ impl Input {
             .ok_or_else(none)?;
         let config = device.default_input_config().map_err(|_| none())?.config();
         let (rate, channels) = (config.sample_rate, usize::from(config.channels).max(1));
-        let (send, sound) = channel();
+        // A ring, so the sound thread never waits on memory and never drops out.
+        let (mut send, sound) = RingBuffer::new((rate * KEPT) as usize);
         let take = move |data: &[f32], _: &cpal::InputCallbackInfo| {
-            let frame = |all: &[f32]| [all[0], *all.get(1).unwrap_or(&all[0])];
-            let _ = send.send(data.chunks_exact(channels).map(frame).collect());
+            for all in data.chunks_exact(channels) {
+                let _ = send.push([all[0], *all.get(1).unwrap_or(&all[0])]);
+            }
         };
         let stream = device
             .build_input_stream(config, take, |_| {}, None)
@@ -37,7 +41,7 @@ impl Input {
     }
 
     /// Everything heard since the last call.
-    pub fn take(&self) -> Vec<Frame> {
-        self.sound.try_iter().flatten().collect()
+    pub fn take(&mut self) -> Vec<Frame> {
+        std::iter::from_fn(|| self.sound.pop().ok()).collect()
     }
 }

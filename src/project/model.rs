@@ -32,6 +32,29 @@ pub struct Project {
     pub programs: BTreeMap<ProgramId, Program>,
     pub sequences: Vec<Sequence>,
     pub song: Vec<SongStep>,
+    /// Where the Whole Mix knobs rest, so a project opens sounding as it was left.
+    #[serde(default)]
+    pub mix: WholeMix,
+}
+
+/// The live effects on everything: filter, echo and crunch.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WholeMix {
+    /// Below a half it closes from the top, above a half from the bottom.
+    pub filter: f32,
+    pub echo: f32,
+    pub crunch: f32,
+}
+
+impl Default for WholeMix {
+    fn default() -> Self {
+        Self {
+            filter: 0.5,
+            echo: 0.0,
+            crunch: 0.0,
+        }
+    }
 }
 
 impl Project {
@@ -63,6 +86,7 @@ impl Project {
                 moves: Vec::new(),
             }],
             song: Vec::new(),
+            mix: WholeMix::default(),
         }
     }
 

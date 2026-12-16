@@ -64,6 +64,11 @@ fn tone(light: vec3f) -> vec3f {
   return vec4f(curved + grain / 400.0, 1.0);
 }
 
+/// The newest picture, weighed into the average by the blend.
+@fragment fn keep(in: Page) -> @location(0) vec4f {
+  return textureLoad(image, vec2i(in.clip.xy), 0);
+}
+
 /// The full-window screen, pixel for pixel.
 @fragment fn panel(in: Page) -> @location(0) vec4f {
   return vec4f(textureLoad(image, vec2i(in.clip.xy), 0).rgb, 1.0);

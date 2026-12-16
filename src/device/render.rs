@@ -17,6 +17,9 @@ const TABLE_SIZE: u32 = 4096;
 const SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = 2048;
 const BLOOM_LEVELS: u32 = 5;
+/// How many pictures a still view is refined over: each one a fraction of a pixel aside, its soft
+/// shadow sampled afresh, all of them averaged, so fine detail stops shimmering.
+pub const REFINE: u32 = 16;
 static SIGNATURE: &[u8] = include_bytes!("../../assets/device/signature.png");
 
 /// One part of the device as it is right now.
@@ -66,6 +69,9 @@ struct Targets {
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
     flat: wgpu::TextureView,
+    /// The pictures of a still view, averaged.
+    history: wgpu::TextureView,
+    keep: wgpu::BindGroup,
     bloom: Vec<wgpu::TextureView>,
     shrink: Vec<wgpu::BindGroup>,
     grow: Vec<wgpu::BindGroup>,
@@ -95,6 +101,10 @@ pub struct Renderer {
     shrink: wgpu::RenderPipeline,
     grow: wgpu::RenderPipeline,
     finish: wgpu::RenderPipeline,
+    keep: wgpu::RenderPipeline,
+    /// How many pictures in a row have shown the same thing, and what that was.
+    still: u32,
+    last: Vec<u8>,
     /// The full-window screen, drawn instead of the device while it is open.
     panel_pipeline: wgpu::RenderPipeline,
     panel: Option<((u32, u32), wgpu::Texture, wgpu::BindGroup)>,
@@ -433,6 +443,22 @@ impl Renderer {
             targets: &[(output, None)],
             ..page
         });
+        let mix = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Constant,
+            dst_factor: wgpu::BlendFactor::OneMinusConstant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let keep = pipeline(Spec {
+            fragment: Some("keep"),
+            targets: &[(
+                HDR,
+                Some(wgpu::BlendState {
+                    color: mix,
+                    alpha: mix,
+                }),
+            )],
+            ..page
+        });
         let panel_pipeline = pipeline(Spec {
             fragment: Some("panel"),
             targets: &[(output, None)],
@@ -465,6 +491,9 @@ impl Renderer {
             shrink,
             grow,
             finish,
+            keep,
+            still: 0,
+            last: Vec::new(),
             panel_pipeline,
             panel: None,
             targets: None,
@@ -476,8 +505,15 @@ impl Renderer {
     }
 
     /// Shows a new picture on the device's screen, as straight RGBA.
-    pub fn show(&self, pixels: &[u8]) {
+    pub fn show(&mut self, pixels: &[u8]) {
         upload(&self.queue, &self.screen, 0, SCREEN, pixels);
+        self.still = 0;
+        self.last.clear();
+    }
+
+    /// Whether the last picture was of a still view that further pictures would still refine.
+    pub fn refining(&self) -> bool {
+        self.still < REFINE && !self.last.is_empty()
     }
 
     /// Shows a new full-window screen, as straight RGBA the size of the window.
@@ -541,15 +577,37 @@ impl Renderer {
         {
             self.targets = Some(self.targets_for(size));
         }
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        let view = pose.matrix(aspect);
+        let mut seen = bytemuck::bytes_of(&view).to_vec();
+        seen.extend_from_slice(bytemuck::cast_slice(parts));
+        seen.extend_from_slice(bytemuck::bytes_of(&place.world));
+        if seen == self.last {
+            self.still = (self.still + 1).min(REFINE);
+        } else {
+            self.still = 0;
+            self.last = seen;
+        }
+        // Each refining picture a fraction of a pixel aside, spread evenly over the pixel.
+        let aside = if self.still == 0 {
+            Vec3::ZERO
+        } else {
+            Vec3::new(
+                (halton(self.still, 2) - 0.5) * 2.0 / size.0 as f32,
+                (halton(self.still, 3) - 0.5) * 2.0 / size.1.max(1) as f32,
+                0.0,
+            )
+        };
         let Some(targets) = &self.targets else { return };
         let reach = 0.2 + 0.08 * place.lifted;
         let middle = place.world.transform_point3(place.centre);
         let light = directx::orthographic(-reach, reach, -reach, reach, 0.1, 1.4)
             * look_at_mat4(middle + SUN, middle, Vec3::Y);
         let scene = Scene {
-            view: pose.matrix(size.0 as f32 / size.1.max(1) as f32),
+            view: Mat4::from_translation(aside) * view,
             light,
-            eye: pose.eye.extend(1.0),
+            // w: which refining picture this is, so each samples the soft shadow afresh.
+            eye: pose.eye.extend(self.still as f32),
             sun: SUN.normalize().extend(design::number("studio.keyLight")),
             device: Mat4::from_translation(-place.centre) * place.world.inverse(),
             half_size: (place.size / 2.0).extend((4.0 + 10.0 * place.lifted) / SHADOW_SIZE as f32),
@@ -579,6 +637,19 @@ impl Renderer {
             pass.draw(0..4, 0..1);
             pass.set_pipeline(&self.overlay);
             self.mesh(&mut pass, |index| index == self.signature);
+        }
+        {
+            // A moving view shows only its latest picture; a still one, the average so far.
+            let mut pass = pass(&mut encoder, &[(&targets.history, None, false)], None);
+            pass.set_pipeline(&self.keep);
+            pass.set_bind_group(0, &targets.keep, &[]);
+            pass.set_blend_constant(wgpu::Color {
+                r: 1.0 / f64::from(self.still + 1),
+                g: 1.0 / f64::from(self.still + 1),
+                b: 1.0 / f64::from(self.still + 1),
+                a: 1.0 / f64::from(self.still + 1),
+            });
+            pass.draw(0..3, 0..1);
         }
         let mut page = |pipeline, group, to, clear| {
             let mut pass = pass(&mut encoder, &[(to, None, clear)], None);
@@ -625,6 +696,7 @@ impl Renderer {
             target(&self.device, size, format, samples, 1).create_view(&Default::default())
         };
         let flat = view(size, HDR, 1);
+        let history = view(size, HDR, 1);
         let bloom: Vec<_> = (1..=BLOOM_LEVELS)
             .map(|level| view(((size.0 >> level).max(1), (size.1 >> level).max(1)), HDR, 1))
             .collect();
@@ -643,13 +715,15 @@ impl Renderer {
             size,
             color: view(size, HDR, SAMPLES),
             depth: view(size, DEPTH, SAMPLES),
-            shrink: std::iter::once(&flat)
+            shrink: std::iter::once(&history)
                 .chain(&bloom)
                 .map(|from| group(from, from))
                 .collect(),
             grow: bloom.iter().map(|from| group(from, from)).collect(),
-            finish: group(&flat, &bloom[0]),
+            finish: group(&history, &bloom[0]),
+            keep: group(&flat, &flat),
             flat,
+            history,
             bloom,
         }
     }
@@ -977,6 +1051,17 @@ fn post_source() -> String {
         design::number("studio.contrast"),
         include_str!("post.wgsl")
     )
+}
+
+/// The `index`th number of the Halton sequence in this base: evenly spread over 0 to 1.
+fn halton(mut index: u32, base: u32) -> f32 {
+    let (mut result, mut part) = (0.0, 1.0);
+    while index > 0 {
+        part /= base as f32;
+        result += part * (index % base) as f32;
+        index /= base;
+    }
+    result
 }
 
 /// A GPU to draw with, matched to a window's surface if there is one.

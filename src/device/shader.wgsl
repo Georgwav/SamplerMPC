@@ -119,7 +119,7 @@ fn sunlight(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
   let at = scene.light * vec4f(world + normal * 0.0005, 1.0);
   let uv = at.xy * vec2f(0.5, -0.5) + 0.5;
   if (any(abs(at.xy) > vec2f(0.99))) { return 1.0; }
-  let turn = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) * 2.0 * PI;
+  let turn = (fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) + scene.eye.w * 0.618034) * 2.0 * PI;
   var lit = 0.0;
   for (var index = 0; index < 12; index++) {
     let angle = f32(index) * 2.39996323 + turn;

@@ -126,7 +126,7 @@ fn header(ui: &mut Ui, sample: &Sample, [x, y, w]: [f32; 3]) {
         ("Reverse", sample.reverse, Spot::Reverse, 112.0),
         ("Normalise", sample.normalize, Spot::Normalize, 124.0),
     ] {
-        switch(ui, [right - wide, y + 4.0, wide, 38.0], words, on, spot);
+        ui.toggle([right - wide, y + 4.0, wide, 38.0], words, on, spot);
         right -= wide + 8.0;
     }
     ui.button(
@@ -154,13 +154,10 @@ fn header(ui: &mut Ui, sample: &Sample, [x, y, w]: [f32; 3]) {
         );
     } else {
         // Nothing to zoom out of: shown, but faint.
-        let rect = [right - 38.0, y + 4.0, 38.0, 38.0];
-        ui.outline(rect, 10.0, ui.inks.line, 1.5);
-        ui.text("-", rect[0] + 19.0, y + 28.0, 15.0, ui.inks.line, 0.5, 30.0);
+        ui.off_key([right - 38.0, y + 4.0, 38.0, 38.0], "-");
     }
     right -= 38.0 + 8.0;
-    switch(
-        ui,
+    ui.toggle(
         [right - 92.0, y + 4.0, 92.0, 38.0],
         "Snap",
         sample.snap,
@@ -234,24 +231,6 @@ fn play_button(ui: &mut Ui, rect: [f32; 4]) {
     triangle(ui, cx, cy, 7.0, ink);
     ui.text("Play", bx + 38.0, cy + 15.0 * 0.36, 15.0, ink, 0.0, 50.0);
     ui.hit(rect, Spot::Preview);
-}
-
-/// A key that stays on or off: a small light at its left says which, like the device's keys.
-fn switch(ui: &mut Ui, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
-    let ink = ui.face(rect, false);
-    let [bx, by, bw, bh] = rect;
-    let light = if on { ui.inks.accent } else { ui.inks.line };
-    ui.fill([bx + 14.0, by + bh / 2.0 - 4.0, 8.0, 8.0], 4.0, light);
-    ui.text(
-        words,
-        bx + 30.0,
-        by + bh / 2.0 + 15.0 * 0.36,
-        15.0,
-        ink,
-        0.0,
-        bw - 38.0,
-    );
-    ui.hit(rect, spot);
 }
 
 /// A play mark pointing right, centred on a point.

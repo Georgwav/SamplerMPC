@@ -84,6 +84,21 @@ pub fn number(path: &str) -> f32 {
         .unwrap_or_else(|| panic!("design.json token {path} is not a number")) as f32
 }
 
+/// A list of numbers, e.g. `numbers("os.size.text")`.
+pub fn numbers(path: &str) -> Vec<f32> {
+    token(path)
+        .as_array()
+        .unwrap_or_else(|| panic!("design.json token {path} is not a list"))
+        .iter()
+        .map(|value| {
+            value
+                .as_f64()
+                .unwrap_or_else(|| panic!("design.json token {path} holds a non-number"))
+                as f32
+        })
+        .collect()
+}
+
 /// How many pad colours there are.
 pub fn pads() -> usize {
     token("padColors").as_array().map_or(0, Vec::len)

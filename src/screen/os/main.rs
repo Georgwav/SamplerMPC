@@ -39,9 +39,9 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     // The name is a field: clicking it lets you type a new one.
     let typed = one.naming.as_ref().map(|typed| format!("{typed}|"));
     if typed.is_some() {
-        ui.outline(name, 10.0, ui.inks.accent, 2.0);
+        ui.outline(name, RADIUS.medium, ui.inks.accent, 2.0);
     } else if ui.over(name) {
-        ui.fill(name, 10.0, ui.inks.line);
+        ui.fill(name, RADIUS.medium, ui.inks.line);
     }
     ui.text(
         typed.as_deref().unwrap_or(&one.name),
@@ -226,11 +226,14 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     // How the pad plays: one of three.
     ui.caption("PLAYS", x, top + 10.0, w);
     top += 18.0;
-    let third = (w - 12.0) / 3.0;
-    for (index, mode) in ["Once", "Hold", "Loop"].into_iter().enumerate() {
-        let rect = [x + index as f32 * (third + 6.0), top, third, 36.0];
-        ui.button(rect, mode, chosen.mode == mode, Spot::Mode(index));
-    }
+    let modes = ["Once", "Hold", "Loop"];
+    let at = modes
+        .iter()
+        .position(|mode| *mode == chosen.mode)
+        .unwrap_or(0);
+    ui.segments([x, top, w, 36.0], &modes, at, (true, 15.0), |index| {
+        Some(Spot::Mode(index))
+    });
     top += 36.0 + 12.0;
     // Whether it is heard at all: a switch of its own, not a fourth way to play.
     if top + 54.0 > y + h {
@@ -350,7 +353,7 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         if let Some((_, key)) = crate::keys::PADS.get(index) {
             let cap = (size * 0.2).clamp(18.0, 24.0);
             let rect = [px + pw - cap - 8.0, py + ph - cap - 8.0, cap, cap];
-            ui.outline(rect, 6.0, ui.inks.line, 1.5);
+            ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
             ui.label(key, rect, cap * 0.55, ui.inks.dim);
         }
         ui.hit(rect, Spot::Pad(index));

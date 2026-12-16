@@ -156,6 +156,11 @@
       "small": 6,
       "medium": 14,
       "large": 22
+    },
+    "size": {
+      "$comment": "The screen's type scale in points: every word is drawn at one of these steps, the nearest to what a page asks for. text: caption, small, body, title, heading; value: the dot-matrix numbers, small, medium, large. Anything bigger than the last step is a display size and is left as asked.",
+      "text": [11.5, 13, 15, 20, 26],
+      "value": [15, 22, 32]
     }
   },
   "print": {

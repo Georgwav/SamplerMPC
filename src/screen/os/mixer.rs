@@ -403,41 +403,7 @@ fn out_strip(ui: &mut Ui, out: &Out, rect: [f32; 4], fader_from: f32) {
 /// A narrow value set by dragging across it, drawn like the larger ones: a line, its colour, a round handle.
 /// From the middle when it is a balance, with a mark there.
 fn bar(ui: &mut Ui, rect: [f32; 4], share: f32, color: usize, balance: bool, spot: Spot) {
-    let [x, y, w, h] = rect;
-    let over = ui.over(rect);
-    let color = dial_color(color, ui.inks.light);
-    let thick = if over { 6.0 } else { 4.0 };
-    let middle = y + h / 2.0;
-    ui.fill(
-        [x, middle - thick / 2.0, w, thick],
-        thick / 2.0,
-        ui.inks.line,
-    );
-    if balance {
-        ui.fill(
-            [x + w / 2.0 - 1.0, middle - 5.0, 2.0, 10.0],
-            1.0,
-            ui.inks.dim,
-        );
-    }
-    let share = share.clamp(0.0, 1.0);
-    let (from, to) = if balance {
-        (share.min(0.5), share.max(0.5))
-    } else {
-        (0.0, share)
-    };
-    if to > from {
-        let line = [x + w * from, middle - thick / 2.0, w * (to - from), thick];
-        ui.fill(line, thick / 2.0, color);
-    }
-    let knob = if over { 7.0 } else { 5.5 };
-    let at = x + w * share;
-    ui.fill(
-        [at - knob, middle - knob, knob * 2.0, knob * 2.0],
-        knob,
-        color,
-    );
-    ui.hit(rect, spot);
+    ui.track(rect, share, color, (balance, true), spot);
 }
 
 /// A key small enough for a mixer strip: outlined, filled in while on.

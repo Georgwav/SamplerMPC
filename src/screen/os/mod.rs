@@ -13,6 +13,7 @@ use crate::design;
 
 mod export;
 mod grid;
+mod kit;
 mod main;
 mod mixer;
 mod program;
@@ -34,6 +35,7 @@ pub use song::{SongPart, SongView};
 pub use sounds::{Browser, SoundRow};
 
 use grid::grid_page;
+use kit::{KEY_TEXT, key_radius};
 use main::main_page;
 use mixer::mixer_page;
 use program::program_page;
@@ -484,6 +486,23 @@ static RADIUS: LazyLock<Radius> = LazyLock::new(|| Radius {
     medium: design::number("os.radius.medium"),
 });
 
+/// The design's type scale (`os.size` in model/design.json), smallest first.
+static TEXT_SIZES: LazyLock<Vec<f32>> = LazyLock::new(|| design::numbers("os.size.text"));
+static VALUE_SIZES: LazyLock<Vec<f32>> = LazyLock::new(|| design::numbers("os.size.value"));
+
+/// The step of a scale nearest to `size`, so every page draws from the same few sizes.
+/// Bigger than the last step is a display size and stays as asked.
+fn on_scale(scale: &[f32], size: f32) -> f32 {
+    match scale.last() {
+        Some(&last) if size <= last => scale
+            .iter()
+            .copied()
+            .min_by(|a, b| (a - size).abs().total_cmp(&(b - size).abs()))
+            .unwrap_or(size),
+        _ => size,
+    }
+}
+
 const TOP_BAR: f32 = 64.0;
 const STATUS: f32 = 34.0;
 const EDGE: f32 = 18.0;
@@ -540,6 +559,7 @@ impl Ui {
         room: f32,
     ) {
         let s = self.scale;
+        let size = on_scale(&TEXT_SIZES, size);
         self.canvas.write(
             &TEXT,
             words,
@@ -564,6 +584,7 @@ impl Ui {
         room: f32,
     ) {
         let s = self.scale;
+        let size = on_scale(&VALUE_SIZES, size);
         self.canvas.write(
             &DOTS,
             words,
@@ -582,6 +603,7 @@ impl Ui {
 
     /// Text centred in a box.
     fn label(&mut self, words: &str, [x, y, w, h]: [f32; 4], size: f32, color: Color) {
+        let size = on_scale(&TEXT_SIZES, size);
         self.text(
             words,
             x + w / 2.0,
@@ -642,7 +664,7 @@ impl Ui {
     /// A key on the screen, drawn like a row of the device's lists: a thin outline, filled in when chosen.
     fn button(&mut self, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
         let ink = self.face(rect, on);
-        self.label(words, rect, 15.0, ink);
+        self.key_words(words, rect, KEY_TEXT, ink);
         self.hit(rect, spot);
     }
 
@@ -664,14 +686,15 @@ impl Ui {
 
     /// Draws a key's face and gives back the colour for what goes on it.
     fn face(&mut self, rect: [f32; 4], on: bool) -> Color {
+        let radius = key_radius(rect);
         if on {
-            self.fill(rect, RADIUS.medium, self.inks.ink);
+            self.fill(rect, radius, self.inks.ink);
             return self.inks.back;
         }
         if self.over(rect) {
-            self.fill(rect, RADIUS.medium, self.inks.line);
+            self.fill(rect, radius, self.inks.line);
         }
-        self.outline(rect, RADIUS.medium, self.inks.line, 2.0);
+        self.outline(rect, radius, self.inks.line, 2.0);
         self.inks.ink
     }
 
@@ -684,7 +707,16 @@ impl Ui {
         share: f32,
         which: (Value, usize),
     ) {
-        self.slide(rect, name, value, share, which.1, Spot::Value(which.0));
+        // Pan's middle is "nothing": it fills out from there, as on every other tab.
+        let middle = which.0 == Value::Pan;
+        self.slider_line(
+            rect,
+            (name, value),
+            share,
+            which.1,
+            (middle, true),
+            Spot::Value(which.0),
+        );
     }
 
     fn slide(
@@ -696,34 +728,7 @@ impl Ui {
         color: usize,
         spot: Spot,
     ) {
-        let [x, y, w, h] = rect;
-        let over = self.over(rect);
-        let color = dial_color(color, self.inks.light);
-        self.text(name, x, y + 16.0, 14.0, self.inks.dim, 0.0, w * 0.5);
-        self.dots(value, x + w, y + 18.0, 22.0, self.inks.ink, 1.0, w * 0.5);
-        let thick = if over { 7.0 } else { 4.5 };
-        let middle = y + h - 10.0;
-        self.fill(
-            [x, middle - thick / 2.0, w, thick],
-            thick / 2.0,
-            self.inks.line,
-        );
-        let share = share.clamp(0.0, 1.0);
-        if share > 0.0 {
-            self.fill(
-                [x, middle - thick / 2.0, w * share, thick],
-                thick / 2.0,
-                color,
-            );
-        }
-        let knob = if over { 9.0 } else { 6.5 };
-        let at = x + w * share;
-        self.fill(
-            [at - knob, middle - knob, knob * 2.0, knob * 2.0],
-            knob,
-            color,
-        );
-        self.hit(rect, spot);
+        self.slider_line(rect, (name, value), share, color, (false, true), spot);
     }
 }
 
@@ -1021,8 +1026,13 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         let ink = if can {
             ui.face(rect, false)
         } else {
-            ui.outline(rect, 12.0, ui.inks.line, 2.0);
-            ui.inks.line
+            ui.outline(
+                rect,
+                key_radius(rect),
+                mix(ui.inks.line, ui.inks.back, 0.4),
+                2.0,
+            );
+            ui.off_ink()
         };
         turn_arrow(ui, rect, back, ink);
         if can {
@@ -1223,6 +1233,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sizes_snap_to_the_type_scale() {
+        assert_eq!(on_scale(&[11.5, 13.0, 15.0], 10.0), 11.5);
+        assert_eq!(on_scale(&[11.5, 13.0, 15.0], 12.5), 13.0);
+        assert_eq!(on_scale(&[11.5, 13.0, 15.0], 15.0), 15.0);
+        assert_eq!(on_scale(&[11.5, 13.0, 15.0], 40.0), 40.0);
+        assert!(TEXT_SIZES.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(VALUE_SIZES.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]

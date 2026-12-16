@@ -1068,8 +1068,14 @@ fn lit_source() -> String {
         ("PLASTIC_STRENGTH", number("material.plastic.strength")),
         ("PLASTIC_JITTER", number("material.plastic.roughnessJitter")),
         ("PLASTIC_SATIN", number("material.plastic.satin")),
-        ("PAD_TRANSLUCENCY", number("material.plastic.translucency.pad")),
-        ("CAP_TRANSLUCENCY", number("material.plastic.translucency.cap")),
+        (
+            "PAD_TRANSLUCENCY",
+            number("material.plastic.translucency.pad"),
+        ),
+        (
+            "CAP_TRANSLUCENCY",
+            number("material.plastic.translucency.cap"),
+        ),
         ("PAD_SHEEN", number("material.plastic.sheen")),
         ("RING_HOTSPOTS", number("material.ringLight.hotspots")),
         ("RING_RIPPLE", number("material.ringLight.ripple")),

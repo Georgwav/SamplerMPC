@@ -103,9 +103,14 @@ impl App {
                 LevelsOf::Loudness => "Softest on pad 1, hardest on 16",
                 LevelsOf::Filter | LevelsOf::Length => "Pad 1 to 16, least to most",
             };
+            let at = LevelsOf::ALL.iter().position(|of| *of == self.levels_of);
+            let next = LevelsOf::ALL[at.map_or(0, |at| (at + 1) % LevelsOf::ALL.len())];
             return Some((
                 format!("16 Levels: {}", self.levels_of.name()),
-                format!("{how}. 16 LEVELS again: off"),
+                format!(
+                    "{how}. SOFT TO HARD: off. SHIFT + it: {}",
+                    next.name().to_lowercase()
+                ),
             ));
         }
         if self.xy {

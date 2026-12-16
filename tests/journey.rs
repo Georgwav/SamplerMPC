@@ -739,3 +739,119 @@ fn two_chops_on_pads_you_choose_pitched_crunched_and_looped_with_an_808() {
     );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
+
+#[test]
+fn build_a_song_on_the_device_in_any_order() {
+    let mut player = Player::new("song-device");
+    // SHIFT + NEXT SEQ, printed NEW: an empty sequence, and one UNDO takes it away.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    assert_eq!(player.app.project.sequences.len(), 2);
+    assert_eq!(player.app.selection.sequence, 1);
+    assert!(player.events().is_empty());
+    assert!(player.app.page().hint.contains("new and empty"));
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.project.sequences.len(), 1);
+    assert_eq!(player.app.page().hint, "Undone: new sequence");
+    player.app.press(Key::Redo);
+    assert_eq!(player.app.project.sequences.len(), 2);
+    // SONG with no parts: PLAY says what it plays instead.
+    player.app.press(Key::Open(Screen::Song));
+    player.app.press(Key::Play);
+    assert!(player.app.page().hint.contains("no parts yet"));
+    player.app.press(Key::Stop);
+    // A push on a sequence puts it in the song, after the part last chosen.
+    let ids: Vec<_> = player
+        .app
+        .project
+        .sequences
+        .iter()
+        .map(|one| one.id)
+        .collect();
+    player.app.turn_select(-50);
+    let Body::List { rows, at } = player.app.page().body else {
+        panic!("SONG is a list")
+    };
+    assert_eq!((rows[at].0.as_str(), at), ("Add a part", 0));
+    player.app.turn_select(1);
+    player.app.push_select();
+    // SELECT is on the new part, so knob 1 sets how many times it plays.
+    player.app.set_dial(0, 1.0 / 63.0);
+    assert_eq!(player.app.page().dials[0].value, "2x");
+    // Rows: the part, "Add a part", then the sequences.
+    player.app.turn_select(3);
+    player.app.push_select();
+    player.app.turn_select(2);
+    player.app.push_select();
+    let song = |player: &Player| -> Vec<(usize, u32)> {
+        let place = |id| ids.iter().position(|one| *one == id).unwrap();
+        (player.app.project.song.iter())
+            .map(|step| (place(step.sequence), step.repeats))
+            .collect()
+    };
+    assert_eq!(song(&player), [(0, 2), (1, 1), (0, 1)]);
+    let Body::List { rows, .. } = player.app.page().body else {
+        panic!()
+    };
+    assert_eq!(rows[0].1, "2x");
+    assert!(rows[2].0.starts_with("3. "));
+    // On a part: knob 2 moves it, knob 3 picks its sequence.
+    player.app.set_dial(1, 0.0);
+    assert_eq!(song(&player), [(0, 1), (0, 2), (1, 1)]);
+    player.app.set_dial(2, 1.0);
+    assert_eq!(song(&player), [(1, 1), (0, 2), (1, 1)]);
+    // ERASE + push takes the part out; UNDO puts it back and says what.
+    player.app.press(Key::Erase);
+    player.app.push_select();
+    assert_eq!(song(&player), [(0, 2), (1, 1)]);
+    player.app.press(Key::Undo);
+    assert_eq!(song(&player).len(), 3);
+    assert!(player.app.page().hint.starts_with("Undone: song order"));
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_new_beat_asks_first_and_starts_with_no_mode_on() {
+    let mut player = Player::new("beats-flow");
+    let was = player.app.project.name.clone();
+    player.app.press(Key::Erase);
+    player.app.press(Key::Open(Screen::Song));
+    player.app.turn_select(50);
+    player.app.push_select();
+    assert_eq!(player.app.screen, Screen::Beats);
+    // The open beat says so rather than doing nothing.
+    player.app.push_select();
+    assert_eq!(player.app.page().hint, "This beat is already open");
+    player.app.turn_select(-50);
+    player.app.push_select();
+    assert_eq!(player.app.project.name, was, "it asks first");
+    player.app.push_select();
+    assert_ne!(player.app.project.name, was);
+    let erasing =
+        (player.app.lights().iter()).any(|(light, level)| *light == "led-erase" && *level > 0.5);
+    assert!(!erasing, "ERASE ended with the old beat");
+    // SHIFT + SOFT TO HARD picks what the 16 levels change, named as printed.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Levels);
+    let (title, leave) = player.app.page().banner.unwrap();
+    assert_eq!(title, "16 Levels: Loudness");
+    assert!(leave.contains("SOFT TO HARD"), "{leave}");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Levels);
+    assert_eq!(player.app.page().banner.unwrap().0, "16 Levels: Pitch");
+    player.app.press(Key::Levels);
+    // SHIFT + knob 3 on EXPORT sets the bit depth.
+    player.app.screen = Screen::Export;
+    player.app.press(Key::Shift);
+    assert_eq!(player.app.page().dials[2].name, "Bit depth");
+    player.app.set_dial(2, 0.0);
+    assert_eq!(player.app.page().dials[2].value, "16-bit");
+    player.app.press(Key::Back);
+    player.app.press(Key::Back);
+    // With the touch screen up, a page key opens its tab there.
+    player.app.open_os();
+    player.app.press(Key::Open(Screen::Song));
+    assert_eq!(player.app.os, Some(samplermpc::screen::os::Tab::Song));
+    assert_eq!(player.app.screen, Screen::Home);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}

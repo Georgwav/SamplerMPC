@@ -39,6 +39,8 @@ pub struct SoundRow {
     pub seconds: f64,
     /// The pad it is on, if any.
     pub pad: Option<String>,
+    /// Its file is not where the project says.
+    pub missing: bool,
 }
 
 /// Height of a folder, a sound and a key on this tab.
@@ -79,7 +81,14 @@ fn folders(ui: &mut Ui, browser: &Browser, [x, y, w, h]: [f32; 4]) {
         ui.hit(rect, Spot::Folder(index));
         fy += ROW + 4.0;
     }
-    add_file(ui, [x, y + h - KEY, w, KEY]);
+    // In and out sit together: what comes in above, what goes out below.
+    add_file(ui, [x, y + h - KEY * 2.0 - 8.0, w, KEY]);
+    ui.button(
+        [x, y + h - KEY, w, KEY],
+        "Export…",
+        false,
+        Spot::Export(ExportSpot::Open),
+    );
 }
 
 /// The key that opens a file: a plus, then its name.
@@ -118,7 +127,7 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
             lw,
         );
         ui.text(
-            "Drop files on the window, or",
+            "Drop files or folders on the window, or",
             lx,
             y + 46.0,
             14.0,
@@ -140,7 +149,17 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
             play_mark(ui, lx + 16.0, ry + (ROW - 4.0) / 2.0, 5.5, ink);
         }
         let tag_w = if row.pad.is_some() { 48.0 } else { 0.0 };
-        let detail = format!("{}  {:.1} s", row.kind, row.seconds);
+        let detail = if row.missing {
+            "Missing".to_owned()
+        } else {
+            format!("{}  {:.1} s", row.kind, row.seconds)
+        };
+        // A missing file reads in the accent, so it stands out in a long list.
+        let dim = if row.missing && !on {
+            ui.inks.accent
+        } else {
+            dim
+        };
         ui.text(
             &row.name,
             lx + 30.0,
@@ -223,6 +242,11 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
         );
     }
     let wave = [ax, y + 60.0, about_w, 110.0];
+    let missing = chosen.is_some_and(|row| row.missing);
+    if missing {
+        missing_file(ui, [ax, y + 60.0, about_w, 0.0]);
+        return;
+    }
     let live = chosen.is_some();
     if live && ui.over(wave) {
         ui.fill(wave, RADIUS.medium, ui.inks.tile);
@@ -335,6 +359,28 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
             Spot::Split,
         );
     }
+}
+
+/// A sound whose file is gone: says so where its outline would be, and offers to find it.
+fn missing_file(ui: &mut Ui, [ax, y, about_w, _]: [f32; 4]) {
+    let wave = [ax, y, about_w, 110.0];
+    ui.outline(wave, 12.0, ui.inks.accent, 1.5);
+    ui.label(
+        "The file is not in the project folder",
+        wave,
+        13.0,
+        ui.inks.ink,
+    );
+    let by = y + 122.0;
+    let half = (about_w - 8.0) / 2.0;
+    off_key(ui, [ax, by, half, KEY], "Hear");
+    off_key(ui, [ax + half + 8.0, by, half, KEY], "Put on a pad");
+    ui.button(
+        [ax, by + KEY + 8.0, about_w, KEY],
+        "Find the file…",
+        true,
+        Spot::FindFile,
+    );
 }
 
 /// A key that can't do anything yet: the same shape, greyed, and not clickable.

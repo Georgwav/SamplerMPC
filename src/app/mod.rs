@@ -17,7 +17,7 @@ pub use os::Ask;
 pub use tempo::{TypeKey, bpm_words};
 
 use library::{Splitting, Take};
-use worker::{Done, Job, Wake, Worker};
+use worker::{Done, Goes, Job, Wake, Worker};
 
 use crate::audio::engine::{Arp, Clip, Command, Kit, KitLayer, KitPad, Remote, Report};
 use crate::audio::master::Master;
@@ -210,6 +210,10 @@ pub struct App {
     worker: Worker,
     audio: HashMap<SoundId, Arc<Audio>>,
     reading: HashSet<SoundId>,
+    /// Sounds whose file is not where the project says.
+    missing: HashSet<SoundId>,
+    /// The export sheet and what it is set to.
+    pub export_choice: os::ExportChoice,
     clips: HashMap<String, Arc<Clip>>,
     asked: HashSet<String>,
     /// What each layer plays until its new version is ready.
@@ -219,6 +223,9 @@ pub struct App {
     future: Vec<Project>,
     last_edit: Option<(&'static str, Instant)>,
     unsaved: Option<Instant>,
+    /// Files of a drop of many: how many are in, how many could not be read, how many in all.
+    adding: (usize, usize),
+    adding_failed: usize,
     row: usize,
     shift: bool,
     /// Held on the keyboard, so it stays on until it is let go.
@@ -285,10 +292,16 @@ pub struct App {
     /// What a drag on the full-window screen started from, and whether it adds hits or takes them away.
     os_from: f64,
     os_paint: Option<bool>,
+    /// A note of the piano roll being drawn longer: where it starts and its pitch.
+    os_stretch: Option<(u32, i8)>,
+    /// What the lane under the grid shows and sets: how hard, chance or repeats.
+    os_lane: usize,
     /// The grid as a piano roll of the selected pad, from this pitch up; None shows the pads.
     os_notes: Option<i8>,
     /// The parts last found, for which sound, stretch and way of chopping.
     chopped: std::cell::RefCell<Option<Chopped>>,
+    /// What the Mixer's meters show.
+    meters: std::cell::RefCell<os::mixer::Meters>,
     /// While recording: when it started and when one pass is over.
     record_pass: Option<(Instant, Instant)>,
     browse: os::Browse,
@@ -349,6 +362,8 @@ impl App {
             worker: Worker::new(wake),
             audio: HashMap::new(),
             reading: HashSet::new(),
+            missing: HashSet::new(),
+            export_choice: os::ExportChoice::default(),
             clips: HashMap::new(),
             asked: HashSet::new(),
             last: HashMap::new(),
@@ -357,6 +372,8 @@ impl App {
             future: Vec::new(),
             last_edit: None,
             unsaved: None,
+            adding: (0, 0),
+            adding_failed: 0,
             row: 0,
             shift: false,
             shift_held: false,
@@ -400,14 +417,18 @@ impl App {
             lit: HashMap::new(),
             os_from: 0.0,
             os_paint: None,
+            os_stretch: None,
+            os_lane: 0,
             os_notes: None,
             chopped: std::cell::RefCell::new(None),
+            meters: Default::default(),
             record_pass: None,
             browse: os::Browse::default(),
             typing_tempo: None,
         };
         app.sync();
         app.mix_from_project();
+        app.look_for_missing();
         app
     }
 
@@ -474,7 +495,14 @@ impl App {
             .remote
             .as_ref()
             .is_some_and(|remote| remote.status.voices.load(Relaxed) > 0);
-        sounding || self.playing() || !self.flashes.is_empty() || self.take.is_some()
+        let metering =
+            self.os == Some(crate::screen::os::Tab::Mixer) && self.meters.borrow().moving();
+        sounding
+            || metering
+            || self.playing()
+            || !self.flashes.is_empty()
+            || self.take.is_some()
+            || self.exporting()
     }
 
     /// When to look again even if nothing happens.
@@ -829,9 +857,13 @@ impl App {
                 Done::Analysed(sound, bpm, key) => self.analysed(sound, bpm, key),
                 Done::Imported(result) => self.imported(result),
                 Done::Exported(result) => self.exported(result),
-                Done::Read(_, Err(message)) => self.say(message),
-                Done::Added(Ok(added)) => self.added(added),
-                Done::Added(Err(message)) => self.say(message),
+                Done::Read(sound, Err(message)) => {
+                    // Not there, or not readable: either way it has to be found again.
+                    if self.missing.insert(sound) {
+                        self.say(format!("{message}. Find it in SOUNDS"));
+                    }
+                }
+                Done::Added(to, result) => self.added(to, result),
             }
             self.sync();
         }
@@ -1038,16 +1070,52 @@ impl App {
     // ---------- sounds ----------
 
     pub fn add_file(&mut self, path: PathBuf) {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        self.say(format!("Adding {name}"));
-        self.worker.send(Job::Add {
-            path,
-            folder: self.folder.clone(),
-        });
+        self.add_files(vec![path]);
+    }
+
+    /// Brings in files and whole folders. One file goes straight onto a pad; many only into
+    /// Sounds, so a sample pack never fills the pads.
+    pub fn add_files(&mut self, paths: Vec<PathBuf>) {
+        let name = |path: &PathBuf| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
+        let found = files::gather(&paths);
+        if found.is_empty() {
+            let zip = paths.iter().find(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+            });
+            return self.say(match (zip, paths.first()) {
+                (Some(zip), _) => format!(
+                    "Open {} in the Finder first, then drop its folder here",
+                    name(zip)
+                ),
+                (None, Some(path)) if path.is_dir() => format!("No sounds in {}", name(path)),
+                (None, Some(path)) => format!("{} is not a sound file", name(path)),
+                (None, None) => return,
+            });
+        }
+        let to = if found.len() == 1 && self.adding.1 == 0 {
+            Goes::Pad
+        } else {
+            Goes::Sounds
+        };
+        if to == Goes::Pad {
+            self.say(format!("Adding {}", name(&found[0])));
+        } else {
+            self.adding.1 += found.len();
+            self.say(format!("Adding {} sounds", self.adding.1 - self.adding.0));
+        }
+        for path in found {
+            self.worker.send(Job::Add {
+                path,
+                folder: self.folder.clone(),
+                to,
+            });
+        }
     }
 
     pub fn select(&mut self, pad: usize) {

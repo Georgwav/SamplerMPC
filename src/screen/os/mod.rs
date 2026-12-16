@@ -11,6 +11,7 @@ use tiny_skia::{
 use super::{Canvas, DOTS, TEXT, dial_color, inks, measure, rgb};
 use crate::design;
 
+mod export;
 mod grid;
 mod main;
 mod mixer;
@@ -18,9 +19,10 @@ mod program;
 mod sample;
 mod sounds;
 
-pub use grid::{Grid, GridTool, Keys, SNAP_NAMES};
+pub use export::{ExportSpot, ExportView};
+pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_words};
 pub use main::pad_velocity;
-pub use mixer::MixStrip;
+pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
 pub use sample::Sample;
 pub use sounds::{Browser, SoundRow};
@@ -98,7 +100,10 @@ pub struct View {
     /// Mixer: the sixteen pads of the bank, and the live effects on everything.
     pub strips: Vec<MixStrip>,
     pub master: Vec<Knob>,
+    pub out: Out,
     pub browser: Browser,
+    /// The export sheet, over everything, while it is open.
+    pub export: Option<ExportView>,
 }
 
 /// One value on a card, set by dragging along it.
@@ -226,6 +231,8 @@ pub enum Spot {
     Snap(usize),
     /// A key of the grid's edit row.
     Tool(GridTool),
+    /// What the lane under the grid shows and sets, by its place in LANES.
+    LaneKind(usize),
     /// A row of the piano roll: plays that note.
     Key(usize),
     /// The pad before or after the selected one.
@@ -250,6 +257,8 @@ pub enum Spot {
     Strip(usize),
     TrackLevel(usize),
     Master(usize),
+    /// The device's output level, on the Mixer's Master strip.
+    Volume,
     Folder(usize),
     Sound(usize),
     /// Shows rows further on or back, by this many.
@@ -260,6 +269,9 @@ pub enum Spot {
     /// The chosen sound in place of what the selected pad plays.
     Replace,
     Split,
+    /// Choose where the chosen sound's missing file is now.
+    FindFile,
+    Export(ExportSpot),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -668,6 +680,9 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
         Tab::Sounds => sounds_page(&mut ui, view, area),
     }
     status(&mut ui, view, wide, tall);
+    if let Some(export) = &view.export {
+        export::sheet(&mut ui, export, wide, tall);
+    }
     (ui.canvas.pixels.take(), ui.hits)
 }
 

@@ -1302,14 +1302,25 @@ impl Desk {
         if self.app.os.is_some() || self.app.screen != Screen::Tempo {
             return false;
         }
-        // Number keys stay pads and knobs here: SELECT (Enter) starts typing the BPM.
+        // Number keys stay pads and knobs here, and SELECT (Enter) is the device's own push:
+        // the number pad's digits, played on no pad, start typing the BPM.
+        if is_numpad_digit(code) {
+            if down {
+                self.app.start_typing_tempo();
+                if let Some(key) = typed {
+                    self.app.type_tempo(key);
+                }
+            }
+            return true;
+        }
         let by = match code {
             KeyCode::ArrowUp | KeyCode::ArrowRight => 1,
             KeyCode::ArrowDown | KeyCode::ArrowLeft => -1,
             _ => return false,
         };
         if down {
-            self.app.step_tempo(by, self.modifiers.shift_key());
+            let fine = self.modifiers.shift_key() || self.app.fine_tempo();
+            self.app.step_tempo(by, fine);
         }
         true
     }
@@ -1368,6 +1379,22 @@ fn digit(code: KeyCode) -> Option<u8> {
         .iter()
         .position(|(top, pad)| code == *top || code == *pad)
         .map(|at| at as u8)
+}
+
+fn is_numpad_digit(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::Numpad0
+            | KeyCode::Numpad1
+            | KeyCode::Numpad2
+            | KeyCode::Numpad3
+            | KeyCode::Numpad4
+            | KeyCode::Numpad5
+            | KeyCode::Numpad6
+            | KeyCode::Numpad7
+            | KeyCode::Numpad8
+            | KeyCode::Numpad9
+    )
 }
 
 fn is_modifier(code: KeyCode) -> bool {

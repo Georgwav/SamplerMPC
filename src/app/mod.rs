@@ -225,6 +225,9 @@ pub struct App {
     master: Master,
     /// Per master knob: the tick it last wrote and when it was last turned by hand.
     turned: [Option<(u32, Instant)>; 3],
+    /// The knob last turned by hand and when, shown big on the screen for a moment: 0 to 2,
+    /// or 3 for Volume.
+    pub popup: Option<(usize, Instant)>,
     /// The pads soloed: while any are, only they are heard.
     solo: std::collections::BTreeSet<usize>,
     soloing: bool,
@@ -414,6 +417,7 @@ impl App {
             take_bars: 0,
             master: Master::default(),
             turned: [None; 3],
+            popup: None,
             solo: Default::default(),
             soloing: false,
             copy: false,
@@ -606,10 +610,12 @@ impl App {
     pub fn next_wake(&self) -> Option<Instant> {
         let message = self.message.as_ref().map(|(_, since)| *since + MESSAGE);
         let pass = self.record_pass.map(|(_, end)| end);
+        let popup = self.popup.map(|(_, since)| since + pages::POPUP);
         self.unsaved
             .map(|since| since + SAVE_AFTER)
             .into_iter()
             .chain(message)
+            .chain(popup)
             .chain(pass)
             .min()
     }
@@ -987,6 +993,13 @@ impl App {
         if recorded {
             self.send_pattern();
             self.unsaved = Some(Instant::now());
+            self.changed = true;
+        }
+        if self
+            .popup
+            .is_some_and(|(_, since)| since.elapsed() >= pages::POPUP)
+        {
+            self.popup = None;
             self.changed = true;
         }
         if self
@@ -1908,6 +1921,8 @@ impl App {
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
+        self.popup = Some((3, Instant::now()));
+        self.changed = true;
         self.send(Command::Volume(self.volume * self.volume * 0.9));
     }
 

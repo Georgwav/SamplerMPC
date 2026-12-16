@@ -182,11 +182,8 @@ fn add_a_loop_and_chop_it_onto_pads() {
     // The kit fills bank A, so it lands on the next one.
     assert_eq!(player.app.selection.pad, 16);
     player.app.press(Key::Open(Screen::Chop));
-    assert!(
-        player.app.page().title.ends_with('4'),
-        "{}",
-        player.app.page().title
-    );
+    assert_eq!(player.app.page().title, "CHOP");
+    assert_eq!(player.app.page().subject, "4 parts");
     player.app.push_select();
     assert_eq!(player.app.selection.pad, 32);
     player.until(|player| player.tap(3) > 0.1);
@@ -202,6 +199,18 @@ fn knobs_always_change_the_sound_on_screen() {
     player.tap(4);
     player.app.set_dial(1, 1.0);
     assert_eq!(player.app.page().dials[1].value, "+24");
+    // The turned value shows big for a moment, then the page comes back.
+    let popup = player
+        .app
+        .page()
+        .popup
+        .expect("a turned knob shows its value");
+    assert_eq!(
+        (popup.name.as_str(), popup.value.as_str()),
+        ("Pitch", "+24")
+    );
+    player.app.popup = None;
+    assert!(player.app.page().popup.is_none());
     player.tap(5);
     let page = player.app.page();
     assert_eq!(
@@ -306,9 +315,9 @@ fn the_device_samples_itself() {
     player.tap(0);
     player.run(0.4);
     assert!(
-        player.app.page().title.starts_with("Recording 0.4"),
+        player.app.page().subject.starts_with("Recording 0.4"),
         "{}",
-        player.app.page().title
+        player.app.page().subject
     );
     player.app.push_select();
     player.until(|player| {
@@ -611,13 +620,17 @@ fn chop_cut_by_hand_and_save_an_edit_from_the_device() {
     });
     player.app.press(Key::Open(Screen::Chop));
     let parts = |player: &mut Player| {
-        let title = player.app.page().title;
-        title.rsplit(' ').next().unwrap().parse::<usize>().unwrap()
+        let subject = player.app.page().subject;
+        subject.split(' ').next().unwrap().parse::<usize>().unwrap()
+    };
+    let row = |player: &mut Player| {
+        let (names, at) = player.app.page().rows.unwrap();
+        names[at].clone()
     };
     let found = parts(&mut player);
     // Every row names its knobs; SELECT turns to the Cut row.
     player.app.turn_select(3);
-    assert!(player.app.page().title.starts_with("Cut"));
+    assert_eq!(row(&mut player), "Cut");
     let names: Vec<_> = player.app.page().dials.iter().map(|one| one.name).collect();
     assert_eq!(names, ["Place", "Fine", "Cuts"]);
     // A cut between two hits, then away again.
@@ -628,7 +641,7 @@ fn chop_cut_by_hand_and_save_an_edit_from_the_device() {
     assert_eq!(parts(&mut player), found);
     // The Sound row reverses it, and saves it as a sound of its own.
     player.app.turn_select(-1);
-    assert!(player.app.page().title.starts_with("Sound"));
+    assert_eq!(row(&mut player), "Sound");
     player.app.set_dial(0, 1.0);
     let sounds = player.app.project.sounds.len();
     player.app.push_select();

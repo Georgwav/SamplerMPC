@@ -214,6 +214,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.listen_midi();
     let prefs = Prefs::load();
     app.set_volume(prefs.volume);
+    // Coming back to where it was is not a turn.
+    app.popup = None;
     app.set_samples(prefs.samples.clone());
     let setting = |which: usize| {
         prefs

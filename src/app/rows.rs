@@ -94,6 +94,24 @@ impl App {
         }
     }
 
+    /// The rows, named on the screen's hint line, and the one SELECT is on.
+    pub(super) fn rows_shown(&self) -> Option<(Vec<String>, usize)> {
+        let names: Vec<String> = match self.screen {
+            Screen::Pad => PAD_PAGES
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .chain(std::iter::once(FEEL.0.to_owned()))
+                .collect(),
+            _ => self
+                .rows_here()?
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect(),
+        };
+        let at = self.row.min(names.len() - 1);
+        Some((names, at))
+    }
+
     /// The name of the row the knobs set, on a page with rows.
     #[cfg(test)]
     pub(super) fn row_name(&self) -> Option<&'static str> {

@@ -321,6 +321,8 @@ pub struct App {
     touches: Touches,
     splitting: Option<Splitting>,
     take: Option<Take>,
+    /// What sampling, SOUNDS and CHOP wait on: a new sound's pad, a removal or a chop asked about.
+    pending: library::Pending,
     /// Samples what the device plays instead of the microphone.
     sample_self: bool,
     /// The input a take records from, by name; None is the computer's own choice.
@@ -539,6 +541,7 @@ impl App {
             touches: Touches::new(rate),
             splitting: None,
             take: None,
+            pending: library::Pending::default(),
             sample_self: false,
             input_name: None,
             inputs: None,
@@ -738,6 +741,7 @@ impl App {
             || self.playing()
             || !self.flashes.is_empty()
             || self.take.is_some()
+            || self.monitoring()
             || self.exporting()
             || self.previewing()
             // A blinking light needs frames.
@@ -1483,6 +1487,8 @@ impl App {
                 }
             }
             PadRole::Put(id) if empty => self.put(placing::Placing::Sound(id), index),
+            PadRole::Bring(at) if empty => self.bring_in_to(at, index),
+            PadRole::Part => self.hear_part_pad(pad),
             PadRole::Copy { from } => self.copy_to(from, index),
             PadRole::Solo => {
                 self.toggle_solo(index);
@@ -1514,7 +1520,11 @@ impl App {
                 };
                 self.say(format!("{what} now play {}", self.name()));
             }
-            PadRole::Notes(_) | PadRole::Levels | PadRole::Put(_) | PadRole::Play => {
+            PadRole::Notes(_)
+            | PadRole::Levels
+            | PadRole::Put(_)
+            | PadRole::Bring(_)
+            | PadRole::Play => {
                 self.play_pad(pad, index, velocity)
             }
         }
@@ -2120,6 +2130,8 @@ impl App {
                     self.say(format!("{words}{off}"));
                 }
             }
+            // On SAMPLE, REC records a sample, as a push of SELECT does. SHIFT + REC: a sequence.
+            (Key::Record, false) if self.screen == Screen::Sample => self.toggle_take(),
             (Key::Record, _) => self.press_record(),
             (Key::Overdub, _) => self.press_overdub(),
             (Key::Stop, _) => self.stop(),
@@ -2398,7 +2410,10 @@ impl App {
                 | PadRole::EraseStep
                 | PadRole::Erase
         );
-        if edit {
+        if self.take.is_some() {
+            // A take is a mode too: BACK ends it, what was heard then waits for its pad.
+            self.end_take();
+        } else if edit {
             self.shift = false;
             self.leave_mode();
         } else if self.shift {
@@ -2424,6 +2439,9 @@ impl App {
     }
 
     fn stop(&mut self) {
+        if self.take.is_some() {
+            self.end_take();
+        }
         let was = self.playing();
         self.recording = Recording::Off;
         self.record_pass = None;
@@ -2537,6 +2555,10 @@ impl App {
         let on = |lit: bool| if lit { 1.0 } else { 0.0 };
         // Waiting for the first pad, RECORD blinks; recording, it stays on.
         let record = match self.recording {
+            // On SAMPLE, REC records the sample: its light follows the take.
+            _ if self.screen == Screen::Sample && self.take.is_some() => {
+                self.take_light().unwrap_or(0.0)
+            }
             Recording::Off => 0.0,
             Recording::Armed if self.overdub => 0.0,
             Recording::Armed => on(blink()),
@@ -2557,7 +2579,11 @@ impl App {
         };
         vec![
             ("led-sounds", showing(Screen::Sounds)),
-            ("led-sample", showing(Screen::Sample)),
+            // A take is shown on every page: blinking while it listens, on while it records.
+            (
+                "led-sample",
+                self.take_light().unwrap_or(showing(Screen::Sample)),
+            ),
             ("led-chop", showing(Screen::Chop)),
             ("led-pad", showing(Screen::Pad)),
             ("led-steps", showing(Screen::Steps)),
@@ -2698,7 +2724,13 @@ impl App {
                 };
             }
             // On SOUNDS the empty pads glow: a press puts the sound turned to there.
-            PadRole::Put(_) if empty => return (3, 0.25),
+            PadRole::Put(_) | PadRole::Bring(_) if empty => return (3, 0.25),
+            // CHOP: the pads with a part light in the sound's colour.
+            PadRole::Part => {
+                if let Some(light) = self.chop_pad_light(pad) {
+                    return light;
+                }
+            }
             // The pad being copied blinks, waiting for the pad to copy it to.
             PadRole::Copy { from } if from == index => {
                 return (3, if blink() { 0.9 } else { 0.15 });

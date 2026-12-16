@@ -138,6 +138,23 @@ pub enum Body {
         label: String,
         share: f32,
     },
+    /// Words over how loud the input is: SAMPLE before and while it listens. `level` is 0 to
+    /// 1; `mark` is the line a take waits to cross, as a share of the meter.
+    Meter {
+        big: String,
+        small: String,
+        level: f32,
+        mark: Option<f32>,
+    },
+}
+
+/// The quietest the input meter shows, in decibels: it runs from here to 0 dB.
+const METER_FLOOR: f32 = -60.0;
+
+/// A level from 0 to 1 as a share of the meter.
+fn meter_share(level: f32) -> f32 {
+    let db = 20.0 * level.max(1e-6).log10();
+    (1.0 - db / METER_FLOOR).clamp(0.0, 1.0)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -840,6 +857,26 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
             echo,
             crunch,
         } => effects(canvas, [*filter, *echo, *crunch], inks),
+        Body::Meter {
+            big,
+            small,
+            level,
+            mark,
+        } => {
+            canvas.text(big, (EDGE, middle - 30.0), 76.0, inks.ink, 0.0, wide);
+            canvas.text(small, (EDGE, middle + 28.0), 40.0, inks.dim, 0.0, wide);
+            let top = middle + 66.0;
+            canvas.rounded([EDGE, top, wide, 22.0], 11.0, inks.line, None);
+            let share = meter_share(*level);
+            if share > 0.0 {
+                // Near the top it turns to the accent: louder would clip.
+                let color = if share > 0.95 { inks.accent } else { inks.ink };
+                canvas.rounded([EDGE, top, wide * share.max(0.02), 22.0], 11.0, color, None);
+            }
+            if let Some(mark) = mark {
+                canvas.rect(EDGE + wide * mark - 2.0, top - 8.0, 4.0, 38.0, inks.accent);
+            }
+        }
         Body::Progress { label, share } => {
             canvas.text(label, (EDGE, middle - 24.0), 56.0, inks.ink, 0.0, wide);
             canvas.rounded([EDGE, middle + 20.0, wide, 22.0], 11.0, inks.line, None);
@@ -1022,7 +1059,9 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
                 x >= cx - 8.0 && x <= cx + w + 8.0 && y >= cy - 8.0 && y <= cy + h + 8.0
             })
             .map(Spot::Item),
-        Body::Words { .. } | Body::Progress { .. } | Body::Effects { .. } => Some(Spot::Hint),
+        Body::Words { .. } | Body::Progress { .. } | Body::Effects { .. } | Body::Meter { .. } => {
+            Some(Spot::Hint)
+        }
     }
 }
 
@@ -1188,6 +1227,12 @@ mod tests {
                 filter: 0.3,
                 echo: 0.5,
                 crunch: 0.8,
+            },
+            Body::Meter {
+                big: "Listening".into(),
+                small: "Starts with the first sound".into(),
+                level: 0.3,
+                mark: Some(0.4),
             },
         ] {
             let pixels = draw(&page(body));

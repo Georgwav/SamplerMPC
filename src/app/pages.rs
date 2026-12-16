@@ -18,6 +18,8 @@ const BARS: usize = 220;
 /// How long a turned knob's value stays big on the screen.
 /// The popup for the PAD LEVEL fader; 0-2 are the knobs, 3 the volume.
 pub(super) const FADER: usize = 4;
+/// The popup for the REC GAIN knob on the back.
+pub(super) const GAIN: usize = 5;
 pub(super) const POPUP: std::time::Duration = std::time::Duration::from_millis(1200);
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 /// Chops a part a beat long, at the sound's own tempo.
@@ -380,7 +382,7 @@ impl App {
             Screen::Notes => self.name(),
             Screen::Sample => match &self.take {
                 Some(take) if take.started => format!("Recording {:.1} s", take.seconds()),
-                _ => String::new(),
+                _ => format!("Rec gain {:+.0} dB", self.gain_db()),
             },
             Screen::Song => self.sequence().name.clone(),
             Screen::Chop => match self.cuts().len() {
@@ -431,6 +433,11 @@ impl App {
                 percent(self.level()),
                 self.level(),
             ),
+            None if knob == GAIN => (
+                "Rec gain".to_owned(),
+                format!("{:+.0} dB", self.gain_db()),
+                self.gain,
+            ),
             None => ("Main volume".to_owned(), percent(self.volume), self.volume),
         };
         Some(Popup {
@@ -460,6 +467,19 @@ impl App {
         } else {
             "the microphone"
         };
+        // The line the input has to cross to start, on the meter; none when it starts at once.
+        let mark = (self.threshold > QUIETEST).then(|| 1.0 - self.threshold / QUIETEST);
+        let meter = |big: &str, small: String| Body::Meter {
+            big: big.into(),
+            small,
+            level: self.input_level(),
+            mark,
+        };
+        let waiting = self
+            .placing
+            .as_ref()
+            .and_then(|one| self.fresh_for(one))
+            .is_some_and(|fresh| fresh.take);
         match &self.take {
             Some(take) if take.started => (
                 "SAMPLE".into(),
@@ -468,30 +488,29 @@ impl App {
                     cuts: Vec::new(),
                     at: None,
                 },
-                "Push SELECT to stop",
+                "REC or push SELECT: stop. Then press a pad for it",
             ),
-            Some(_) => {
-                let small = format!("Starts with the first sound from {from}");
-                (
-                    "SAMPLE".into(),
-                    Body::Words {
-                        big: "Listening".into(),
-                        small,
-                    },
-                    "Push SELECT to stop",
-                )
-            }
-            None => {
-                let small = format!("Records {from} onto the next empty pad");
-                (
-                    "SAMPLE".into(),
-                    Body::Words {
-                        big: "Ready".into(),
-                        small,
-                    },
-                    "Push SELECT to start",
-                )
-            }
+            Some(_) => (
+                "SAMPLE".into(),
+                meter(
+                    "Listening",
+                    format!("Starts with the first sound from {from}"),
+                ),
+                "REC, push SELECT or BACK: cancel",
+            ),
+            None if waiting => (
+                "SAMPLE".into(),
+                meter("Keep it?", "Press a pad for the take".into()),
+                "Press a pad to keep it. REC: the next empty pad. BACK: throw it away",
+            ),
+            None => (
+                "SAMPLE".into(),
+                meter(
+                    "Ready",
+                    format!("Records {from}, then you press a pad for it"),
+                ),
+                "REC or push SELECT to start. REC GAIN on the back sets the level",
+            ),
         }
     }
 
@@ -941,7 +960,25 @@ impl App {
                     times,
                 ]
             }
-            Screen::Home | Screen::Sounds | Screen::Beats => {
+            // On SOUNDS the knobs change how the sound SELECT is on is heard, and it goes onto
+            // a pad that way. The pad selected is not touched.
+            Screen::Sounds => {
+                let (semitones, speed) = self.pending.hear;
+                [
+                    dial(
+                        "Sound speed",
+                        times_words(speed),
+                        (speed.log2() + 2.0) / 4.0,
+                    ),
+                    dial(
+                        "Pitch",
+                        format!("{semitones:+}"),
+                        (f64::from(semitones) + 24.0) / 48.0,
+                    ),
+                    dial("Space", "-", 0.0),
+                ]
+            }
+            Screen::Home | Screen::Beats => {
                 let space = amount(&pad, EffectKind::Space);
                 let Some(layer) = layer else {
                     return ["Sound speed", "Pitch", "Space"].map(|name| dial(name, "-", 0.0));
@@ -1237,17 +1274,28 @@ impl App {
                 self.export_choice.loops = choice(share, 8) as u32 + 1;
                 self.changed = true;
             }
-            (Screen::Home | Screen::Sounds | Screen::Beats, 0) => {
+            (Screen::Sounds, 0 | 1) => {
+                if index == 0 {
+                    let turn = share * 4.0 - 2.0;
+                    self.pending.hear.1 = if turn.abs() < 0.04 { 1.0 } else { turn.exp2() };
+                } else {
+                    self.pending.hear.0 = (share * 48.0 - 24.0).round() as i8;
+                }
+                self.hear_row();
+                self.changed = true;
+            }
+            (Screen::Sounds, _) => {}
+            (Screen::Home | Screen::Beats, 0) => {
                 // Catches on normal speed, so it is easy to get back to.
                 let turn = share * 4.0 - 2.0;
                 let speed = if turn.abs() < 0.04 { 1.0 } else { turn.exp2() };
                 self.edit_layer("speed", |layer| layer.speed = speed);
             }
-            (Screen::Home | Screen::Sounds | Screen::Beats, 1) => {
+            (Screen::Home | Screen::Beats, 1) => {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
                 self.edit_layer("pitch", |layer| layer.semitones = semitones);
             }
-            (Screen::Home | Screen::Sounds | Screen::Beats, _) => {
+            (Screen::Home | Screen::Beats, _) => {
                 self.set_effect(EffectKind::Space, share);
             }
             (Screen::Tempo, 0) => self.set_tempo(tempo),
@@ -1521,6 +1569,8 @@ impl App {
 
     /// Plays the sound under SELECT on the Sounds page, without putting it anywhere.
     fn hear_row(&mut self) {
+        // ERASE asked about another sound: turning away keeps it.
+        self.pending.removing = None;
         let count = self.project.sounds.len();
         match self.row {
             0 => {}
@@ -1566,16 +1616,39 @@ impl App {
             Screen::Export => {}
             Screen::Tempo => self.toggle_fine_tempo(),
             Screen::Sample => self.toggle_take(),
+            // ERASE removes sounds of this beat only: the Add and Library rows do nothing.
+            Screen::Sounds if self.erase && self.row == 0 => {
+                self.say("ERASE is on: turn to a sound of this beat to remove it");
+            }
+            Screen::Sounds if self.erase && self.row > self.project.sounds.len() => {
+                self.say("Library sounds are not in this beat: nothing to remove");
+            }
             Screen::Sounds if self.row == 0 => return true,
             Screen::Sounds if self.row > self.project.sounds.len() => {
-                self.bring_in_at(self.row - self.project.sounds.len() - 1);
+                let at = self.row - self.project.sounds.len() - 1;
+                // A push again on the Library sound just brought in: the next empty pad.
+                let waiting = self.placing.as_ref().and_then(|one| self.fresh_for(one));
+                let same = waiting.is_some_and(|fresh| {
+                    let name = self.project.sounds.get(&fresh.id).map(|one| &one.name);
+                    self.shelf.sounds.get(at).map(|one| &one.name) == name
+                });
+                match waiting.filter(|_| same) {
+                    Some(fresh) => {
+                        self.placing = None;
+                        if self.place(fresh.id) {
+                            self.settle_put(fresh.id);
+                            self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
+                        }
+                    }
+                    None => self.bring_in_at(at),
+                }
             }
             Screen::Sounds => {
                 let id = self.project.sounds.keys().rev().nth(self.row - 1).copied();
                 if let Some(id) = id.filter(|_| self.erase) {
-                    // ERASE, then a push on a sound: it leaves the project. UNDO brings it back.
-                    self.remove_sound(id);
-                    self.erase = false;
+                    // ERASE, then a push on a sound: it leaves the project, asked first when it
+                    // is on pads. UNDO brings it back. ERASE stays on, as it does for pads.
+                    self.ask_remove_sound(id);
                     self.row = self.row.min(self.project.sounds.len());
                 } else if let Some(id) = id.filter(|_| self.shift) {
                     self.add_layer(id);
@@ -1585,7 +1658,10 @@ impl App {
                     if matches!(self.placing, Some(super::placing::Placing::Sound(one)) if one == id)
                     {
                         self.placing = None;
-                        self.place(id);
+                        let new = self.place_pad(id).is_some_and(|(_, on)| !on);
+                        if self.place(id) && new {
+                            self.settle_put(id);
+                        }
                         self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
                     } else {
                         self.start_placing(super::placing::Placing::Sound(id));

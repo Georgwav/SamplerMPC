@@ -47,6 +47,10 @@ pub enum PadRole {
     Levels,
     /// SOUNDS turned to a sound: an empty pad takes it, the others play.
     Put(SoundId),
+    /// SOUNDS turned to a Library row: an empty pad brings that sound in, the others play.
+    Bring(usize),
+    /// CHOP: pad N plays part N of the sound being chopped.
+    Part,
     /// Each pad plays its own sound.
     Play,
 }
@@ -82,6 +86,9 @@ impl App {
     }
 
     pub(super) fn cancel_placing(&mut self) {
+        if self.leave_fresh() {
+            return;
+        }
         if self.placing.take().is_some() {
             self.say("Nothing was put on a pad");
         }
@@ -97,17 +104,38 @@ impl App {
                     return;
                 };
                 let pad = super::library::new_pad(id, sound);
+                let was = self.pads().get(at).and_then(|pad| pad.layers.first());
+                let was = was.and_then(|layer| self.project.sounds.get(&layer.sound));
+                let was = was.map(|sound| sound.name.clone());
                 self.select(at);
-                self.edit_pad("put", |old| *old = pad);
-                self.say(format!(
-                    "{} is on pad {}. Play it, or press REC to record it",
-                    self.name(),
-                    self.pad_name()
-                ));
+                // On a pad in use only the sound changes: its level, pan, effects and mode
+                // stay, as the touch screen's Replace does.
+                self.edit_pad("put", |old| {
+                    if old.layers.is_empty() {
+                        *old = pad;
+                    } else {
+                        old.layers = pad.layers;
+                    }
+                });
+                self.settle_put(id);
+                self.say(match was {
+                    Some(was) => format!(
+                        "{} replaced {was} on {}. UNDO: back",
+                        self.name(),
+                        self.pad_name()
+                    ),
+                    None => format!(
+                        "{} is on pad {}. Play it, or press REC to record it",
+                        self.name(),
+                        self.pad_name()
+                    ),
+                });
             }
-            Placing::Parts { layer, parts } => self.put_parts(layer, &parts, at),
+            Placing::Parts { layer, parts } => {
+                self.put_parts(layer, &parts, at);
+                self.screen = Screen::Home;
+            }
         }
-        self.screen = Screen::Home;
     }
 
     /// On SOUNDS, the sound SELECT is turned to, if it is one of the project's own: pressing an
@@ -241,6 +269,10 @@ impl App {
             PadRole::Levels
         } else if let Some(id) = self.sound_turned_to().filter(|_| !self.shift) {
             PadRole::Put(id)
+        } else if let Some(at) = self.shelf_turned_to().filter(|_| !self.shift) {
+            PadRole::Bring(at)
+        } else if self.chop_pads() {
+            PadRole::Part
         } else {
             PadRole::Play
         }
@@ -269,6 +301,10 @@ impl App {
     /// show it as a strip that stays until it is left. It names what the pads do now, never a
     /// mode they are not following.
     pub(crate) fn banner(&self) -> Option<(String, String)> {
+        // A sample take runs on every page, so it is named before any pad mode.
+        if let Some(take) = self.take_banner() {
+            return Some(take);
+        }
         // At HOME, BACK leaves the mode too; on a page it first goes HOME.
         let off = |key: &str| {
             if self.screen == Screen::Home {
@@ -295,7 +331,7 @@ impl App {
                 };
                 (
                     format!("Press a pad: {what}"),
-                    "Lit pads are empty. BACK: cancel".to_owned(),
+                    self.placing_leave().to_owned(),
                 )
             }
             PadRole::Copy { from } => (
@@ -500,6 +536,10 @@ impl App {
     /// Leaves whatever mode the banner names, as its leave key on the touch screen does, and
     /// BACK does too.
     pub(crate) fn leave_mode(&mut self) {
+        if self.take.is_some() {
+            self.end_take();
+            return;
+        }
         match self.pad_role() {
             PadRole::Place => self.cancel_placing(),
             PadRole::Put(_) | PadRole::Play | PadRole::Steps if self.taken().is_none() => {

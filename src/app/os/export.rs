@@ -325,7 +325,7 @@ mod tests {
         }
         let done = app.export_done().expect("it says where it went");
         assert!(done.starts_with("exports/"));
-        assert_eq!(app.page().title, "Export");
+        assert_eq!(app.page().title, "EXPORT");
         // BACK returns to the song, not all the way home.
         app.press(Key::Back);
         assert_eq!(app.screen, Screen::Song);

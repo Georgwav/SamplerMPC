@@ -326,10 +326,14 @@ mod tests {
     fn the_device_hears_a_sound_before_it_goes_on_a_pad() {
         let mut app = app();
         app.press(Key::Open(crate::app::Screen::Sounds));
-        assert_eq!(app.page().title, "Sounds");
+        assert_eq!(app.page().title, "SOUNDS");
         app.turn_select(1);
-        // A kit sound is on a pad already: the title says which, before any push.
-        assert!(app.page().title.starts_with("On A"), "{}", app.page().title);
+        // A kit sound is on a pad already: the page says which, before any push.
+        assert!(
+            app.page().subject.starts_with("On A"),
+            "{}",
+            app.page().subject
+        );
         let pads = app.pads().to_vec();
         app.push_select();
         assert_eq!(

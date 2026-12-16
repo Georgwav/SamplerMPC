@@ -222,6 +222,9 @@ pub struct App {
     master: Master,
     /// Per master knob: the tick it last wrote and when it was last turned by hand.
     turned: [Option<(u32, Instant)>; 3],
+    /// The knob last turned by hand and when, shown big on the screen for a moment: 0 to 2,
+    /// or 3 for Volume.
+    pub popup: Option<(usize, Instant)>,
     /// The pads soloed: while any are, only they are heard.
     solo: std::collections::BTreeSet<usize>,
     soloing: bool,
@@ -404,6 +407,7 @@ impl App {
             take_bars: 0,
             master: Master::default(),
             turned: [None; 3],
+            popup: None,
             solo: Default::default(),
             soloing: false,
             copy: false,
@@ -583,16 +587,21 @@ impl App {
             || self.take.is_some()
             || self.exporting()
             || self.previewing()
+            // A blinking light needs frames.
+            || self.recording == Recording::Armed
+            || self.copy
     }
 
     /// When to look again even if nothing happens.
     pub fn next_wake(&self) -> Option<Instant> {
         let message = self.message.as_ref().map(|(_, since)| *since + MESSAGE);
         let pass = self.record_pass.map(|(_, end)| end);
+        let popup = self.popup.map(|(_, since)| since + pages::POPUP);
         self.unsaved
             .map(|since| since + SAVE_AFTER)
             .into_iter()
             .chain(message)
+            .chain(popup)
             .chain(pass)
             .min()
     }
@@ -970,6 +979,13 @@ impl App {
         if recorded {
             self.send_pattern();
             self.unsaved = Some(Instant::now());
+            self.changed = true;
+        }
+        if self
+            .popup
+            .is_some_and(|(_, since)| since.elapsed() >= pages::POPUP)
+        {
+            self.popup = None;
             self.changed = true;
         }
         if self
@@ -1894,6 +1910,8 @@ impl App {
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
+        self.popup = Some((3, Instant::now()));
+        self.changed = true;
         self.send(Command::Volume(self.volume * self.volume * 0.9));
     }
 
@@ -1906,12 +1924,23 @@ impl App {
     }
 
     /// Every light on the keys: its name, its colour (0 red, 1 green, 2 blue, 3 white), how bright.
+    /// Colours follow the design system: white where you are, green time, blue how the pads
+    /// play, orange recording or removing.
     pub fn lights(&self) -> Vec<(&'static str, u8, f32)> {
         let on = |lit: bool| if lit { 1.0 } else { 0.0 };
+        // Waiting for the first pad, RECORD blinks; recording, it stays on.
         let record = match self.recording {
             Recording::Off => 0.0,
-            Recording::Armed => 0.45,
+            Recording::Armed => on(blink()),
             Recording::On => 1.0,
+        };
+        // PLAY, and the metronome while it clicks, beat with the sequence.
+        let beat = self.beat_glow();
+        let play = beat.unwrap_or(0.0);
+        let click = match (self.click, beat) {
+            (false, _) => 0.0,
+            (true, Some(beat)) if self.recording != Recording::Off => beat,
+            (true, _) => 1.0,
         };
         vec![
             ("led-shift", 3, on(self.shift)),
@@ -1924,17 +1953,17 @@ impl App {
             ("led-repeat", 1, on(self.repeat.is_some())),
             ("led-levels", 1, on(self.levels)),
             ("led-notes", 2, on(self.scale.is_some())),
-            ("led-mute", 0, on(self.mute || self.soloing)),
+            ("led-mute", 2, on(self.mute || self.soloing)),
             ("led-erase", 0, on(self.erase)),
-            ("led-copy", 0, on(self.copy)),
-            ("led-click", 3, on(self.click)),
+            ("led-copy", 3, on(self.copy)),
+            ("led-click", 1, click),
             ("led-full", 3, on(self.full)),
             ("led-tc", 1, on(self.grid > 0)),
             ("led-fx", 2, on(self.xy)),
             ("led-auto", 0, on(self.auto)),
-            ("led-record", 3, record),
+            ("led-record", 0, record),
             ("led-overdub", 0, on(self.overdub)),
-            ("led-play", 1, on(self.playing())),
+            ("led-play", 1, play),
         ]
     }
 
@@ -1956,6 +1985,10 @@ impl App {
                 return (0, 0.0);
             }
             let step = self.row / per * per + pad;
+            // The step playing now lights white, so the beat runs along the pads.
+            if self.playing() && self.step_now() == step {
+                return (3, 1.0);
+            }
             return (
                 0,
                 self.step_levels()
@@ -1967,16 +2000,56 @@ impl App {
         let Some(found) = self.pads().get(index) else {
             return (3, 0.0);
         };
-        let level = match (
-            found.layers.is_empty() || found.mute,
-            index == self.selection.pad,
-        ) {
-            (true, false) => 0.0,
-            (true, true) => 0.3,
-            (false, false) => 0.35,
-            (false, true) => 0.9,
+        let empty = found.layers.is_empty();
+        let selected = index == self.selection.pad;
+        // While a key changes what a press on a pad does, the pads show it in that key's colour.
+        if self.copy {
+            // The pad being copied blinks, waiting for the pad to copy it to.
+            if selected {
+                return (3, if blink() { 0.9 } else { 0.15 });
+            }
+        } else if self.soloing {
+            return if self.solo.contains(&index) {
+                (2, 0.9)
+            } else {
+                (found.color, if empty { 0.0 } else { 0.1 })
+            };
+        } else if self.erase {
+            // The pads with hits in this sequence, the ones a press would clear.
+            return (0, if self.has_hits(index) { 0.6 } else { 0.0 });
+        } else if self.mute && found.mute {
+            return (2, 0.6);
+        }
+        let level = match (empty, found.mute, selected) {
+            // A muted pad keeps a faint blue, so it never looks empty.
+            (false, true, _) => return (2, if selected { 0.4 } else { 0.15 }),
+            (true, _, false) => 0.0,
+            (true, _, true) => 0.3,
+            (false, _, false) => 0.35,
+            (false, _, true) => 0.9,
         };
         (found.color, level)
+    }
+
+    /// The pad has hits in the sequence, on any track.
+    fn has_hits(&self, index: usize) -> bool {
+        self.sequence().tracks.iter().any(|track| {
+            track
+                .events
+                .iter()
+                .any(|event| usize::from(event.pad) == index)
+        })
+    }
+
+    /// While it plays: 1 on each beat, falling away before the next. None when stopped.
+    fn beat_glow(&self) -> Option<f32> {
+        if !self.playing() {
+            return None;
+        }
+        let per_tick = pattern::frames_per_tick(self.sequence(), self.rate);
+        let tick = self.position() as f64 / per_tick;
+        let into = (tick % f64::from(PPQ)) / f64::from(PPQ);
+        Some((0.35 + 0.65 * (1.0 - into * 2.0).max(0.0)) as f32)
     }
 
     /// How loud each step of the selected pad is, 0 for none.
@@ -1995,6 +2068,12 @@ impl App {
     pub fn pad_shown(&self, index: usize) -> Option<usize> {
         (index / PADS_PER_BANK == self.bank).then_some(index % PADS_PER_BANK)
     }
+}
+
+/// Half a second on, half off: a light waiting for you.
+fn blink() -> bool {
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    START.elapsed().as_millis() % 1000 < 500
 }
 
 /// Off, then each choice in turn, then off again.
@@ -2069,5 +2148,71 @@ mod scale_tests {
         for root in 0..ROOTS.len() {
             assert!((-6..=6).contains(&note(minor, root, 0)));
         }
+    }
+}
+
+#[cfg(test)]
+mod light_tests {
+    use super::*;
+
+    fn app() -> App {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-lights-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: worker::Wake = Arc::new(|| {});
+        App::new(&home, None, 48_000, &wake)
+    }
+
+    fn light(app: &App, name: &str) -> (u8, f32) {
+        app.lights()
+            .into_iter()
+            .find(|(it, _, _)| *it == name)
+            .map(|(_, color, level)| (color, level))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_muted_pad_never_looks_empty() {
+        let mut app = app();
+        app.press(Key::Mute);
+        assert_eq!(light(&app, "led-mute").0, 2, "MUTE lights blue");
+        app.press_pad(2, 100);
+        assert_eq!(app.pad_light(2), (2, 0.6), "muted, in MUTE");
+        app.press(Key::Mute);
+        let (color, level) = app.pad_light(2);
+        assert_eq!(color, 2);
+        assert!(level > 0.0, "still shows once MUTE is off");
+    }
+
+    #[test]
+    fn erase_lights_only_pads_with_hits() {
+        let mut app = app();
+        assert!(app.pad_light(0).1 > 0.0, "the starter kit's pads are lit");
+        app.press(Key::Erase);
+        assert_eq!(light(&app, "led-erase").0, 0, "ERASE lights orange");
+        // A fresh sequence has no hits, so nothing would be erased.
+        assert!((0..16).all(|pad| app.pad_light(pad).1 == 0.0));
+    }
+
+    #[test]
+    fn record_is_orange_and_keeps_frames_coming_while_armed() {
+        let mut app = app();
+        assert!(!app.busy());
+        app.press(Key::Record);
+        assert_eq!(app.recording, Recording::Armed);
+        assert_eq!(light(&app, "led-record").0, 0);
+        assert!(app.busy(), "its blink needs frames");
+    }
+
+    #[test]
+    fn copy_blinks_the_pad_being_copied() {
+        let mut app = app();
+        app.press(Key::Copy);
+        let selected = app.selection.pad % PADS_PER_BANK;
+        assert_eq!(app.pad_light(selected).0, 3);
+        assert!(app.busy());
     }
 }

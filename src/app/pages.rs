@@ -12,9 +12,11 @@ use crate::project::model::{
     Effect, EffectKind, Layer, LayerPick, Length, MAX_INSERTS, Origin, PADS, PADS_PER_BANK, PPQ,
     Pad, PadMode, SequenceId, SongStep, SoundId, Stretch,
 };
-use crate::screen::{Body, Dial, Page, Spot, Strip};
+use crate::screen::{Body, Dial, Page, Popup, Run, Spot, Strip, Transport};
 
 const BARS: usize = 220;
+/// How long a turned knob's value stays big on the screen.
+pub(super) const POPUP: std::time::Duration = std::time::Duration::from_millis(1200);
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 /// Chops a part a beat long, at the sound's own tempo.
 pub(super) const BY_BEAT: usize = usize::MAX;
@@ -92,7 +94,7 @@ impl App {
         let (title, body, hint) = match self.screen {
             Screen::Home => self.home(),
             Screen::Sounds => (
-                self.sounds_title(),
+                "SOUNDS".into(),
                 Body::List {
                     rows: self.sound_rows(),
                     at: self.row,
@@ -102,7 +104,7 @@ impl App {
             Screen::Export => self.export_page(),
             Screen::Sample => self.sample_page(),
             Screen::Master => (
-                "Everything".into(),
+                "MASTER".into(),
                 Body::Words {
                     big: "Live effects".into(),
                     small: "Turn the three knobs while it plays".into(),
@@ -110,7 +112,7 @@ impl App {
                 "Double-click a knob to turn it off",
             ),
             Screen::Chop => {
-                let (cuts, count) = self.cuts_shown();
+                let (cuts, _) = self.cuts_shown();
                 let body = match self.wave(true) {
                     Some(peaks) => Body::Wave {
                         peaks,
@@ -120,7 +122,7 @@ impl App {
                     None => self.nothing(),
                 };
                 (
-                    format!("Chop into {count}"),
+                    "CHOP".into(),
                     body,
                     "Click a part to hear it. SELECT puts them on pads",
                 )
@@ -131,7 +133,7 @@ impl App {
                     .map(|(name, values)| ((*name).to_owned(), values.join(", ")))
                     .collect();
                 (
-                    self.name(),
+                    "PAD".into(),
                     Body::List { rows, at: self.row },
                     "Click a row; its three values are below",
                 )
@@ -148,7 +150,7 @@ impl App {
                     now: now.and_then(|now| now.checked_sub(from)),
                 };
                 (
-                    format!("{} bar {}", self.name(), bar + 1),
+                    "STEPS".into(),
                     body,
                     "Click a step, or press its pad. SHIFT + pad: the sound",
                 )
@@ -165,7 +167,7 @@ impl App {
                     .collect();
                 let at = self.selection.pad - from;
                 (
-                    self.name(),
+                    "MIX".into(),
                     Body::Strips { strips, at },
                     "Click a strip to pick it. SELECT mutes it",
                 )
@@ -188,7 +190,7 @@ impl App {
                         "SELECT to type a BPM, arrows to step it (SHIFT for tenths), or TAP in time",
                     ),
                 };
-                ("Tempo".into(), Body::Words { big, small }, hint)
+                ("TEMPO".into(), Body::Words { big, small }, hint)
             }
             Screen::Song => {
                 let mut rows: Vec<_> = self
@@ -209,7 +211,7 @@ impl App {
                 rows.push(("Copy this sequence".into(), String::new()));
                 rows.push(("Export".into(), "as a sound file".into()));
                 (
-                    "Song".into(),
+                    "SONG".into(),
                     Body::List { rows, at: self.row },
                     "PLAY plays the song. Export is the last row",
                 )
@@ -230,8 +232,11 @@ impl App {
             _ => hint.into(),
         };
         let bank = char::from(b'A' + (self.selection.pad / PADS_PER_BANK) as u8);
+        let subject = self.subject();
         Page {
             title,
+            subject,
+            transport: self.transport(),
             note: format!(
                 "{bank}{:02} · {} BPM",
                 self.selection.pad % PADS_PER_BANK + 1,
@@ -240,11 +245,68 @@ impl App {
             body,
             dials: self.dials(),
             hint,
+            rows: None,
+            shift: self.shift && !matches!(self.screen, Screen::Sounds),
+            popup: self.popup(),
             light: self.light,
             back: self.screen != Screen::Home,
             zoomed: self.zoomed,
             pointer: self.pointer,
         }
+    }
+
+    /// What the page is about, after its title.
+    fn subject(&self) -> String {
+        match self.screen {
+            Screen::Home | Screen::Master | Screen::Tempo => String::new(),
+            Screen::Sample => match &self.take {
+                Some(take) if take.started => format!("Recording {:.1} s", take.seconds()),
+                _ => String::new(),
+            },
+            Screen::Song => self.sequence().name.clone(),
+            Screen::Chop => match self.cuts().len() {
+                1 => "1 part".into(),
+                parts => format!("{parts} parts"),
+            },
+            Screen::Steps => format!("{}, bar {}", self.name(), self.row / self.bar_steps() + 1),
+            Screen::Sounds => self.sounds_subject(),
+            Screen::Export => String::new(),
+            Screen::Pad | Screen::Mix => self.name(),
+        }
+    }
+
+    /// Playing or recording, and the bar and beat while it runs.
+    fn transport(&self) -> Transport {
+        let state = match self.recording {
+            Recording::Armed => Run::Armed,
+            Recording::On => Run::Recording,
+            Recording::Off if self.overdub && self.playing() => Run::Recording,
+            Recording::Off if self.playing() => Run::Playing,
+            Recording::Off => Run::Stopped,
+        };
+        let position = self.playing().then(|| {
+            let step = self.step_now();
+            let per = self.bar_steps().max(1);
+            // Sixteenths in a beat: four in quarters, two in eighths.
+            let beat = (16 / usize::from(self.sequence().meter.1.max(1))).max(1);
+            format!("{}.{}", step / per + 1, step % per / beat + 1)
+        });
+        Transport { state, position }
+    }
+
+    /// The knob turned a moment ago, with its value.
+    fn popup(&self) -> Option<Popup> {
+        let (knob, _) = self.popup.filter(|(_, at)| at.elapsed() < POPUP)?;
+        let (name, value, share) = match self.dials().get(knob) {
+            Some(dial) => (dial.name.to_owned(), dial.value.clone(), dial.share),
+            None => ("Volume".to_owned(), percent(self.volume), self.volume),
+        };
+        Some(Popup {
+            name,
+            value,
+            share,
+            knob,
+        })
     }
 
     pub(super) fn name(&self) -> String {
@@ -268,7 +330,7 @@ impl App {
         };
         match &self.take {
             Some(take) if take.started => (
-                format!("Recording {:.1} s", take.seconds()),
+                "SAMPLE".into(),
                 Body::Wave {
                     peaks: Arc::new(take.peaks(BARS)),
                     cuts: Vec::new(),
@@ -279,7 +341,7 @@ impl App {
             Some(_) => {
                 let small = format!("Starts with the first sound from {from}");
                 (
-                    "Sample".into(),
+                    "SAMPLE".into(),
                     Body::Words {
                         big: "Listening".into(),
                         small,
@@ -290,7 +352,7 @@ impl App {
             None => {
                 let small = format!("Records {from} onto the next empty pad");
                 (
-                    "Sample".into(),
+                    "SAMPLE".into(),
                     Body::Words {
                         big: "Ready".into(),
                         small,
@@ -386,12 +448,17 @@ impl App {
 
     /// The step the sequence is on, so the screen is drawn again only when it moves.
     pub fn moving(&self) -> Option<usize> {
-        match self.screen {
-            Screen::Steps => self.playing().then(|| self.step_now()),
+        // The bar and beat in the title count on every page while it plays.
+        let step = self.playing().then(|| self.step_now());
+        let wave = match self.screen {
             Screen::Home | Screen::Chop => self
                 .play_share()
                 .map(|share| (share * BARS as f32) as usize),
             _ => None,
+        };
+        match (step, wave) {
+            (None, None) => None,
+            (step, wave) => Some(step.unwrap_or(0) * (BARS + 1) + wave.unwrap_or(BARS)),
         }
     }
 
@@ -404,15 +471,15 @@ impl App {
             .sum()
     }
 
-    /// Where a push puts the sound under SELECT, so the title says it before you push.
-    fn sounds_title(&self) -> String {
+    /// Where a push puts the sound under SELECT, so the page says it before you push.
+    fn sounds_subject(&self) -> String {
         let label = |pad: usize| {
             let bank = char::from(b'A' + (pad / PADS_PER_BANK) as u8);
             format!("{bank}{:02}", pad % PADS_PER_BANK + 1)
         };
         let count = self.project.sounds.len();
         let target = match self.row {
-            0 => return "Sounds".into(),
+            0 => return self.name(),
             row if row <= count => {
                 let id = self.project.sounds.keys().rev().nth(row - 1).copied();
                 id.and_then(|id| self.place_pad(id))
@@ -422,7 +489,7 @@ impl App {
         };
         match target {
             Some((pad, true)) => format!("On {}", label(pad)),
-            Some((pad, false)) => format!("Sounds to {}", label(pad)),
+            Some((pad, false)) => format!("To {}", label(pad)),
             None => "Every pad is full".into(),
         }
     }
@@ -435,7 +502,7 @@ impl App {
                 share,
             };
             return (
-                "Export".into(),
+                "EXPORT".into(),
                 body,
                 "It keeps going if you leave this page",
             );
@@ -445,7 +512,7 @@ impl App {
                 big: "Exported".into(),
                 small: format!("Mix.wav, in {folder}"),
             };
-            return ("Export".into(), body, "Push SELECT to write it again");
+            return ("EXPORT".into(), body, "Push SELECT to write it again");
         }
         let (has_song, seconds, empty) = self.export_about();
         if empty {
@@ -453,7 +520,7 @@ impl App {
                 big: "Nothing to export".into(),
                 small: "Record a beat first".into(),
             };
-            return ("Export".into(), body, "BACK goes to the song");
+            return ("EXPORT".into(), body, "BACK goes to the song");
         }
         let choice = &self.export_choice;
         let what = if has_song && !choice.sequence_only {
@@ -479,7 +546,7 @@ impl App {
             ),
         };
         (
-            "Export".into(),
+            "EXPORT".into(),
             body,
             "Push SELECT to write it. The knobs choose what",
         )
@@ -783,11 +850,9 @@ impl App {
                 ]
             }
             Screen::Pad => self.pad_dials(&pad, layer),
+            // Tempo is on the first knob wherever SHIFT reaches it.
             Screen::Steps if self.shift => self.tempo_dials(bars_dial),
-            Screen::Tempo => {
-                let [bars, swing, tempo] = self.tempo_dials(bars_dial);
-                [tempo, swing, bars]
-            }
+            Screen::Tempo => self.tempo_dials(bars_dial),
             Screen::Steps => match self.step() {
                 Some(step) => [
                     dial(
@@ -838,21 +903,21 @@ impl App {
         }
     }
 
-    /// Length, swing and tempo, for the Tempo page and SHIFT on Steps.
+    /// Tempo, swing and length, for the Tempo page and SHIFT on Steps.
     fn tempo_dials(&self, bars_dial: Dial) -> [Dial; 3] {
         let sequence = self.sequence();
         [
-            bars_dial,
-            dial(
-                "Swing",
-                format!("{:.0}%", sequence.swing * 100.0),
-                (sequence.swing - 0.5) * 4.0,
-            ),
             dial(
                 "Tempo",
                 bpm_words(sequence.tempo),
                 (sequence.tempo - 40.0) / 200.0,
             ),
+            dial(
+                "Swing",
+                format!("{:.0}%", sequence.swing * 100.0),
+                (sequence.swing - 0.5) * 4.0,
+            ),
+            bars_dial,
         ]
     }
 
@@ -998,6 +1063,7 @@ impl App {
     /// Turns one of the three knobs to a share of its range.
     pub fn set_dial(&mut self, index: usize, share: f64) {
         let share = share.clamp(0.0, 1.0);
+        self.popup = Some((index.min(2), std::time::Instant::now()));
         let tempo = (40.0 + share * 200.0).round();
         let swing = 0.5 + (share * 25.0).round() / 100.0;
         if self.shift && !matches!(self.screen, Screen::Steps | Screen::Sounds) {
@@ -1065,9 +1131,9 @@ impl App {
                 _ => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
             },
             (Screen::Steps, _) if self.shift => match index {
-                0 => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
+                0 => self.set_tempo(tempo),
                 1 => self.edit_sequence("swing", |one| one.swing = swing),
-                _ => self.set_tempo(tempo),
+                _ => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
             },
             (Screen::Steps, 0) => {
                 self.edit_step(|step| step.velocity = (share * 127.0).round().max(1.0) as u8);

@@ -292,7 +292,7 @@
       "roughness": 0.4,
       "metalness": 1,
       "grain": {
-        "size": 4e-05,
+        "size": 5e-05,
         "stretch": 1,
         "strength": 0.075,
         "roughnessJitter": 0.09
@@ -300,8 +300,8 @@
     },
     "engraving": {
       "$comment": "The signature, cut into the anodised top by a fine V-bit: the cut shows bare, brighter aluminium that glints as the device turns, with walls that catch the light. wall: how wide the cut's sloping walls are, in pixels of signature.png; depth: how deep they read to the light.",
-      "color": "#D4D6DA",
-      "roughness": 0.22,
+      "color": "#F6F6F8",
+      "roughness": 0.42,
       "metalness": 1,
       "wall": 4,
       "depth": 3.2
@@ -315,10 +315,12 @@
       "coat": 0.15
     },
     "table": {
-      "texture": "table.jpg",
-      "tile": 0.32,
+      "$comment": "Poured concrete, painted by the shader: tile is how many metres before the pattern repeats; tone its mean grey; clouds and mottle how strongly the large and middle patches show. Kept quiet, so it reads as stone at low angles rather than rippling.",
+      "tile": 0.6,
       "roughness": 0.88,
-      "brightness": 1.4
+      "tone": 0.6,
+      "clouds": 0.09,
+      "mottle": 0.08
     },
     "satin": {
       "roughness": 0.42,

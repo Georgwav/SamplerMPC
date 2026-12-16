@@ -1,5 +1,6 @@
 //! Draws the device on its table: shadow, studio light, glow, tone.
 
+use crate::design;
 use bytemuck::{Pod, Zeroable};
 use glam::camera::rh::{proj::directx, view::look_at_mat4};
 use glam::{Mat4, Vec3, Vec4};
@@ -252,7 +253,10 @@ impl Renderer {
             ],
         );
 
-        let lit = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let lit = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shader.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(lit_source().into()),
+        });
         let post = device.create_shader_module(wgpu::include_wgsl!("post.wgsl"));
         let pipeline = |spec: Spec| {
             let groups: Vec<_> = spec.groups.iter().map(|group| Some(*group)).collect();
@@ -929,6 +933,33 @@ fn paint_table(
         pass.draw(0..3, 0..1);
     }
     queue.submit([encoder.finish()]);
+}
+
+/// The device's shader, its finishes taken from the design system rather than written into it.
+fn lit_source() -> String {
+    let number = |path: &str| format!("{:?}", design::number(path));
+    let [r, g, b] = design::linear("material.engraving.color");
+    let tokens = [
+        ("GRAIN_SIZE", number("material.frame.grain.size")),
+        ("GRAIN_STRENGTH", number("material.frame.grain.strength")),
+        (
+            "GRAIN_JITTER",
+            number("material.frame.grain.roughnessJitter"),
+        ),
+        ("ENGRAVE_COLOR", format!("vec3f({r:?}, {g:?}, {b:?})")),
+        ("ENGRAVE_ROUGHNESS", number("material.engraving.roughness")),
+        ("TILE", number("material.table.tile")),
+        ("TABLE_ROUGHNESS", number("material.table.roughness")),
+        ("TABLE_TONE", number("material.table.tone")),
+        ("TABLE_CLOUDS", number("material.table.clouds")),
+        ("TABLE_MOTTLE", number("material.table.mottle")),
+    ];
+    let mut source: String = tokens
+        .iter()
+        .map(|(name, value)| format!("const {name} = {value};\n"))
+        .collect();
+    source.push_str(include_str!("shader.wgsl"));
+    source
 }
 
 /// A GPU to draw with, matched to a window's surface if there is one.

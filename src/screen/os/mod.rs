@@ -19,6 +19,7 @@ mod sample;
 mod sounds;
 
 pub use grid::{Grid, Keys};
+pub use main::pad_velocity;
 pub use mixer::MixStrip;
 pub use program::Card;
 pub use sample::Sample;

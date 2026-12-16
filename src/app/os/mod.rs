@@ -90,11 +90,8 @@ impl App {
                 let plays = match self.scale {
                     Some(scale) => Some((crate::app::note_name(self.pad_note(scale, key)), None)),
                     None if self.levels => {
-                        let velocity = crate::app::level_velocity(key);
-                        Some((
-                            format!("Level {velocity}"),
-                            Some(f32::from(velocity) / 127.0),
-                        ))
+                        let (_, name, fill) = self.levels_of.play(key, 100);
+                        Some((name, Some(fill)))
                     }
                     None => None,
                 };
@@ -832,6 +829,7 @@ mod tests {
             live: true,
             position,
             clock: 0,
+            shape: Default::default(),
         });
     }
 
@@ -1079,6 +1077,7 @@ mod tests {
             length: STEP,
             chance: 100,
             ratchet: 1,
+            shape: Default::default(),
         }];
         let more = find_on(&mut app, Tab::Grid, |spot| *spot == Spot::SwingBy(1));
         for _ in 0..4 {

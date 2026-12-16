@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::master::{Chain, Echo, Limiter, Master};
-use crate::project::model::{LayerPick, PADS, PadMode};
+use crate::project::model::{LayerPick, PADS, PadMode, Shape};
 
 pub type Frame = [f32; 2];
 
@@ -115,6 +115,7 @@ pub struct Hit {
     pub gain: f32,
     /// The track's pan, added to the pad's own: -1 left to 1 right.
     pub pan: f32,
+    pub shape: Shape,
 }
 
 /// One sequence laid out in frames, its hits in order.
@@ -128,6 +129,9 @@ pub struct Pattern {
 
 pub enum Command {
     Kit(Arc<Kit>),
+    /// Shapes the next hit sent, and that pad's repeats while it is held; any hit
+    /// sent without one plays plain.
+    Shape(Shape),
     Pattern(Arc<Pattern>),
     Hit {
         pad: u8,
@@ -245,6 +249,7 @@ pub enum Report {
         live: bool,
         position: u64,
         clock: u64,
+        shape: Shape,
     },
     Release {
         pad: u8,
@@ -338,6 +343,10 @@ struct Voice {
     fading: bool,
     /// The loudest it has been since the meters last looked.
     peak: f32,
+    /// Its own low-pass, as 16 Levels set it: how far it reaches, or 0 when open.
+    tone: f32,
+    low: Frame,
+    band: Frame,
 }
 
 pub struct Engine {
@@ -372,6 +381,10 @@ pub struct Engine {
     heard: Producer<Frame>,
     /// Velocity and tuning of every pad held down; velocity 0 is up.
     held: [(u8, i8); PADS],
+    /// How each pad's hits played by hand are shaped, while it is held.
+    shapes: [Shape; PADS],
+    /// The shape the next hit sent takes.
+    next_shape: Shape,
     /// Every note held down, as pad, velocity and tuning, lowest first.
     notes: Vec<(u8, u8, i8)>,
     arp: Arp,
@@ -475,6 +488,8 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         listening: false,
         heard,
         held: [(0, 0); PADS],
+        shapes: [Shape::default(); PADS],
+        next_shape: Shape::default(),
         notes: Vec::with_capacity(NOTES),
         arp: Arp::Off,
         arp_last: None,
@@ -639,12 +654,12 @@ impl Engine {
             let next = self.arp_next();
             let (pad, velocity, tune) = self.notes.get(next).copied().unwrap_or(self.notes[0]);
             self.arp_last = Some((pad, tune));
-            self.hit(pad, velocity, tune, None, LIVE);
+            self.hit(pad, velocity, tune, None, LIVE, self.shape_of(pad));
         } else if due {
             for pad in 0..PADS {
                 let (velocity, tune) = self.held[pad];
                 if velocity > 0 {
-                    self.hit(pad as u8, velocity, tune, None, LIVE);
+                    self.hit(pad as u8, velocity, tune, None, LIVE, self.shapes[pad]);
                 }
             }
         }
@@ -663,7 +678,7 @@ impl Engine {
             } else {
                 CLICK
             };
-            self.hit(pad, 127, 0, Some(1), LIVE);
+            self.hit(pad, 127, 0, Some(1), LIVE, Shape::default());
         }
         let to_click = every - into % every;
         to_click.min(length - into).max(1) as usize
@@ -681,7 +696,7 @@ impl Engine {
         }
         let short = (beat / 4.0) as u64;
         while let Some((pad, velocity, tune, let_go)) = self.waiting.pop() {
-            self.hit(pad, velocity, tune, None, LIVE);
+            self.hit(pad, velocity, tune, None, LIVE, self.shape_of(pad));
             // Let go before the beat: a held pad still sounds, for a sixteenth.
             if let_go {
                 for voice in &mut self.voices {
@@ -712,6 +727,7 @@ impl Engine {
                     hit.tune,
                     Some(hit.length),
                     (hit.gain, hit.pan),
+                    hit.shape,
                 );
             }
         }
@@ -751,6 +767,10 @@ impl Engine {
                 if let Some(held) = self.held.get_mut(usize::from(pad)) {
                     *held = (velocity, tune);
                 }
+                let shape = std::mem::take(&mut self.next_shape);
+                if let Some(kept) = self.shapes.get_mut(usize::from(pad)) {
+                    *kept = shape;
+                }
                 self.notes.retain(|note| (note.0, note.2) != (pad, tune));
                 if self.notes.len() < NOTES {
                     let at = self
@@ -770,7 +790,7 @@ impl Engine {
                         self.waiting.push((pad, velocity, tune, false));
                     }
                 } else if self.repeat.every < 1.0 {
-                    self.hit(pad, velocity, tune, None, LIVE);
+                    self.hit(pad, velocity, tune, None, LIVE, shape);
                 }
             }
             Command::Release { pad, tune } => {
@@ -841,6 +861,9 @@ impl Engine {
                     fade: 1.0,
                     fading: false,
                     peak: 0.0,
+                    tone: 0.0,
+                    low: [0.0; 2],
+                    band: [0.0; 2],
                 });
             }
             Command::Silence => {
@@ -848,14 +871,31 @@ impl Engine {
                 self.voices.iter_mut().for_each(|voice| voice.fading = true);
             }
             Command::Volume(volume) => self.target_volume = volume,
+            Command::Shape(shape) => self.next_shape = shape,
         }
     }
 
+    /// How a pad's hits played by hand are shaped right now.
+    fn shape_of(&self, pad: u8) -> Shape {
+        self.shapes
+            .get(usize::from(pad))
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// `track` is the level and pan of the track a sequenced hit comes from.
-    fn hit(&mut self, pad: u8, velocity: u8, tune: i8, length: Option<u64>, track: (f32, f32)) {
+    fn hit(
+        &mut self,
+        pad: u8,
+        velocity: u8,
+        tune: i8,
+        length: Option<u64>,
+        track: (f32, f32),
+        shape: Shape,
+    ) {
         let kit = Arc::clone(&self.kit);
         if let Some(Some(sound)) = kit.0.get(usize::from(pad)) {
-            self.start(pad, sound, velocity, tune, length, track);
+            self.start(pad, sound, velocity, tune, length, (track, shape));
         }
         if usize::from(pad) < PADS {
             let _ = self.reports.push(Report::Hit {
@@ -865,6 +905,7 @@ impl Engine {
                 live: length.is_none(),
                 position: self.position,
                 clock: self.clock,
+                shape,
             });
         }
         // `self.kit` still holds the kit, so this drop never frees it here.
@@ -878,7 +919,7 @@ impl Engine {
         velocity: u8,
         tune: i8,
         length: Option<u64>,
-        (track_level, track_pan): (f32, f32),
+        ((track_level, track_pan), shape): ((f32, f32), Shape),
     ) {
         let mut was_looping = false;
         for voice in &mut self.voices {
@@ -920,6 +961,16 @@ impl Engine {
             let side = |share: f32| level * share * std::f32::consts::SQRT_2;
             let looped = sound.mode == PadMode::Loop;
             let (copy, step) = higher(&layer.clip, (f64::from(tune) / 12.0).exp2(), looped);
+            let mut release_in = length.filter(|_| sound.mode == PadMode::Hold);
+            if shape.length < 1.0 && !looped {
+                // Of what is left to play: the copy's frames, at the speed it plays them.
+                let frames = match copy {
+                    0 => layer.clip.0.len(),
+                    copy => layer.clip.1[copy - 1].len(),
+                };
+                let gate = (frames as f64 / step * f64::from(shape.length.max(0.0))) as u64;
+                release_in = Some(release_in.map_or(gate, |held| held.min(gate)));
+            }
             self.voices.push(Voice {
                 clip: Arc::clone(&layer.clip),
                 pad,
@@ -931,10 +982,13 @@ impl Engine {
                 send: sound.send,
                 looped,
                 held: sound.mode == PadMode::Hold,
-                release_in: length.filter(|_| sound.mode == PadMode::Hold),
+                release_in,
                 fade: 1.0,
                 fading: false,
                 peak: 0.0,
+                tone: tone(shape.filter, self.rate),
+                low: [0.0; 2],
+                band: [0.0; 2],
             });
         }
     }
@@ -1067,7 +1121,10 @@ impl Voice {
                     return false;
                 }
             }
-            let source = self.source();
+            let mut source = self.source();
+            if self.tone > 0.0 {
+                source = self.filter(source);
+            }
             for side in 0..2 {
                 let sound = source[side] * self.gain[side] * self.fade;
                 self.peak = self.peak.max(sound.abs());
@@ -1077,6 +1134,21 @@ impl Voice {
             self.position += self.step;
         }
         true
+    }
+
+    /// Its own low-pass, gentle and without a peak, as one filter of the master's kind.
+    fn filter(&mut self, input: Frame) -> Frame {
+        const DAMP: f32 = 1.4;
+        let g = self.tone;
+        [0, 1].map(|side: usize| {
+            let high = (input[side] - (DAMP + g) * self.band[side] - self.low[side])
+                / (1.0 + g * (g + DAMP));
+            let band = g * high + self.band[side];
+            let low = g * band + self.low[side];
+            self.band[side] = g * high + band;
+            self.low[side] = g * band + low;
+            low
+        })
     }
 
     /// The clip where the voice is, smoothly between frames when it plays at another pitch.
@@ -1107,6 +1179,16 @@ impl Voice {
             ((bend * between + curve) * between + 0.5 * (c - a)) * between + b
         })
     }
+}
+
+/// A voice's low-pass reach for a filter amount from 16 Levels: 0 when open, and from
+/// 120 Hz at the bottom up to 16 kHz just below open.
+fn tone(filter: f32, rate: f32) -> f32 {
+    if filter >= 0.999 {
+        return 0.0;
+    }
+    let hertz = 120.0 * (16_000.0f32 / 120.0).powf(filter.clamp(0.0, 1.0));
+    (std::f32::consts::PI * hertz.min(rate * 0.45) / rate).tan()
 }
 
 /// Untouched up to 0.8, then rounded off, so whatever gets past the limiter never cracks.
@@ -1224,6 +1306,7 @@ mod tests {
             chance: 100,
             gain: 1.0,
             pan: 0.0,
+            shape: Default::default(),
         };
         for block in [1, 64, 128, 777, 4096] {
             let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
@@ -1262,6 +1345,7 @@ mod tests {
                     chance: 100,
                     gain: 1.0,
                     pan: 0.0,
+                    shape: Default::default(),
                 }],
                 length: 1000,
                 beat: 0.0,
@@ -1392,6 +1476,7 @@ mod tests {
                     chance: 100,
                     gain,
                     pan,
+                    shape: Default::default(),
                 }],
                 length: 1000,
                 beat: 0.0,
@@ -1438,6 +1523,7 @@ mod tests {
                 chance: 100,
                 gain: 1.0,
                 pan: 0.0,
+                shape: Default::default(),
             }],
             length: 1000,
             beat: 0.0,
@@ -1764,5 +1850,43 @@ mod tests {
             let both = remote.status.voices.load(Relaxed) == 2;
             assert_eq!(both, rings_on, "ring {ring}");
         }
+    }
+
+    #[test]
+    fn a_shaped_hit_is_darker_or_shorter_and_the_next_one_plain() {
+        let peak = |sound: &[f32]| sound.iter().fold(0.0f32, |p, x| p.max(x.abs()));
+        let shaped = |shape: Shape| {
+            let (mut remote, mut engine) = with(vec![tone_pad(8_000.0)]);
+            remote.send(Command::Shape(shape));
+            remote.send(Command::Hit {
+                pad: 0,
+                velocity: 127,
+                tune: 0,
+            });
+            let first = run(&mut engine, RATE as usize, 128);
+            remote.send(Command::Hit {
+                pad: 0,
+                velocity: 127,
+                tune: 0,
+            });
+            (first, run(&mut engine, 4800, 128))
+        };
+        let (dark, then) = shaped(Shape {
+            filter: 1.0 / 16.0,
+            length: 1.0,
+        });
+        assert!(
+            peak(&dark[2000..4800]) < 0.01,
+            "{}",
+            peak(&dark[2000..4800])
+        );
+        // An 8 kHz tone, read six times a cycle, peaks at 0.43 of its 0.5.
+        assert!(peak(&then[2000..]) > 0.4, "{}", peak(&then[2000..]));
+        let (short, _) = shaped(Shape {
+            filter: 1.0,
+            length: 0.25,
+        });
+        assert!(peak(&short[2000..11_000]) > 0.4);
+        assert_eq!(peak(&short[13_000..]), 0.0);
     }
 }

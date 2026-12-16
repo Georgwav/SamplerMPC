@@ -13,13 +13,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::app::{App, Ask, Key, Screen, TypeKey, worker::Wake};
+use crate::app::{App, Ask, Key, Screen, TextKey, TypeKey, worker::Wake};
 use crate::audio::output::{Output, Speakers};
 use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
 use crate::device::model::Model;
 use crate::device::render::{PartState, Placement, Renderer, gpu};
-use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help};
+use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help, rim_help};
 use crate::keys;
 use crate::menu::{Action, Bar};
 use crate::project::store;
@@ -50,6 +50,8 @@ const DETENT_GAP: Duration = Duration::from_millis(28);
 struct Prefs {
     volume: f32,
     settings: Vec<bool>,
+    /// The folder of your own samples, shown in the Library.
+    samples: Option<PathBuf>,
 }
 
 const SETTINGS_AT_FIRST: [bool; 5] = [true, true, true, false, false];
@@ -59,6 +61,7 @@ impl Default for Prefs {
         Self {
             volume: 0.8,
             settings: SETTINGS_AT_FIRST.to_vec(),
+            samples: None,
         }
     }
 }
@@ -81,6 +84,7 @@ impl Prefs {
             settings: (0..SETTINGS_AT_FIRST.len())
                 .map(|which| app.setting(which))
                 .collect(),
+            samples: app.samples().cloned(),
         }
     }
 
@@ -170,6 +174,8 @@ struct Desk {
     /// What on it is held down, and where the pointer went down.
     os_held: Option<(os::Hit, Vec2)>,
     os_hover: Option<os::Spot>,
+    /// Files dropped on the window since the last look.
+    dropped: Vec<PathBuf>,
     /// Where the touch screen was shown last: nowhere, on the device, or over the window.
     os_where: Option<bool>,
     modifiers: ModifiersState,
@@ -208,6 +214,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.listen_midi();
     let prefs = Prefs::load();
     app.set_volume(prefs.volume);
+    app.set_samples(prefs.samples.clone());
     let setting = |which: usize| {
         prefs
             .settings
@@ -246,6 +253,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         os_painted: Instant::now(),
         os_held: None,
         os_hover: None,
+        dropped: Vec::new(),
         os_where: None,
         modifiers: ModifiersState::empty(),
         turning: None,
@@ -329,7 +337,8 @@ impl ApplicationHandler<Event> for Desk {
             | WindowEvent::Occluded(false) => {
                 self.dirty = true;
             }
-            WindowEvent::DroppedFile(path) => self.app.add_file(path),
+            // Gathered, so a drop of many files is added as one.
+            WindowEvent::DroppedFile(path) => self.dropped.push(path),
             WindowEvent::CursorLeft { .. } => {
                 self.app.set_help(None);
                 if self.app.os.is_some() && self.os_held.is_none() {
@@ -393,6 +402,11 @@ impl ApplicationHandler<Event> for Desk {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        if !self.dropped.is_empty() {
+            let dropped = std::mem::take(&mut self.dropped);
+            self.app.add_files(dropped);
+            self.frame();
+        }
         let next = self
             .app
             .next_wake()
@@ -414,14 +428,18 @@ impl ApplicationHandler<Event> for Desk {
 impl Desk {
     fn menu(&mut self, events: &ActiveEventLoop, action: Action) {
         match action {
-            Action::NewProject => self.app.choose_project(0),
+            Action::NewProject => {
+                self.app.choose_project(0);
+                self.app.open_project_sheet(true);
+            }
+            Action::ProjectSheet => self.app.open_project_sheet(false),
             Action::OpenProject(row) => self.app.choose_project(row),
             Action::AddSounds => self.choose_file(),
             Action::Save => {
                 self.app.save();
                 self.app.say("Saved");
             }
-            Action::Export => self.app.export(),
+            Action::Export => self.app.open_export(),
             Action::ShowFolder => self.app.port("usb"),
             Action::Undo => self.app.undo(true),
             Action::Redo => self.app.undo(false),
@@ -673,8 +691,11 @@ impl Desk {
                 Some(point) => {
                     if let Some(hit) = os::hit_at(&self.os_hits, point) {
                         self.os_held = Some((hit, self.pointer));
-                        if self.app.os_press(hit, point) == Ask::ChooseFile {
-                            self.choose_file();
+                        match self.app.os_press(hit, point) {
+                            Ask::ChooseFile => self.choose_file(),
+                            Ask::FindFile(sound) => self.find_file(sound),
+                            Ask::ChooseFolder => self.choose_samples(),
+                            Ask::Nothing => {}
                         }
                     }
                     return;
@@ -788,7 +809,10 @@ impl Desk {
             let under =
                 point.and_then(|point| os::hit_at(&self.os_hits, point).map(|hit| hit.spot));
             // Over the grid and the wave every move shows; elsewhere only a new place does.
-            let follows = matches!(under, Some(os::Spot::Cells { .. } | os::Spot::Wave));
+            let follows = matches!(
+                under,
+                Some(os::Spot::Cells { .. } | os::Spot::Wave | os::Spot::CutAdd { .. })
+            );
             if under != self.os_hover || follows {
                 self.os_hover = under;
                 self.app.os_pointer = point;
@@ -798,6 +822,10 @@ impl Desk {
                 // The tempo slides when dragged up or down, so its pointer says so.
                 shown.window.set_cursor(match under {
                     Some(os::Spot::Tempo) => CursorIcon::NsResize,
+                    // What slides sideways says so.
+                    Some(os::Spot::Trim { .. } | os::Spot::CutMove { .. } | os::Spot::ZoomBar) => {
+                        CursorIcon::EwResize
+                    }
                     Some(_) => CursorIcon::Pointer,
                     None => CursorIcon::Default,
                 });
@@ -827,12 +855,25 @@ impl Desk {
             self.hover_screen();
             if let Some(shown) = &self.shown {
                 let under = self.under().map(|touch| touch.control);
-                self.app
-                    .set_help(under.map(|control| keys::hint(control, help(control))));
-                let icon = match under {
-                    Some(Control::Knob(_) | Control::Fader) => CursorIcon::Grab,
-                    Some(_) => CursorIcon::Pointer,
-                    None => CursorIcon::Grab,
+                // Off the controls, the rims say where a click on them leads.
+                let rim = match under {
+                    None if !self.stage.hand.up() => {
+                        self.view().and_then(|(size, aspect, pose)| {
+                            self.stage.rim(&pose, aspect, self.pointer / size)
+                        })
+                    }
+                    _ => None,
+                };
+                let help = match (under, rim) {
+                    (Some(control), _) => Some(keys::hint(control, help(control))),
+                    (None, Some(wall)) => rim_help(wall).map(str::to_owned),
+                    (None, None) => None,
+                };
+                self.app.set_help(help);
+                let icon = match (under, rim) {
+                    (Some(Control::Knob(_) | Control::Fader), _) => CursorIcon::Grab,
+                    (Some(_), _) | (None, Some(_)) => CursorIcon::Pointer,
+                    (None, None) => CursorIcon::Grab,
                 };
                 shown.window.set_cursor(icon);
             }
@@ -941,6 +982,14 @@ impl Desk {
 
     fn wheel(&mut self, by: f64) {
         if self.app.os.is_some() {
+            // Over the Sample tab's wave the wheel zooms; three lines make it twice as close.
+            let under = self
+                .os_point()
+                .and_then(|point| os::hit_at(&self.os_hits, point).map(|hit| (hit, point)));
+            if let Some((hit, (x, _))) = under {
+                self.app
+                    .sample_wheel(hit, x, (by / (SCROLL_STEP * 3.0)) as f32);
+            }
             return;
         }
         match self.under().map(|touch| touch.control) {
@@ -971,20 +1020,44 @@ impl Desk {
         }
     }
 
-    fn choose_file(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter(
-            "Sound",
-            &[
-                "wav", "mp3", "m4a", "aac", "flac", "aif", "aiff", "ogg", "caf",
-            ],
-        );
+    /// Asks where a missing sound's file is now.
+    fn find_file(&mut self, sound: crate::project::model::SoundId) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Find the missing sound")
+            .add_filter("Sound", &crate::media::files::EXTENSIONS);
         if let Some(shown) = &self.shown {
             dialog = dialog.set_parent(&*shown.window);
         }
         self.mouse_up();
-        for path in dialog.pick_files().unwrap_or_default() {
-            self.app.add_file(path);
+        if let Some(path) = dialog.pick_file() {
+            self.app.find_file(sound, path);
         }
+    }
+
+    /// Asks for the folder of your own samples, for the Library.
+    fn choose_samples(&mut self) {
+        let mut dialog = rfd::FileDialog::new().set_title("Choose your samples folder");
+        if let Some(folder) = self.app.samples() {
+            dialog = dialog.set_directory(folder);
+        }
+        if let Some(shown) = &self.shown {
+            dialog = dialog.set_parent(&*shown.window);
+        }
+        self.mouse_up();
+        if let Some(folder) = dialog.pick_folder() {
+            self.app.set_samples(Some(folder));
+            Prefs::of(&self.app).save();
+        }
+    }
+
+    fn choose_file(&mut self) {
+        let mut dialog =
+            rfd::FileDialog::new().add_filter("Sound", &crate::media::files::EXTENSIONS);
+        if let Some(shown) = &self.shown {
+            dialog = dialog.set_parent(&*shown.window);
+        }
+        self.mouse_up();
+        self.app.add_files(dialog.pick_files().unwrap_or_default());
     }
 
     // ---------- keyboard ----------
@@ -998,7 +1071,19 @@ impl Desk {
         if self.modifiers.super_key() {
             return;
         }
-        if self.tempo_key(code, down) {
+        if self.text_key(event, code, down) || self.tempo_key(code, down) {
+            return;
+        }
+        // On the Sample tab the arrows move the trim handle last touched; SHIFT makes it finer.
+        let nudge = match code {
+            KeyCode::ArrowLeft => -1,
+            KeyCode::ArrowRight => 1,
+            _ => 0,
+        };
+        if nudge != 0 && self.app.nudges() {
+            if down {
+                self.app.nudge_trim(nudge, self.modifiers.shift_key());
+            }
             return;
         }
         if down && code == KeyCode::Escape && self.app.os.is_some() {
@@ -1047,6 +1132,28 @@ impl Desk {
     }
 
     /// Typing a BPM, and stepping it with the arrows on the Tempo page. True if the key was used.
+    /// While words are typed, every key goes to them; none plays a pad.
+    fn text_key(&mut self, event: &KeyEvent, code: KeyCode, down: bool) -> bool {
+        if self.app.typing().is_none() {
+            return false;
+        }
+        if !down {
+            return true;
+        }
+        let key = match code {
+            KeyCode::Backspace | KeyCode::Delete => TextKey::Erase,
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Tab => TextKey::Done,
+            KeyCode::Escape => TextKey::Cancel,
+            _ => match &event.text {
+                Some(text) => TextKey::Text(text.to_string()),
+                None => return !is_modifier(code),
+            },
+        };
+        self.app.type_text(key);
+        self.dirty = true;
+        true
+    }
+
     fn tempo_key(&mut self, code: KeyCode, down: bool) -> bool {
         let typed = match code {
             KeyCode::Period | KeyCode::Comma | KeyCode::NumpadDecimal | KeyCode::NumpadComma => {

@@ -14,6 +14,9 @@ use crate::audio::midi::{self, Message, Order, Out, Target, Tempo};
 use crate::project::model::PPQ;
 use crate::project::store;
 
+/// What a MIDI key held down is known by, apart from the pads and the piano roll.
+const MIDI_KEYS: usize = 2000;
+
 /// The device's knobs a controller can turn, in the order they are learned:
 /// the three above the screen, then VOLUME.
 const LEARNED: usize = 4;
@@ -137,9 +140,9 @@ impl App {
     /// One message from MIDI IN, which arrived `at`.
     fn heard(&mut self, at: Instant, message: Message) {
         match message {
-            Message::Note((on, note, velocity)) => {
-                // MIDI OUT to a port that loops back (such as the IAC bus) would otherwise
-                // play each note again, forever.
+            // MIDI OUT to a port that loops back (such as the IAC bus) would otherwise
+            // play each note again, forever.
+            Message::Note((_, note, _))
                 if self
                     .link
                     .saved
@@ -150,18 +153,27 @@ impl App {
                         .link
                         .sent
                         .get(&note)
-                        .is_some_and(|sent| at.saturating_duration_since(*sent) < ECHO)
-                {
-                    return;
-                }
-                if let Some(pad) = midi::pad(note) {
+                        .is_some_and(|sent| at.saturating_duration_since(*sent) < ECHO) => {}
+            // Pads 36 to 51 play the pads, unless Notes is on: then, as every other key,
+            // they play the selected pad at that pitch, with 60 the sound as recorded.
+            Message::Note((on, note, velocity)) => match midi::pad(note) {
+                Some(pad) if self.scale.is_none() => {
                     if on {
                         self.press_pad(pad, velocity);
                     } else {
                         self.release_pad(pad);
                     }
                 }
-            }
+                _ => {
+                    let key = MIDI_KEYS + usize::from(note);
+                    if on {
+                        let velocity = if self.full { 127 } else { velocity };
+                        self.play_tune(key, note as i8 - 60, velocity);
+                    } else {
+                        self.release_pad(key);
+                    }
+                }
+            },
             Message::Control(channel, number, value) => self.controlled(channel, number, value),
             _ if !self.link.saved.follow => {}
             Message::Clock => {
@@ -426,6 +438,30 @@ mod tests {
         let wake: crate::app::worker::Wake = Arc::new(|| {});
         let (remote, engine) = engine(48_000);
         (App::new(&home, Some(remote), 48_000, &wake), engine)
+    }
+
+    #[test]
+    fn a_keyboard_plays_the_selected_pad_at_its_pitch() {
+        let (mut app, _) = app();
+        let now = Instant::now();
+        // Outside the pads' notes: the selected pad, middle C as recorded.
+        app.heard(now, Message::Note((true, 64, 100)));
+        assert_eq!(
+            app.held.get(&(MIDI_KEYS + 64)),
+            Some(&(app.selection.pad, vec![4]))
+        );
+        app.heard(now, Message::Note((false, 64, 0)));
+        assert!(app.held.is_empty());
+        // The pads' notes play pads, until Notes is on.
+        app.heard(now, Message::Note((true, 37, 100)));
+        assert!(app.held.contains_key(&1));
+        app.heard(now, Message::Note((false, 37, 0)));
+        app.press(crate::app::Key::Notes);
+        app.heard(now, Message::Note((true, 48, 100)));
+        assert_eq!(
+            app.held.get(&(MIDI_KEYS + 48)).map(|held| held.1[0]),
+            Some(-12)
+        );
     }
 
     #[test]

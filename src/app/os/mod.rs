@@ -1,21 +1,29 @@
 //! The full-window screen: what it shows, and what its clicks and drags do.
 //! What is shared by every tab lives here; each tab has its own module.
 
+mod export;
 mod grid;
 mod main;
 pub(super) mod mixer;
 mod program;
+mod project;
+mod record;
 mod sample;
+mod shelf;
 mod sounds;
 
+pub(super) use export::ExportChoice;
+pub(super) use shelf::Shelf;
 pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
 
 use super::{App, Key, Recording, Screen};
-use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode};
+use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
-use crate::screen::os::{Chosen, Hit, Knob, PadCell, Sequence, Spot, Tab, TrackRow, Value, View};
+use crate::screen::os::{
+    Chosen, Hit, Knob, PadCell, ProjectSpot, Sequence, Spot, Tab, TrackRow, Value, View,
+};
 
 /// How long a hit stays lit on the pads, in seconds.
 const GLOW: f32 = 0.35;
@@ -34,6 +42,10 @@ fn knob(dial: &Dial) -> Knob {
 pub enum Ask {
     Nothing,
     ChooseFile,
+    /// Where the missing file of this sound is now.
+    FindFile(SoundId),
+    /// A folder of your own samples, for the Library.
+    ChooseFolder,
 }
 
 impl App {
@@ -68,8 +80,38 @@ impl App {
         let grid = self.os_grid(&sequence);
         let first = self.bank * PADS_PER_BANK;
         let pads = self.pads().to_vec();
+        let chosen_pad = self.pad().cloned().unwrap_or_default();
+        let chosen_name = self.name();
         let cells = (first..first + PADS_PER_BANK)
             .map(|index| {
+                let key = index - first;
+                // Notes and 16 Levels: every pad plays the selected sound, its own way.
+                let plays = match self.scale {
+                    Some(scale) => Some((crate::app::note_name(self.pad_note(scale, key)), None)),
+                    None if self.levels => {
+                        let velocity = crate::app::level_velocity(key);
+                        Some((
+                            format!("Level {velocity}"),
+                            Some(f32::from(velocity) / 127.0),
+                        ))
+                    }
+                    None => None,
+                };
+                if let Some((plays, level)) = plays {
+                    return PadCell {
+                        name: chosen_name.clone(),
+                        color: chosen_pad.color,
+                        used: !chosen_pad.layers.is_empty(),
+                        mute: chosen_pad.mute,
+                        lit: if self.held.contains_key(&key) {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                        plays: Some(plays),
+                        level,
+                    };
+                }
                 let pad = pads.get(index).cloned().unwrap_or_default();
                 let name = pad
                     .layers
@@ -85,6 +127,8 @@ impl App {
                     used: !pad.layers.is_empty(),
                     mute: pad.mute,
                     lit,
+                    plays: None,
+                    level: None,
                 }
             })
             .collect();
@@ -158,6 +202,15 @@ impl App {
             pads: cells,
             pad: (self.selection.pad / PADS_PER_BANK == self.bank)
                 .then_some(self.selection.pad % PADS_PER_BANK),
+            repeat: self.repeat.map(|repeat| {
+                let rate = crate::app::REPEATS[repeat].0.replace(" triplet", "T");
+                if self.latch {
+                    format!("{rate} kept")
+                } else {
+                    rate
+                }
+            }),
+            full: self.full,
             banks: std::array::from_fn(|bank| {
                 self.pads()
                     .iter()
@@ -168,6 +221,7 @@ impl App {
             chosen,
             grid,
             sample,
+            rec: self.os_rec(),
             pointer: self.os_pointer,
             window: self.big_screen,
             progress: self.record_progress(),
@@ -191,11 +245,23 @@ impl App {
             } else {
                 Default::default()
             },
+            recorded: std::array::from_fn(|knob| {
+                self.sequence()
+                    .moves
+                    .iter()
+                    .any(|one| usize::from(one.knob) == knob)
+            }),
+            echo_time: self.project.mix.echo_time,
+            xy: self.xy.then_some([self.master.filter, self.master.echo]),
             browser: if tab == Tab::Sounds {
                 self.os_browser()
             } else {
                 Default::default()
             },
+            export: self.os_export(),
+            project: self.os_project(),
+            project_name: self.project.name.clone(),
+            saved: self.unsaved.is_none(),
         }
     }
 
@@ -212,6 +278,22 @@ impl App {
     /// A press on the full-window screen.
     pub fn os_press(&mut self, hit: Hit, (x, y): (f32, f32)) -> Ask {
         self.changed = true;
+        // A press anywhere else keeps what was typed, as a field does.
+        let typing_here = matches!(
+            hit.spot,
+            Spot::Search | Spot::Rename | Spot::Project(ProjectSpot::Name)
+        );
+        if self.text.is_some() && !typing_here {
+            self.finish_typing();
+        }
+        if self.project_press(hit) || self.export_press(hit) {
+            return Ask::Nothing;
+        }
+        if self.os == Some(Tab::Sounds)
+            && let Some(ask) = self.shelf_press(hit)
+        {
+            return ask;
+        }
         if self.tab_press(hit, (x, y), true) {
             return Ask::Nothing;
         }
@@ -257,11 +339,18 @@ impl App {
             }
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             Spot::AddFile => return Ask::ChooseFile,
+            Spot::Export(_) => self.open_export(),
+            Spot::FindFile => {
+                if let Some(id) = self.browse_chosen() {
+                    return Ask::FindFile(id);
+                }
+            }
             // Each tab answers its own.
             _ => {
                 let _ = self.main_press(hit)
                     || self.grid_press(hit, (x, y))
-                    || self.sample_press(hit, x);
+                    || self.sample_press(hit, x)
+                    || self.record_press(hit);
             }
         }
         Ask::Nothing
@@ -320,6 +409,15 @@ impl App {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
                 self.edit_layer("pitch", |layer| layer.semitones = semitones);
             }
+            Value::Fine => {
+                let cents = (share * 100.0 - 50.0).round() as i8;
+                self.edit_layer("fine", |layer| layer.cents = cents);
+            }
+            Value::Threshold => self.set_threshold(share),
+            Value::Sense => {
+                self.sense = share as f32;
+                self.changed = true;
+            }
             Value::Swing => {
                 let swing = 0.5 + (share * 25.0).round() / 100.0;
                 self.edit_sequence("swing", |one| one.swing = swing);
@@ -376,6 +474,113 @@ mod tests {
     pub(super) fn middle(hit: Hit) -> (f32, f32) {
         let [x, y, w, h] = hit.rect;
         (x + w / 2.0, y + h / 2.0)
+    }
+
+    #[test]
+    fn shift_repeat_keeps_a_pad_going_until_it_is_pressed_again() {
+        use crate::app::Key;
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Repeat);
+        assert!(app.latch && app.repeat.is_some());
+        app.press_pad(2, 100);
+        app.release_pad(2);
+        assert_eq!(app.latched.len(), 1);
+        app.press_pad(2, 100);
+        app.release_pad(2);
+        assert!(app.latched.is_empty());
+        app.press_pad(3, 100);
+        app.release_pad(3);
+        // Repeat off lets go of everything.
+        while app.repeat.is_some() {
+            app.press(Key::Repeat);
+        }
+        assert!(!app.latch && app.latched.is_empty());
+    }
+
+    #[test]
+    fn the_pads_say_what_they_play_with_notes_or_levels_on() {
+        use crate::app::Key;
+        let mut app = app();
+        assert!(app.os_view().pads.iter().all(|pad| pad.plays.is_none()));
+        app.press(Key::Notes);
+        let pads = app.os_view().pads;
+        // Minor from C: the first pad is the sound as recorded, the eighth an octave up.
+        assert_eq!(pads[0].plays.as_deref(), Some("C3"));
+        assert_eq!(pads[2].plays.as_deref(), Some("D#3"));
+        assert_eq!(pads[7].plays.as_deref(), Some("C4"));
+        app.press(Key::Levels);
+        let pads = app.os_view().pads;
+        assert_eq!(pads[0].plays.as_deref(), Some("Level 7"));
+        assert_eq!(pads[15].level, Some(1.0));
+        app.press(Key::Repeat);
+        assert_eq!(app.os_view().repeat.as_deref(), Some("1/16"));
+    }
+
+    #[test]
+    fn layers_split_soft_to_hard_without_gaps() {
+        use crate::app::pages::PAD_PAGES;
+        use crate::project::model::{Layer, Origin, Sound, SoundId};
+        let mut app = app();
+        let sound = Sound {
+            name: String::new(),
+            file: String::new(),
+            frames: 100,
+            rate: 48_000,
+            bpm: None,
+            key: None,
+            origin: Origin::File,
+        };
+        app.select(40);
+        app.edit_pad("test", |pad| {
+            pad.layers = vec![Layer::whole(SoundId(99), &sound); 3];
+        });
+        // All play together until split.
+        let card = &app.os_cards()[5];
+        assert_eq!(card.ranges, [(1, 127); 3]);
+        app.os = Some(Tab::Program);
+        app.set_card(5, 3, 1.0);
+        let ranges = app.os_cards()[5].ranges.clone();
+        assert_eq!(ranges, [(1, 42), (43, 84), (85, 127)]);
+        // Moving where the second starts moves where the first ends.
+        app.selection.layer = 1;
+        app.set_pad_dial_at(PAD_PAGES.len() - 1, 1, 60.0 / 126.0);
+        let ranges = app.os_cards()[5].ranges.clone();
+        assert_eq!(ranges[0], (1, 60));
+        assert_eq!(ranges[1], (61, 84));
+        // Clicking a band picks its layer.
+        let band = find_on(&mut app, Tab::Program, |spot| {
+            *spot
+                == Spot::Choose {
+                    card: 5,
+                    index: 0,
+                    pick: 2,
+                }
+        });
+        app.os_press(band, middle(band));
+        assert_eq!(app.selection.layer, 2);
+    }
+
+    #[test]
+    fn the_octave_moves_every_pad_and_its_name() {
+        let mut app = app();
+        app.press(crate::app::Key::Notes);
+        app.set_card(crate::app::pages::PAD_PAGES.len(), 4, 1.0);
+        assert_eq!(app.octave, 2);
+        assert_eq!(app.os_view().pads[0].plays.as_deref(), Some("C5"));
+        assert_eq!(app.pad_note(0, 0), 24);
+    }
+
+    #[test]
+    fn dynamics_is_set_on_the_shape_card() {
+        let mut app = app();
+        app.select(0);
+        if app.selection.layer_of(&app.project).is_none() {
+            return;
+        }
+        app.set_card(1, 3, 0.0);
+        assert_eq!(app.pad().map(|pad| pad.dynamics), Some(0.0));
+        assert_eq!(app.os_cards()[1].controls[3].value, "Off");
     }
 
     #[test]

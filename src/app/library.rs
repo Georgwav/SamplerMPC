@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
-use super::worker::{Added, Export, Job, Worker};
+use super::worker::{Added, Goes, Job, Worker};
 use super::{App, Recording, Screen, fresh};
 use crate::audio::engine::{Command, Frame};
 use crate::audio::input::Input;
@@ -12,11 +12,13 @@ use crate::project::model::{
     Layer, Length, MAX_LAYERS, Origin, PADS, PADS_PER_BANK, Pad, PadMode, Part, Project, Selection,
     Sound, SoundId,
 };
-use crate::project::{import, pattern, store};
+use crate::project::{import, store};
 use crate::split::{self, News, Split};
 
 /// A song longer than this can be split.
 const SONG: f64 = 20.0;
+/// Shorter than this there is too little to take apart.
+const SPLITTABLE: f64 = 4.0;
 /// How long a take can be before a pad is hit: quieter than this is silence.
 pub const QUIETEST: f32 = -60.0;
 
@@ -41,9 +43,17 @@ pub(super) struct Take {
     pub started: bool,
     threshold: f32,
     limit: Option<usize>,
+    /// How loud the input is now, 0 to 1: the loudest of what just came in, falling slowly.
+    pub level: f32,
 }
 
 impl Take {
+    /// How far through its set length, if it has one.
+    pub fn share(&self) -> Option<f32> {
+        self.limit
+            .map(|limit| (self.frames.len() as f32 / limit.max(1) as f32).min(1.0))
+    }
+
     pub fn seconds(&self) -> f32 {
         self.frames.len() as f32 / self.rate as f32
     }
@@ -56,7 +66,7 @@ impl Take {
             .map(|bar| {
                 bar.iter()
                     .step_by(7)
-                    .fold(0.0f32, |peak, x| peak.max(x[0].abs()))
+                    .fold(0.0f32, |peak, x| peak.max(x[0].abs()).max(x[1].abs()))
             })
             .chain(std::iter::repeat(0.0))
             .take(bars)
@@ -67,7 +77,231 @@ impl Take {
 impl App {
     // ---------- sounds ----------
 
-    pub(super) fn added(&mut self, added: Added) {
+    pub(super) fn added(&mut self, to: Goes, result: Result<Added, String>) {
+        let added = match (to, result) {
+            (_, Ok(added)) => added,
+            (Goes::Sounds, Err(_)) => {
+                self.adding_failed += 1;
+                return self.added_one_of_many();
+            }
+            (_, Err(message)) => return self.say(message),
+        };
+        match to {
+            Goes::Sounds => {
+                self.keep_sound(&added);
+                self.added_one_of_many();
+            }
+            Goes::Pad => {
+                let id = self.keep_sound(&added);
+                if self.place(id) {
+                    self.screen = Screen::Home;
+                    self.say(format!("{} is on pad {}", added.name, self.pad_name()));
+                }
+            }
+            Goes::Replace(id) => self.replaced(id, &added),
+        }
+    }
+
+    /// Takes a sound out of the project and off every pad. Its file stays, so undo brings it back.
+    pub(super) fn remove_sound(&mut self, id: SoundId) {
+        let Some(name) = self.project.sounds.get(&id).map(|sound| sound.name.clone()) else {
+            return;
+        };
+        self.edit("remove", |project, _| {
+            project.sounds.remove(&id);
+            for program in project.programs.values_mut() {
+                for pad in &mut program.pads {
+                    pad.layers.retain(|layer| layer.sound != id);
+                }
+            }
+        });
+        self.selection.layer = 0;
+        self.missing.remove(&id);
+        self.say(format!("{name} is removed. Undo brings it back"));
+    }
+
+    /// Names the project anew, and its folder with it.
+    pub(super) fn rename_project(&mut self, name: &str) {
+        if name == self.project.name {
+            return;
+        }
+        // Both write into the folder as they go.
+        if self.splitting.is_some() || self.exporting() {
+            return self.say("Rename it once the split or export is done");
+        }
+        let folder = store::free_name(&self.home, name, "");
+        let new = folder
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.save();
+        if self.folder.exists()
+            && let Err(error) = std::fs::rename(&self.folder, &folder)
+        {
+            return self.say(format!("Not renamed: {error}"));
+        }
+        self.folder = folder;
+        self.project.name = new.clone();
+        for project in self.past.iter_mut().chain(self.future.iter_mut()) {
+            project.name = new.clone();
+        }
+        self.save();
+        self.say(format!("The project is called {new}"));
+    }
+
+    /// Copies the project, sounds and all, and opens the copy.
+    pub fn duplicate_project(&mut self) {
+        if self.splitting.is_some() || self.exporting() {
+            return self.say("Copy it once the split or export is done");
+        }
+        self.save();
+        let copy = store::free_name(&self.home, &format!("{} copy", self.project.name), "");
+        if let Err(error) = store::copy(&self.folder, &copy) {
+            let _ = std::fs::remove_dir_all(&copy);
+            return self.say(format!("Not copied: {error}"));
+        }
+        let name = copy
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut project = self.project.clone();
+        project.name = name;
+        self.open_project(copy, project);
+    }
+
+    /// Moves the project's folder to the Trash, and opens the one changed before it.
+    pub(super) fn trash_project(&mut self) {
+        if self.splitting.is_some() || self.exporting() {
+            return self.say("Throw it away once the split or export is done");
+        }
+        let name = self.project.name.clone();
+        if let Err(error) = store::trash(&self.folder) {
+            return self.say(format!("Not moved to the Trash: {error}"));
+        }
+        let next = store::latest(&self.home).and_then(|folder| {
+            let project = store::load(&folder).ok()?;
+            Some((folder, project))
+        });
+        let (folder, project) = next.unwrap_or_else(|| {
+            let folder = store::free_name(&self.home, "Beat", "");
+            let project = fresh(&folder);
+            (folder, project)
+        });
+        // So opening the next one saves nothing back into the thrown-away folder.
+        (self.folder, self.project) = (folder.clone(), project.clone());
+        self.open_project(folder, project);
+        self.say(format!(
+            "{name} is in the Trash. {} is open",
+            self.project.name
+        ));
+    }
+
+    // ---------- missing files ----------
+
+    /// Notes which sounds have no file where the project says, so they can be found again.
+    pub(super) fn look_for_missing(&mut self) {
+        let folder = &self.folder;
+        self.missing = self
+            .project
+            .sounds
+            .iter()
+            .filter(|(_, sound)| !folder.join(&sound.file).is_file())
+            .map(|(id, _)| *id)
+            .collect();
+        if !self.missing.is_empty() {
+            let count = self.missing.len();
+            let (sounds, them) = if count == 1 {
+                ("sound is", "it")
+            } else {
+                ("sounds are", "them")
+            };
+            self.say(format!("{count} {sounds} missing. Find {them} in SOUNDS"));
+        }
+    }
+
+    /// A file chosen for a missing sound: brought in, and any other missing ones beside it too.
+    pub fn find_file(&mut self, id: SoundId, path: PathBuf) {
+        let mut found = vec![(id, path.clone())];
+        if let Some(beside) = path.parent() {
+            for other in self.missing.iter().filter(|one| **one != id) {
+                let Some(sound) = self.project.sounds.get(other) else {
+                    continue;
+                };
+                let name = std::path::Path::new(&sound.file)
+                    .file_name()
+                    .unwrap_or_default();
+                let there = beside.join(name);
+                if there.is_file() {
+                    found.push((*other, there));
+                }
+            }
+        }
+        self.say("Bringing it back");
+        for (id, path) in found {
+            self.worker.send(Job::Add {
+                path,
+                folder: self.folder.clone(),
+                to: Goes::Replace(id),
+            });
+        }
+    }
+
+    /// A missing sound has its file again; every pad that used it plays it.
+    fn replaced(&mut self, id: SoundId, added: &Added) {
+        let frames = added.audio.frames.len() as u64;
+        let (file, rate) = (added.file.clone(), added.audio.rate);
+        self.edit("find file", |project, _| {
+            if let Some(sound) = project.sounds.get_mut(&id) {
+                (sound.file, sound.frames, sound.rate) = (file, frames, rate);
+            }
+        });
+        self.missing.remove(&id);
+        self.audio.insert(id, Arc::clone(&added.audio));
+        self.reading.remove(&id);
+        self.outline = None;
+        let used = format!("\"sound\":{},", id.0);
+        self.clips.retain(|key, _| !key.contains(&used));
+        self.asked.retain(|key| !key.contains(&used));
+        self.sync();
+        let name = self
+            .project
+            .sounds
+            .get(&id)
+            .map_or("It", |sound| &sound.name);
+        let words = match self.missing.len() {
+            0 => format!("{name} is back"),
+            left => format!("{name} is back. {left} still missing"),
+        };
+        self.say(words);
+    }
+
+    /// Counts a file of a drop of many in, and says so when the last one is.
+    fn added_one_of_many(&mut self) {
+        self.adding.0 += 1;
+        let (done, all) = self.adding;
+        if done < all {
+            self.say(format!("Adding sounds: {done} of {all}"));
+            return;
+        }
+        let failed = std::mem::take(&mut self.adding_failed);
+        self.adding = (0, 0);
+        let good = all - failed;
+        let them = if good == 1 { "It is" } else { "They are" };
+        let mut words = match good {
+            0 => "None of those files could be read".to_owned(),
+            1 => format!("Added 1 sound. {them} in SOUNDS, under Files"),
+            _ => format!("Added {good} sounds. {them} in SOUNDS, under Files"),
+        };
+        if failed > 0 && good > 0 {
+            words += &format!(" ({failed} could not be read)");
+        }
+        self.say(words);
+    }
+
+    /// Writes a new sound into the project and starts finding its tempo and key.
+    fn keep_sound(&mut self, added: &Added) -> SoundId {
         let seconds = added.audio.frames.len() as f64 / f64::from(added.audio.rate);
         let origin = match added.origin {
             Origin::File if seconds > SONG => Origin::Song,
@@ -75,7 +309,7 @@ impl App {
         };
         let sound = Sound {
             name: added.name.clone(),
-            file: added.file,
+            file: added.file.clone(),
             frames: added.audio.frames.len() as u64,
             rate: added.audio.rate,
             bpm: None,
@@ -85,18 +319,17 @@ impl App {
         let mut id = SoundId(0);
         self.edit("add", |project, _| id = project.add_sound(sound));
         self.audio.insert(id, Arc::clone(&added.audio));
+        self.analysing.insert(id);
         self.worker.send(Job::Analyse {
             sound: id,
-            audio: added.audio,
+            audio: Arc::clone(&added.audio),
         });
-        if self.place(id) {
-            self.screen = Screen::Home;
-            self.say(format!("{} is on pad {}", added.name, self.pad_name()));
-        }
+        id
     }
 
     /// Tempo and key arrive a moment after the sound; they are no step of undo.
     pub(super) fn analysed(&mut self, id: SoundId, bpm: Option<f64>, key: Option<String>) {
+        self.analysing.remove(&id);
         for project in self.past.iter_mut().chain([&mut self.project]) {
             if let Some(sound) = project.sounds.get_mut(&id) {
                 (sound.bpm, sound.key) = (bpm, key.clone());
@@ -118,6 +351,13 @@ impl App {
             .position(|pad| pad.layers.iter().any(|layer| layer.sound == id));
         if let Some(pad) = on {
             return Some((pad, true));
+        }
+        // The pad you chose, if it is empty: recording on it puts the take there.
+        if pads
+            .get(self.selection.pad)
+            .is_some_and(|pad| pad.layers.is_empty())
+        {
+            return Some((self.selection.pad, false));
         }
         let from = self.bank * PADS_PER_BANK;
         (0..PADS)
@@ -148,7 +388,14 @@ impl App {
             self.say("A pad holds eight layers");
             return;
         }
-        self.edit_pad("layer", |pad| pad.layers.push(layer));
+        // Layers split soft to hard stay split, with room made for the new one at the top.
+        self.edit_pad("layer", |pad| {
+            let was_split = super::pages::split(pad);
+            pad.layers.push(layer);
+            if was_split {
+                super::pages::split_evenly(pad);
+            }
+        });
         self.selection.layer = self.pad().map_or(0, |pad| pad.layers.len() - 1);
         self.say(format!(
             "Layer {} of pad {}",
@@ -166,6 +413,18 @@ impl App {
     }
 
     // ---------- splitting ----------
+
+    /// A sound the touch screen offers to split: anything played or recorded, a few seconds
+    /// long or more, that is not a part itself and has not been split yet.
+    pub(super) fn splittable(&self, id: SoundId) -> bool {
+        let Some(sound) = self.project.sounds.get(&id) else {
+            return false;
+        };
+        let is_part = |one: &Sound| matches!(one.origin, Origin::Stem { song, .. } if song == id);
+        let done = self.project.sounds.values().any(is_part);
+        let kind = matches!(sound.origin, Origin::File | Origin::Song | Origin::Take);
+        kind && sound.seconds() >= SPLITTABLE && !done
+    }
 
     /// The selected sound, if it is a song that has not been split yet.
     pub(super) fn can_split(&self) -> Option<SoundId> {
@@ -340,7 +599,7 @@ impl App {
         let input = if self.sample_self {
             None
         } else {
-            Some(Input::open())
+            Some(Input::open(self.input_name.as_deref()))
         };
         let input = match input.transpose() {
             Ok(input) => input,
@@ -361,6 +620,7 @@ impl App {
             threshold: 10f32.powf(self.threshold / 20.0),
             limit: (self.take_bars > 0)
                 .then(|| (bar * f64::from(self.take_bars) * f64::from(rate)).round() as usize),
+            level: 0.0,
         });
         self.changed = true;
     }
@@ -386,6 +646,15 @@ impl App {
                 .map(|remote| remote.heard())
                 .unwrap_or_default(),
         };
+        // The meter: the loudest of what came in, or a slow fall when it was quiet.
+        let loudest = new.iter().fold(0.0f32, |peak, frame| {
+            peak.max(frame[0].abs()).max(frame[1].abs())
+        });
+        if !new.is_empty() {
+            let level = loudest.max(take.level * 0.8);
+            self.changed |= (level - take.level).abs() > 0.002;
+            take.level = level;
+        }
         if !take.started {
             let loud = new
                 .iter()
@@ -415,6 +684,8 @@ impl App {
             frames: take.frames,
             rate: take.rate,
             folder: self.folder.clone(),
+            name: "Take".into(),
+            origin: Origin::Take,
         });
     }
 
@@ -430,7 +701,8 @@ impl App {
         (self.project, self.folder) = (project, folder);
         self.selection = Selection::default();
         self.recording = Recording::Off;
-        (self.overdub, self.song, self.bank, self.solo) = (false, false, 0, None);
+        (self.overdub, self.song, self.bank) = (false, false, 0);
+        self.solo.clear();
         self.audio.clear();
         self.reading.clear();
         self.clips.clear();
@@ -448,6 +720,7 @@ impl App {
         // Opened last is what opens next time.
         self.save();
         self.say(format!("{} is open", self.project.name));
+        self.look_for_missing();
     }
 
     /// A new one, the ones you have, and old ones that can be brought over: name, note, folder.
@@ -500,58 +773,6 @@ impl App {
                 self.say(format!("Missing sounds: {}", missing.join(", ")));
             }
             Ok(_) => {}
-            Err(message) => self.say(message),
-        }
-    }
-
-    // ---------- export ----------
-
-    /// Writes the song, or this sequence if there is none, as a mix and pad by pad.
-    pub fn export(&mut self) {
-        let pattern = pattern::song(&self.project, self.rate).unwrap_or_else(|| {
-            pattern::sequence(&self.project, self.sequence(), self.rate, false, &[])
-        });
-        if pattern.hits.is_empty() {
-            return self.say("Record something first, then export it");
-        }
-        // "A01 Kick": the pad first, so the files sort as the pads do.
-        let names = self.pads().iter().enumerate().map(|(index, pad)| {
-            let sound = pad
-                .layers
-                .first()
-                .and_then(|layer| self.project.sounds.get(&layer.sound));
-            let label = format!(
-                "{}{:02}",
-                char::from(b'A' + (index / PADS_PER_BANK) as u8),
-                index % PADS_PER_BANK + 1
-            );
-            sound.map_or(label.clone(), |sound| format!("{label} {}", sound.name))
-        });
-        let export = Export {
-            names: names.collect(),
-            kit: Arc::clone(&self.kit),
-            pattern,
-            rate: self.rate,
-            folder: self.folder.join("exports"),
-            name: self.project.name.clone(),
-            master: self.master,
-            echo: self.echo_time(),
-        };
-        self.worker.send(Job::Export(export));
-        self.say("Exporting");
-    }
-
-    pub(super) fn exported(&mut self, result: Result<PathBuf, String>) {
-        match result {
-            Ok(path) => {
-                if self.reveal {
-                    let _ = std::process::Command::new("open")
-                        .arg("-R")
-                        .arg(&path)
-                        .spawn();
-                }
-                self.say("Exported: the mix and every pad");
-            }
             Err(message) => self.say(message),
         }
     }

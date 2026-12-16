@@ -45,7 +45,12 @@ pub struct WholeMix {
     pub filter: f32,
     pub echo: f32,
     pub crunch: f32,
+    /// How far apart echoes are, one of `ECHO_TIMES`.
+    pub echo_time: u8,
 }
+
+/// The echo times to pick from: their name and their length in beats.
+pub const ECHO_TIMES: [(&str, f64); 3] = [("1/8", 0.5), ("Dotted 1/8", 0.75), ("1/4", 1.0)];
 
 impl Default for WholeMix {
     fn default() -> Self {
@@ -53,7 +58,16 @@ impl Default for WholeMix {
             filter: 0.5,
             echo: 0.0,
             crunch: 0.0,
+            // A dotted eighth, the echo that sits best in a groove.
+            echo_time: 1,
         }
+    }
+}
+
+impl WholeMix {
+    /// How far apart echoes are, in beats.
+    pub fn echo_beats(&self) -> f64 {
+        ECHO_TIMES[usize::from(self.echo_time).min(ECHO_TIMES.len() - 1)].1
     }
 }
 
@@ -249,6 +263,8 @@ pub struct Pad {
     pub mute: bool,
     pub choke: Option<u8>,
     pub color: u8,
+    /// How much softer a soft hit is: 1 follows how hard you hit, 0 plays every hit the same.
+    pub dynamics: f32,
     pub level: f32,
     pub pan: f32,
     /// How much goes on to the echo every pad shares.
@@ -266,6 +282,7 @@ impl Default for Pad {
             mute: false,
             choke: None,
             color: 0,
+            dynamics: 1.0,
             level: 0.9,
             pan: 0.0,
             send: 0.0,

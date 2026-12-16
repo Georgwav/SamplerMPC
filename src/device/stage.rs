@@ -63,6 +63,8 @@ const SLIDE: f32 = 0.0541;
 /// How deep the rims are that lead down to the front wall and round to the back (m).
 const FRONT_RIM: f32 = 0.016;
 const BACK_RIM: f32 = 0.01;
+/// How far the last setting knob's name runs right of its dots (m).
+const NAME_REACH: f32 = 0.015;
 /// Clicks this far outside a control still count as on it.
 const MARGIN: f32 = 0.001;
 const SWEEP: f32 = PI * 5.0 / 3.0;
@@ -72,6 +74,15 @@ const FLASH_DECAY: f32 = 9.0;
 static COLORS: LazyLock<[Vec3; 4]> = LazyLock::new(|| ["red", "green", "navy", "white"].map(glow));
 /// The warm white of the level meter, the gain ring and a lit setting dot.
 static WARM: LazyLock<Vec3> = LazyLock::new(|| glow("warm"));
+
+/// A pad's light in its colour. White would vanish into the white pad it sits on, so a white
+/// pad's light is the warm white instead, which still shows against it.
+fn pad_glow(color: u8) -> Vec3 {
+    match usize::from(color) % 4 {
+        3 => *WARM,
+        index => COLORS[index],
+    }
+}
 
 fn glow(name: &str) -> Vec3 {
     Vec3::from(design::linear(&format!("color.glow.{name}")))
@@ -151,6 +162,8 @@ pub struct Stage {
     frame: (Vec3, Vec3),
     /// The setting knobs and their dots, which the front view comes close to.
     settings: Option<(Vec3, Vec3)>,
+    /// The connections, which the back view comes close to.
+    ports: Option<(Vec3, Vec3)>,
 }
 
 fn key(name: &str) -> Option<Key> {
@@ -203,7 +216,9 @@ pub fn help(control: Control) -> &'static str {
                 "TAP TEMPO: press it in time to set the tempo. SHIFT: match the sound's tempo"
             }
             Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: the ones before",
-            Key::Repeat => "REPEAT: hold a pad and it repeats in time",
+            Key::Repeat => {
+                "REPEAT: hold a pad and it repeats in time. SHIFT: it keeps going once let go"
+            }
             Key::Levels => "SOFT TO HARD: the 16 pads play this sound, from soft to hard",
             Key::Notes => "NOTES: the pads play this sound as a scale. SHIFT: chords",
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
@@ -245,6 +260,15 @@ pub fn help(control: Control) -> &'static str {
             "power" => "POWER: quits",
             _ => "Shows what is connected",
         },
+    }
+}
+
+/// One line on where a click on a rim leads, for the screen while the pointer rests on it.
+pub fn rim_help(wall: View) -> Option<&'static str> {
+    match wall {
+        View::Front => Some("SETTINGS: click to see the setting knobs on the front"),
+        View::Back => Some("PORTS: click to see the connections on the back"),
+        _ => None,
     }
 }
 
@@ -336,9 +360,17 @@ impl Stage {
                 part.name.starts_with("setting-") || part.name.starts_with("led-setting-")
             })
             .map(|part| (part.min, part.max))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            // The last knob's name and ends run on to its right; keep them in the picture.
+            .map(|(min, max)| (min, max + Vec3::X * NAME_REACH));
+        let ports = parts
+            .iter()
+            .filter(|part| part.name.starts_with("port-"))
+            .map(|part| (part.min, part.max))
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         Self {
             settings,
+            ports,
             parts,
             targets,
             presses,
@@ -370,8 +402,9 @@ impl Stage {
                 (self.min + self.max) / 2.0 + Vec3::Y * self.hand.height(self.max - self.min);
             return Pose::held(centre, self.max - self.min, aspect);
         }
-        match (view, self.settings) {
-            (View::Front, Some((min, max))) => Pose::facing(min, max, aspect),
+        match (view, self.settings, self.ports) {
+            (View::Front, Some((min, max)), _) => Pose::facing(min, max, aspect, 1.0),
+            (View::Back, _, Some((min, max))) => Pose::facing(min, max, aspect, -1.0),
             _ => Pose::of(view, self.max - self.min, self.screen, aspect),
         }
     }
@@ -569,11 +602,7 @@ impl Stage {
         }
         for pad in 0..16 {
             let (color, level) = app.pad_light(pad);
-            self.light(
-                &format!("led-pad-{pad}"),
-                COLORS[usize::from(color) % 4],
-                level,
-            );
+            self.light(&format!("led-pad-{pad}"), pad_glow(color), level);
         }
         for (pad, strength) in std::mem::take(&mut app.flashes) {
             if let Some(pad) = app.pad_shown(pad)

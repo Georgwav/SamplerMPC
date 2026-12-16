@@ -30,6 +30,21 @@ pub struct Browser {
     pub place: Option<String>,
     /// The chosen sound is on that pad already.
     pub placed: bool,
+    /// What the list is filtered by, and whether it is being typed.
+    pub search: String,
+    pub searching: bool,
+    /// The order the list is in.
+    pub sort: &'static str,
+    /// The chosen sound's new name, while it is typed.
+    pub renaming: Option<String>,
+    /// How far through the chosen sound it is, while it is heard.
+    pub hearing: Option<f32>,
+    /// Hear plays only the start of the chosen sound.
+    pub cut: bool,
+    /// The Library is open: sounds from outside the project.
+    pub library: bool,
+    /// The samples folder shown in the Library, if one is chosen.
+    pub samples: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,6 +54,10 @@ pub struct SoundRow {
     pub seconds: f64,
     /// The pad it is on, if any.
     pub pad: Option<String>,
+    /// Its file is not where the project says.
+    pub missing: bool,
+    /// Where it is kept, for a sound of the Library: a project, or "Samples".
+    pub from: Option<String>,
 }
 
 /// Height of a folder, a sound and a key on this tab.
@@ -79,7 +98,14 @@ fn folders(ui: &mut Ui, browser: &Browser, [x, y, w, h]: [f32; 4]) {
         ui.hit(rect, Spot::Folder(index));
         fy += ROW + 4.0;
     }
-    add_file(ui, [x, y + h - KEY, w, KEY]);
+    // In and out sit together: what comes in above, what goes out below.
+    add_file(ui, [x, y + h - KEY * 2.0 - 8.0, w, KEY]);
+    ui.button(
+        [x, y + h - KEY, w, KEY],
+        "Export…",
+        false,
+        Spot::Export(ExportSpot::Open),
+    );
 }
 
 /// The key that opens a file: a plus, then its name.
@@ -102,23 +128,22 @@ fn add_file(ui: &mut Ui, rect: [f32; 4]) {
 
 /// The sounds of the open folder. Each row plays when clicked, and says so with a play mark.
 fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
+    search(ui, browser, [lx, y, lw, KEY]);
+    let (y, h) = (y + KEY + 10.0, h - KEY - 10.0);
     let fit = (((h - 40.0) / ROW).floor() as usize).max(1);
     if browser.rows.is_empty() {
         let name = browser
             .folders
             .get(browser.folder)
             .map_or("this folder", |(name, _)| name);
+        let empty = if browser.search.is_empty() {
+            format!("No sounds in {name} yet")
+        } else {
+            format!("No sounds called \"{}\" in {name}", browser.search)
+        };
+        ui.text(&empty, lx, y + 22.0, 15.0, ui.inks.ink, 0.0, lw);
         ui.text(
-            &format!("No sounds in {name} yet"),
-            lx,
-            y + 22.0,
-            15.0,
-            ui.inks.ink,
-            0.0,
-            lw,
-        );
-        ui.text(
-            "Drop files on the window, or",
+            "Drop files or folders on the window, or",
             lx,
             y + 46.0,
             14.0,
@@ -140,7 +165,28 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
             play_mark(ui, lx + 16.0, ry + (ROW - 4.0) / 2.0, 5.5, ink);
         }
         let tag_w = if row.pad.is_some() { 48.0 } else { 0.0 };
-        let detail = format!("{}  {:.1} s", row.kind, row.seconds);
+        let detail = if row.missing {
+            "Missing".to_owned()
+        } else if let Some(from) = &row.from {
+            match row.seconds {
+                0.0 => from.clone(),
+                seconds => format!("{from}  {seconds:.1} s"),
+            }
+        } else {
+            let seconds = row.seconds;
+            if seconds >= 60.0 {
+                let (minutes, rest) = ((seconds / 60.0) as u32, seconds as u32 % 60);
+                format!("{}  {minutes}:{rest:02}", row.kind)
+            } else {
+                format!("{}  {seconds:.1} s", row.kind)
+            }
+        };
+        // A missing file reads in the accent, so it stands out in a long list.
+        let dim = if row.missing && !on {
+            ui.inks.accent
+        } else {
+            dim
+        };
         ui.text(
             &row.name,
             lx + 30.0,
@@ -196,12 +242,109 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
     }
 }
 
+/// A field to type in, filtering as it goes, and the key that puts the list in another order.
+fn search(ui: &mut Ui, browser: &Browser, [x, y, w, h]: [f32; 4]) {
+    let sort_w = 150.0f32.min(w * 0.35);
+    let field = [x, y, w - sort_w - 8.0, h];
+    if ui.over(field) || browser.searching {
+        ui.fill(field, RADIUS.medium, ui.inks.line);
+    }
+    let edge = if browser.searching {
+        ui.inks.accent
+    } else {
+        ui.inks.line
+    };
+    ui.outline(field, RADIUS.medium, edge, 2.0);
+    // A magnifier: a ring and its handle.
+    let (cx, cy) = (x + 20.0, y + h / 2.0 - 1.0);
+    ui.outline([cx - 6.0, cy - 6.0, 12.0, 12.0], 6.0, ui.inks.dim, 1.8);
+    ui.path(
+        &[(cx + 4.5, cy + 4.5), (cx + 9.0, cy + 9.0)],
+        ui.inks.dim,
+        Some(1.8),
+    );
+    let (words, ink) = match (browser.search.as_str(), browser.searching) {
+        (typed, true) => (format!("{typed}_"), ui.inks.ink),
+        ("", false) => ("Search sounds".to_owned(), ui.inks.dim),
+        (typed, false) => (typed.to_owned(), ui.inks.ink),
+    };
+    ui.text(
+        &words,
+        x + 38.0,
+        y + h / 2.0 + 5.0,
+        15.0,
+        ink,
+        0.0,
+        field[2] - 76.0,
+    );
+    ui.hit(field, Spot::Search);
+    if !browser.search.is_empty() {
+        // A cross that empties it.
+        let clear = [field[0] + field[2] - 36.0, y, 36.0, h];
+        let (cx, cy) = (clear[0] + 18.0, y + h / 2.0);
+        let ink = if ui.over(clear) {
+            ui.inks.ink
+        } else {
+            ui.inks.dim
+        };
+        ui.path(
+            &[(cx - 5.0, cy - 5.0), (cx + 5.0, cy + 5.0)],
+            ink,
+            Some(2.0),
+        );
+        ui.path(
+            &[(cx - 5.0, cy + 5.0), (cx + 5.0, cy - 5.0)],
+            ink,
+            Some(2.0),
+        );
+        ui.hit(clear, Spot::SearchClear);
+    }
+    ui.button(
+        [x + w - sort_w, y, sort_w, h],
+        browser.sort,
+        false,
+        Spot::Sort,
+    );
+}
+
+/// The name of the chosen sound, or the field it is renamed in.
+fn name(ui: &mut Ui, browser: &Browser, chosen: &SoundRow, [ax, y, about_w]: [f32; 3]) {
+    match &browser.renaming {
+        Some(typed) => {
+            let field = [ax - 8.0, y, about_w + 8.0, 32.0];
+            ui.fill(field, RADIUS.medium, ui.inks.line);
+            ui.outline(field, RADIUS.medium, ui.inks.accent, 2.0);
+            let typed = format!("{typed}_");
+            ui.text(&typed, ax, y + 23.0, 20.0, ui.inks.ink, 0.0, about_w - 8.0);
+        }
+        None => ui.text(&chosen.name, ax, y + 22.0, 20.0, ui.inks.ink, 0.0, about_w),
+    }
+}
+
+/// Rename and Remove, at the foot of the chosen sound.
+fn manage(ui: &mut Ui, browser: &Browser, [ax, y, about_w]: [f32; 3]) {
+    let half = (about_w - 8.0) / 2.0;
+    let renaming = browser.renaming.is_some();
+    let words = if renaming { "Keep the name" } else { "Rename" };
+    ui.button([ax, y, half, KEY], words, renaming, Spot::Rename);
+    ui.button(
+        [ax + half + 8.0, y, half, KEY],
+        "Remove",
+        false,
+        Spot::Remove,
+    );
+}
+
 /// The chosen sound: its name, its outline, and what to do with it.
 /// With nothing chosen the keys stay where they are, greyed, so it is clear what will be there.
-fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
+fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
+    if browser.library {
+        return shelf(ui, browser, [ax, y, about_w, h]);
+    }
     let chosen = browser.chosen.and_then(|at| browser.rows.get(at));
     if let Some(chosen) = chosen {
-        ui.text(&chosen.name, ax, y + 22.0, 20.0, ui.inks.ink, 0.0, about_w);
+        name(ui, browser, chosen, [ax, y, about_w]);
+        manage(ui, browser, [ax, y + h - KEY, about_w]);
         ui.text(
             &browser.about,
             ax,
@@ -223,6 +366,11 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
         );
     }
     let wave = [ax, y + 60.0, about_w, 110.0];
+    let missing = chosen.is_some_and(|row| row.missing);
+    if missing {
+        missing_file(ui, [ax, y + 60.0, about_w, 0.0]);
+        return;
+    }
     let live = chosen.is_some();
     if live && ui.over(wave) {
         ui.fill(wave, RADIUS.medium, ui.inks.tile);
@@ -245,6 +393,15 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
             ui.inks.line,
         ),
     }
+    // The playhead, while it is heard; and where Hear stops, if it stops before the end.
+    if let (Some(share), true) = (browser.hearing, live) {
+        let at = ax + 10.0 + (about_w - 20.0) * share.clamp(0.0, 1.0);
+        ui.fill(
+            [at - 1.0, wave[1] + 8.0, 2.0, wave[3] - 16.0],
+            1.0,
+            ui.inks.accent,
+        );
+    }
     if live {
         ui.hit(wave, Spot::Hear);
     }
@@ -253,10 +410,17 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
     // Hear: a play mark and the word, like the play key.
     let hear = [ax, by, half, KEY];
     if live {
-        let ink = ui.face(hear, false);
-        play_mark(ui, ax + half / 2.0 - 26.0, by + KEY / 2.0, 6.0, ink);
+        let hearing = browser.hearing.is_some();
+        let ink = ui.face(hear, hearing);
+        let (cx, cy) = (ax + half / 2.0 - 26.0, by + KEY / 2.0);
+        if hearing {
+            // The stop key's square while it plays.
+            ui.fill([cx - 5.5, cy - 5.5, 11.0, 11.0], 2.0, ink);
+        } else {
+            play_mark(ui, cx, cy, 6.0, ink);
+        }
         ui.text(
-            "Hear",
+            if hearing { "Stop" } else { "Hear" },
             ax + half / 2.0 - 14.0,
             by + KEY / 2.0 + 5.4,
             15.0,
@@ -335,6 +499,103 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
             Spot::Split,
         );
     }
+}
+
+/// A sound whose file is gone: says so where its outline would be, and offers to find it.
+fn missing_file(ui: &mut Ui, [ax, y, about_w, _]: [f32; 4]) {
+    let wave = [ax, y, about_w, 110.0];
+    ui.outline(wave, 12.0, ui.inks.accent, 1.5);
+    ui.label(
+        "The file is not in the project folder",
+        wave,
+        13.0,
+        ui.inks.ink,
+    );
+    let by = y + 122.0;
+    let half = (about_w - 8.0) / 2.0;
+    off_key(ui, [ax, by, half, KEY], "Hear");
+    off_key(ui, [ax + half + 8.0, by, half, KEY], "Put on a pad");
+    ui.button(
+        [ax, by + KEY + 8.0, about_w, KEY],
+        "Find the file…",
+        true,
+        Spot::FindFile,
+    );
+}
+
+/// A sound of the Library: where it is, its outline once heard, and a key to bring it in.
+/// At the foot, the samples folder the Library also looks in.
+fn shelf(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
+    let chosen = browser.chosen.and_then(|at| browser.rows.get(at));
+    let wave = [ax, y + 60.0, about_w, 110.0];
+    let by = y + 182.0;
+    let half = (about_w - 8.0) / 2.0;
+    if let Some(chosen) = chosen {
+        ui.text(&chosen.name, ax, y + 22.0, 20.0, ui.inks.ink, 0.0, about_w);
+        ui.text(
+            &browser.about,
+            ax,
+            y + 46.0,
+            13.0,
+            ui.inks.dim,
+            0.0,
+            about_w,
+        );
+        ui.outline(wave, RADIUS.medium, ui.inks.line, 1.5);
+        match &browser.peaks {
+            Some(peaks) => {
+                let shape = outline(
+                    peaks,
+                    0.0,
+                    1.0,
+                    [ax + 10.0, wave[1] + 55.0, about_w - 20.0, 46.0],
+                );
+                ui.path(&shape, ui.inks.ink, None);
+            }
+            None => ui.label("Click to hear it", wave, 13.0, ui.inks.dim),
+        }
+        ui.hit(wave, Spot::Hear);
+        let hear = [ax, by, half, KEY];
+        let ink = ui.face(hear, false);
+        play_mark(ui, ax + half / 2.0 - 26.0, by + KEY / 2.0, 6.0, ink);
+        ui.text(
+            "Hear",
+            ax + half / 2.0 - 14.0,
+            by + KEY / 2.0 + 5.4,
+            15.0,
+            ink,
+            0.0,
+            half,
+        );
+        ui.hit(hear, Spot::Hear);
+        let put = [ax + half + 8.0, by, half, KEY];
+        match &browser.place {
+            Some(pad) => ui.button(put, &format!("Bring onto {pad}"), false, Spot::Place),
+            None => off_key(ui, put, "Every pad is full"),
+        }
+        ui.text(
+            "A copy goes into this project, so it never goes missing",
+            ax,
+            by + KEY + 24.0,
+            13.0,
+            ui.inks.dim,
+            0.0,
+            about_w,
+        );
+    } else {
+        let words = "Sounds from your other projects, and your samples folder";
+        ui.text(words, ax, y + 22.0, 15.0, ui.inks.ink, 0.0, about_w);
+    }
+    let words = match &browser.samples {
+        Some(folder) => format!("Samples folder: {folder}"),
+        None => "Choose a samples folder…".to_owned(),
+    };
+    ui.button(
+        [ax, y + h - KEY, about_w, KEY],
+        &words,
+        browser.samples.is_none(),
+        Spot::SamplesFolder,
+    );
 }
 
 /// A key that can't do anything yet: the same shape, greyed, and not clickable.

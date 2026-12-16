@@ -10,6 +10,12 @@ pub struct Card {
     /// Notes and Timing: the same for every pad.
     pub shared: bool,
     pub controls: Vec<Control>,
+    /// A short word at the top right, such as how many effects are in use.
+    pub note: String,
+    /// Layers: the hits each layer takes, from soft to hard, to draw as one bar.
+    pub ranges: Vec<(u8, u8)>,
+    /// Which layer is selected.
+    pub range_at: usize,
 }
 
 /// One value on a card.
@@ -151,8 +157,25 @@ fn card_at(ui: &mut Ui, card: &Card, number: usize, rect: [f32; 4]) {
     ui.outline(rect, RADIUS.medium, ui.inks.line, 1.5);
     let [cx, cy, cw, ch] = rect;
     ui.caption(&card.name.to_uppercase(), cx + 14.0, cy + 20.0, cw - 28.0);
+    if !card.note.is_empty() {
+        ui.text(
+            &card.note,
+            cx + cw - 14.0,
+            cy + 20.0,
+            11.5,
+            ui.inks.dim,
+            1.0,
+            cw * 0.6,
+        );
+    }
     let rows = card.controls.len().max(3) as f32;
-    let step = ((ch - 30.0) / rows).min(ROW);
+    // The layers' bar takes what the controls leave, and gets slimmer on a short card.
+    let bar = if card.ranges.len() > 1 {
+        (ch - 30.0 - rows * 40.0).clamp(26.0, RANGES)
+    } else {
+        0.0
+    };
+    let step = ((ch - 30.0 - bar) / rows).min(ROW);
     for (index, control) in card.controls.iter().enumerate() {
         let at = [
             cx + 14.0,
@@ -161,6 +184,70 @@ fn card_at(ui: &mut Ui, card: &Card, number: usize, rect: [f32; 4]) {
             step - 4.0,
         ];
         ui.control(at, control, (number, index));
+    }
+    if bar > 0.0 {
+        let top = cy + 26.0 + rows * step;
+        ranges(ui, card, number, [cx + 14.0, top, cw - 28.0, bar - 10.0]);
+    }
+}
+
+/// Room under the controls for the layers' bar.
+const RANGES: f32 = 58.0;
+
+/// Every layer as a band across soft to hard, at the hits it plays: side by side when the
+/// layers split the range, stacked when they all play together. Click one to pick it.
+fn ranges(ui: &mut Ui, card: &Card, number: usize, [x, y, w, h]: [f32; 4]) {
+    // Soft and Hard over the ends, where there is room for them.
+    let small = if h >= 40.0 { 11.0 } else { 0.0 };
+    if small > 0.0 {
+        ui.text("Soft", x, y + small, small, ui.inks.dim, 0.0, w / 2.0);
+        ui.text("Hard", x + w, y + small, small, ui.inks.dim, 1.0, w / 2.0);
+    }
+    let top = y + small + 6.0;
+    let tall = h - small - 6.0;
+    let count = card.ranges.len();
+    let overlap = card.ranges.iter().enumerate().any(|(index, one)| {
+        card.ranges[index + 1..]
+            .iter()
+            .any(|other| one.0 <= other.1 && other.0 <= one.1)
+    });
+    // Split: one row of bands side by side. Overlapping: a row each.
+    let rows = if overlap { count } else { 1 };
+    let row = tall / rows as f32;
+    for (index, &(from, to)) in card.ranges.iter().enumerate() {
+        let left = x + w * f32::from(from.saturating_sub(1)) / 127.0;
+        let right = x + w * f32::from(to) / 127.0;
+        let line = if overlap { index as f32 } else { 0.0 };
+        let rect = [
+            left,
+            top + line * row,
+            (right - left - 2.0).max(4.0),
+            row - 2.0,
+        ];
+        let chosen = index == card.range_at;
+        let ink = if chosen { ui.inks.ink } else { ui.inks.line };
+        ui.fill(rect, 3.0, ink);
+        if row >= 12.0 && rect[2] > 18.0 {
+            let words = if chosen { ui.inks.back } else { ui.inks.ink };
+            let size = (row - 4.0).min(11.0);
+            ui.text(
+                &(index + 1).to_string(),
+                rect[0] + rect[2] / 2.0,
+                rect[1] + rect[3] / 2.0 + size * 0.36,
+                size,
+                words,
+                0.5,
+                rect[2],
+            );
+        }
+        ui.hit(
+            rect,
+            Spot::Choose {
+                card: number,
+                index: 0,
+                pick: index,
+            },
+        );
     }
 }
 
@@ -400,6 +487,9 @@ mod tests {
     fn cards(live: bool) -> Vec<Card> {
         let mut cards: Vec<Card> = (0..6)
             .map(|_| Card {
+                note: String::new(),
+                ranges: Vec::new(),
+                range_at: 0,
                 name: "Play".into(),
                 shared: false,
                 controls: vec![
@@ -418,6 +508,9 @@ mod tests {
             .collect();
         for name in ["Notes", "Timing"] {
             cards.push(Card {
+                note: String::new(),
+                ranges: Vec::new(),
+                range_at: 0,
                 name: name.into(),
                 shared: true,
                 controls: vec![control("Metronome", &["Off", "On"], 1.0); 4],

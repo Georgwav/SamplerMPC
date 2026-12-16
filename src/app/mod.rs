@@ -5,6 +5,7 @@ mod midi;
 mod os;
 mod pages;
 mod tempo;
+mod text;
 pub mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -15,9 +16,10 @@ use std::time::{Duration, Instant};
 
 pub use os::Ask;
 pub use tempo::{TypeKey, bpm_words};
+pub use text::{Field, TextKey};
 
 use library::{Splitting, Take};
-use worker::{Done, Job, Wake, Worker};
+use worker::{Done, Goes, Job, Wake, Worker};
 
 use crate::audio::engine::{Arp, Clip, Command, Kit, KitLayer, KitPad, Remote, Report};
 use crate::audio::master::Master;
@@ -107,14 +109,19 @@ const SCALES: [(&str, &[i8]); 12] = [
     ("Chromatic", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
 ];
 /// The key the scale starts on. A sound as recorded counts as C.
-/// The twelve keys a scale can start on.
 use crate::media::tempo::NOTES as ROOTS;
-const REPEATS: [(&str, u32); 4] = [
-    ("1/16", PPQ / 4),
+/// How often a held pad repeats, slowest first.
+pub(crate) const REPEATS: [(&str, u32); 7] = [
+    ("1/4", PPQ),
     ("1/8", PPQ / 2),
-    ("1/32", PPQ / 8),
+    ("1/8 triplet", PPQ / 3),
+    ("1/16", PPQ / 4),
     ("1/16 triplet", PPQ / 6),
+    ("1/32", PPQ / 8),
+    ("1/32 triplet", PPQ / 12),
 ];
+/// The REPEAT key steps through the most played, in this order, then off.
+const KEY_REPEATS: [usize; 4] = [3, 1, 5, 4];
 /// What the grid's cells and recorded hits snap to, coarse to fine, as the Grid tab
 /// shows them; the last one leaves hits as played.
 pub(crate) const TIMINGS: [(&str, u32); 5] = [
@@ -139,11 +146,26 @@ const CHORDS: [(&str, &[usize]); 4] = [
 
 /// How far a pad's note is from the sound as recorded, in semitones.
 /// Roots up to F# go up, G and above go down, so the sound never moves more than half an octave.
-fn note(scale: usize, root: usize, step: usize) -> i8 {
+pub(crate) fn note(scale: usize, root: usize, step: usize) -> i8 {
     let notes = SCALES[scale].1;
     let root = (root % 12) as i8;
     let shift = if root > 6 { root - 12 } else { root };
     shift + notes[step % notes.len()] + 12 * (step / notes.len()) as i8
+}
+
+/// A note's name, with the sound as recorded as C3.
+pub(crate) fn note_name(tune: i8) -> String {
+    let tune = i32::from(tune);
+    format!(
+        "{}{}",
+        ROOTS[tune.rem_euclid(12) as usize],
+        3 + tune.div_euclid(12)
+    )
+}
+
+/// How hard a pad plays with 16 Levels on: soft at the first, full at the last.
+pub(crate) fn level_velocity(pad: usize) -> u8 {
+    ((pad.min(15) as u8) + 1) * 8 - 1
 }
 
 /// The settings on the front, named as engraved, and what each of their two ends means.
@@ -188,13 +210,18 @@ pub struct App {
     take: Option<Take>,
     /// Samples what the device plays instead of the microphone.
     sample_self: bool,
+    /// The input a take records from, by name; None is the computer's own choice.
+    input_name: Option<String>,
+    /// The inputs there are, read when the Sample tab first needs them.
+    inputs: Option<Vec<String>>,
     /// Decibels a take waits for.
     threshold: f32,
     take_bars: u32,
     master: Master,
     /// Per master knob: the tick it last wrote and when it was last turned by hand.
     turned: [Option<(u32, Instant)>; 3],
-    solo: Option<usize>,
+    /// The pads soloed: while any are, only they are heard.
+    solo: std::collections::BTreeSet<usize>,
     soloing: bool,
     copy: bool,
     chords: usize,
@@ -203,6 +230,22 @@ pub struct App {
     worker: Worker,
     audio: HashMap<SoundId, Arc<Audio>>,
     reading: HashSet<SoundId>,
+    /// Sounds whose file is not where the project says.
+    missing: HashSet<SoundId>,
+    /// Words being typed, and what they go into.
+    text: Option<(Field, String)>,
+    /// The project sheet, while it is open: whether Move to Trash has been pressed once.
+    project_sheet: Option<bool>,
+    /// Sounds whose tempo and key are still being found.
+    analysing: HashSet<SoundId>,
+    /// The Library: sounds from other projects and the samples folder.
+    shelf: os::Shelf,
+    /// The folder of your own samples, shown in the Library.
+    samples: Option<PathBuf>,
+    /// What the Sounds tab is filtered by.
+    search: String,
+    /// The export sheet and what it is set to.
+    pub export_choice: os::ExportChoice,
     clips: HashMap<String, Arc<Clip>>,
     asked: HashSet<String>,
     /// What each layer plays until its new version is ready.
@@ -212,6 +255,9 @@ pub struct App {
     future: Vec<Project>,
     last_edit: Option<(&'static str, Instant)>,
     unsaved: Option<Instant>,
+    /// Files of a drop of many: how many are in, how many could not be read, how many in all.
+    adding: (usize, usize),
+    adding_failed: usize,
     row: usize,
     shift: bool,
     /// Held on the keyboard, so it stays on until it is let go.
@@ -237,14 +283,30 @@ pub struct App {
     click: bool,
     bank: usize,
     repeat: Option<usize>,
+    /// Pads let go keep repeating, until pressed again or Repeat is turned off.
+    latch: bool,
+    /// The notes kept repeating that way: which of the 128 pads, at which tuning.
+    latched: Vec<(usize, i8)>,
     scale: Option<usize>,
     /// The key of the scale, an index into ROOTS.
     root: usize,
+    /// Octaves the pads play up or down with Notes on.
+    octave: i8,
     /// Which way held notes are played in turn, with Notes and Repeat on.
     arp: Arp,
     /// Ticks recorded hits are pulled to; 0 leaves them as played.
     grid: u32,
     parts: usize,
+    /// How readily a jump counts as a hit when chopping, 0 to 1.
+    sense: f32,
+    /// Cuts placed by hand, inside this sound: they replace the way of chopping.
+    marks: Option<(SoundId, Vec<u64>)>,
+    /// The part of this sound the Sample tab's wave shows, as shares, when zoomed in.
+    zoom: Option<(SoundId, f32, f32)>,
+    /// Trims pull to the beats of the sound's tempo.
+    snap: bool,
+    /// The trim handle the arrow keys move: the end one if true.
+    nudging: Option<bool>,
     recording: Recording,
     overdub: bool,
     song: bool,
@@ -291,7 +353,10 @@ pub struct App {
     typing_tempo: Option<String>,
 }
 
-type Chopped = ((SoundId, u64, u64, usize), Arc<Vec<(usize, usize)>>);
+type Chopped = (
+    (SoundId, u64, u64, usize, u32, u64),
+    Arc<Vec<(usize, usize)>>,
+);
 
 impl App {
     /// Opens the project changed last, or starts one with the starter kit.
@@ -331,11 +396,13 @@ impl App {
             splitting: None,
             take: None,
             sample_self: false,
+            input_name: None,
+            inputs: None,
             threshold: -40.0,
             take_bars: 0,
             master: Master::default(),
             turned: [None; 3],
-            solo: None,
+            solo: Default::default(),
             soloing: false,
             copy: false,
             chords: 0,
@@ -344,6 +411,14 @@ impl App {
             worker: Worker::new(wake),
             audio: HashMap::new(),
             reading: HashSet::new(),
+            missing: HashSet::new(),
+            export_choice: os::ExportChoice::default(),
+            text: None,
+            search: String::new(),
+            shelf: os::Shelf::default(),
+            samples: None,
+            analysing: HashSet::new(),
+            project_sheet: None,
             clips: HashMap::new(),
             asked: HashSet::new(),
             last: HashMap::new(),
@@ -352,6 +427,8 @@ impl App {
             future: Vec::new(),
             last_edit: None,
             unsaved: None,
+            adding: (0, 0),
+            adding_failed: 0,
             row: 0,
             shift: false,
             shift_held: false,
@@ -369,11 +446,19 @@ impl App {
             click: true,
             bank: 0,
             repeat: None,
+            latch: false,
+            octave: 0,
+            latched: Vec::new(),
             scale: None,
             root: 0,
             arp: Arp::Up,
             grid: PPQ / 4,
             parts: 0,
+            sense: crate::media::chop::SENSE,
+            marks: None,
+            zoom: None,
+            snap: false,
+            nudging: None,
             recording: Recording::Off,
             overdub: false,
             song: false,
@@ -404,6 +489,7 @@ impl App {
         };
         app.sync();
         app.mix_from_project();
+        app.look_for_missing();
         app
     }
 
@@ -415,12 +501,28 @@ impl App {
         self.send(Command::Master(self.master));
     }
 
+    /// Frames between two echoes at this tempo.
+    pub(super) fn echo_time(&self) -> usize {
+        let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
+        (beat * self.project.mix.echo_beats()) as usize
+    }
+
+    /// Picks how far apart the echoes are, for the shared echo, the Whole Mix echo and every pad's.
+    pub(super) fn set_echo_time(&mut self, time: u8) {
+        if self.project.mix.echo_time != time {
+            self.project.mix.echo_time = time;
+            self.touched();
+            self.sync();
+        }
+    }
+
     /// The Whole Mix knobs were moved by hand: the project remembers where.
     pub(super) fn keep_mix(&mut self) {
         let mix = WholeMix {
             filter: self.master.filter,
             echo: self.master.echo,
             crunch: self.master.crunch,
+            ..self.project.mix
         };
         if self.project.mix != mix {
             self.project.mix = mix;
@@ -472,7 +574,13 @@ impl App {
             .is_some_and(|remote| remote.status.voices.load(Relaxed) > 0);
         let metering =
             self.os == Some(crate::screen::os::Tab::Mixer) && self.meters.borrow().moving();
-        sounding || metering || self.playing() || !self.flashes.is_empty() || self.take.is_some()
+        sounding
+            || metering
+            || self.playing()
+            || !self.flashes.is_empty()
+            || self.take.is_some()
+            || self.exporting()
+            || self.previewing()
     }
 
     /// When to look again even if nothing happens.
@@ -664,8 +772,8 @@ impl App {
         let mut wanted = HashSet::new();
         let mut jobs = Vec::new();
         let mut kit: Vec<Option<KitPad>> = Vec::with_capacity(PADS + 2);
-        // A pad's echo repeats in dotted eighths of this tempo, like the shared one.
-        let echo_time = (60.0 / self.sequence().tempo * 0.75) as f32;
+        // A pad's echo repeats as far apart as the shared one.
+        let echo_time = (60.0 / self.sequence().tempo * self.project.mix.echo_beats()) as f32;
         for (index, pad) in self.pads().to_vec().iter().enumerate() {
             let mut layers = Vec::new();
             let inserts: Vec<Effect> = pad
@@ -721,7 +829,8 @@ impl App {
                 mode: pad.mode,
                 choke: pad.choke,
                 snap: pad.snap,
-                level: if pad.mute || self.solo.is_some_and(|solo| solo != index) {
+                dynamics: pad.dynamics,
+                level: if pad.mute || (!self.solo.is_empty() && !self.solo.contains(&index)) {
                     0.0
                 } else {
                     pad.level
@@ -774,18 +883,22 @@ impl App {
             )
         });
         self.send(Command::Pattern(Arc::new(pattern)));
-        let repeat = self.repeat.map_or(0.0, |repeat| {
-            f64::from(REPEATS[repeat].1) * pattern::frames_per_tick(self.sequence(), self.rate)
-        });
-        self.send(Command::Repeat(repeat.round() as u64));
+        let per_tick = pattern::frames_per_tick(self.sequence(), self.rate);
+        let every = self
+            .repeat
+            .map_or(0.0, |repeat| f64::from(REPEATS[repeat].1) * per_tick);
+        self.send(Command::Repeat(crate::audio::engine::Repeat {
+            every,
+            pair: f64::from(PPQ / 2) * per_tick,
+            swing: self.sequence().swing,
+        }));
         self.send(Command::Arp(self.arpeggio()));
-        self.send(Command::EchoTime(self.echo_time()));
-    }
-
-    /// A dotted eighth, the echo that sits best in a groove.
-    pub(super) fn echo_time(&self) -> usize {
-        let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
-        (beat * 0.75) as usize
+        let echo = self.echo_time();
+        self.send(Command::EchoTime(echo));
+        if self.master.delay != echo {
+            self.master.delay = echo;
+            self.send(Command::Master(self.master));
+        }
     }
 
     /// With Notes and Repeat both on, held notes play one after another.
@@ -820,6 +933,8 @@ impl App {
                 Done::Clip(key, clip) => {
                     self.clips.insert(key, clip);
                 }
+                Done::Heard(path, Ok(audio)) => self.shelf_heard(path, audio),
+                Done::Heard(_, Err(message)) => self.say(message),
                 Done::Read(sound, Ok(audio)) => {
                     self.audio.insert(sound, audio);
                     self.sound_read(sound);
@@ -827,9 +942,13 @@ impl App {
                 Done::Analysed(sound, bpm, key) => self.analysed(sound, bpm, key),
                 Done::Imported(result) => self.imported(result),
                 Done::Exported(result) => self.exported(result),
-                Done::Read(_, Err(message)) => self.say(message),
-                Done::Added(Ok(added)) => self.added(added),
-                Done::Added(Err(message)) => self.say(message),
+                Done::Read(sound, Err(message)) => {
+                    // Not there, or not readable: either way it has to be found again.
+                    if self.missing.insert(sound) {
+                        self.say(format!("{message}. Find it in SOUNDS"));
+                    }
+                }
+                Done::Added(to, result) => self.added(to, result),
             }
             self.sync();
         }
@@ -1036,16 +1155,52 @@ impl App {
     // ---------- sounds ----------
 
     pub fn add_file(&mut self, path: PathBuf) {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        self.say(format!("Adding {name}"));
-        self.worker.send(Job::Add {
-            path,
-            folder: self.folder.clone(),
-        });
+        self.add_files(vec![path]);
+    }
+
+    /// Brings in files and whole folders. One file goes straight onto a pad; many only into
+    /// Sounds, so a sample pack never fills the pads.
+    pub fn add_files(&mut self, paths: Vec<PathBuf>) {
+        let name = |path: &PathBuf| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
+        let found = files::gather(&paths);
+        if found.is_empty() {
+            let zip = paths.iter().find(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+            });
+            return self.say(match (zip, paths.first()) {
+                (Some(zip), _) => format!(
+                    "Open {} in the Finder first, then drop its folder here",
+                    name(zip)
+                ),
+                (None, Some(path)) if path.is_dir() => format!("No sounds in {}", name(path)),
+                (None, Some(path)) => format!("{} is not a sound file", name(path)),
+                (None, None) => return,
+            });
+        }
+        let to = if found.len() == 1 && self.adding.1 == 0 {
+            Goes::Pad
+        } else {
+            Goes::Sounds
+        };
+        if to == Goes::Pad {
+            self.say(format!("Adding {}", name(&found[0])));
+        } else {
+            self.adding.1 += found.len();
+            self.say(format!("Adding {} sounds", self.adding.1 - self.adding.0));
+        }
+        for path in found {
+            self.worker.send(Job::Add {
+                path,
+                folder: self.folder.clone(),
+                to,
+            });
+        }
     }
 
     pub fn select(&mut self, pad: usize) {
@@ -1057,6 +1212,13 @@ impl App {
 
     // ---------- pads ----------
 
+    /// Adds a pad to the ones soloed, or takes it out.
+    pub(super) fn toggle_solo(&mut self, pad: usize) {
+        if !self.solo.remove(&pad) {
+            self.solo.insert(pad);
+        }
+    }
+
     /// Presses one of the device's sixteen pads.
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
         let index = self.bank * PADS_PER_BANK + pad;
@@ -1064,7 +1226,7 @@ impl App {
         if self.copy {
             self.copy_to(index);
         } else if self.soloing {
-            self.solo = (self.solo != Some(index)).then_some(index);
+            self.toggle_solo(index);
             self.select(index);
             self.sync();
         } else if self.erase {
@@ -1090,9 +1252,9 @@ impl App {
         let (index, velocity, tune) = match self.scale {
             Some(scale) => {
                 notes_too = CHORDS[self.chords].1;
-                (self.selection.pad, velocity, note(scale, self.root, pad))
+                (self.selection.pad, velocity, self.pad_note(scale, pad))
             }
-            None if self.levels => (self.selection.pad, (pad as u8 + 1) * 8 - 1, 0),
+            None if self.levels => (self.selection.pad, level_velocity(pad), 0),
             None => {
                 self.select(index);
                 (index, velocity, 0)
@@ -1111,8 +1273,19 @@ impl App {
         tunes.extend(
             notes_too
                 .iter()
-                .map(|step| note(self.scale.unwrap_or(0), self.root, pad + step)),
+                .map(|step| self.pad_note(self.scale.unwrap_or(0), pad + step)),
         );
+        // Pressed again while it keeps repeating: it stops.
+        if self.latch && self.latched.contains(&(index, tune)) {
+            for tune in tunes {
+                self.latched.retain(|one| *one != (index, tune));
+                self.send(Command::Release {
+                    pad: index as u8,
+                    tune,
+                });
+            }
+            return;
+        }
         for &tune in &tunes {
             self.send(Command::Hit {
                 pad: index as u8,
@@ -1121,6 +1294,11 @@ impl App {
             });
         }
         self.held.insert(pad, (index, tunes));
+    }
+
+    /// The note a pad plays with Notes on: its step of the scale, moved by the octave.
+    pub(crate) fn pad_note(&self, scale: usize, step: usize) -> i8 {
+        note(scale, self.root, step) + 12 * self.octave
     }
 
     /// Armed, the first thing played starts the recording, and it plays.
@@ -1158,12 +1336,36 @@ impl App {
         }
         if let Some((index, tunes)) = self.held.remove(&pad) {
             for tune in tunes {
+                if self.latch && self.repeat.is_some() {
+                    if !self.latched.contains(&(index, tune)) {
+                        self.latched.push((index, tune));
+                    }
+                    continue;
+                }
                 self.send(Command::Release {
                     pad: index as u8,
                     tune,
                 });
             }
         }
+    }
+
+    /// Turns the latch on or off; off, every note it kept repeating stops.
+    fn set_latch(&mut self, on: bool) {
+        if on && self.repeat.is_none() {
+            self.repeat = Some(KEY_REPEATS[0]);
+            self.send_pattern();
+        }
+        self.latch = on;
+        if !on {
+            for (index, tune) in std::mem::take(&mut self.latched) {
+                self.send(Command::Release {
+                    pad: index as u8,
+                    tune,
+                });
+            }
+        }
+        self.changed = true;
     }
 
     /// A pad held as an XY pad: across sets the filter, from dark to thin; up sets the echo.
@@ -1410,8 +1612,24 @@ impl App {
                     "The pads play again"
                 });
             }
-            (Key::Repeat, _) => {
-                self.repeat = next(self.repeat, REPEATS.len());
+            (Key::Repeat, true) => {
+                self.set_latch(!self.latch);
+                self.say(if self.latch {
+                    "Pads keep repeating once let go. Press one again to stop it"
+                } else {
+                    "Pads repeat only while held"
+                });
+            }
+            (Key::Repeat, false) => {
+                let at = KEY_REPEATS.iter().position(|one| Some(*one) == self.repeat);
+                self.repeat = match at {
+                    None if self.repeat.is_some() => None,
+                    None => Some(KEY_REPEATS[0]),
+                    Some(at) => KEY_REPEATS.get(at + 1).copied(),
+                };
+                if self.repeat.is_none() {
+                    self.set_latch(false);
+                }
                 self.say(match self.repeat {
                     Some(repeat) if self.scale.is_some() => {
                         format!("Hold notes: they play in turn every {}", REPEATS[repeat].0)
@@ -1456,7 +1674,7 @@ impl App {
             }
             (Key::Mute, true) => {
                 self.soloing = !self.soloing;
-                self.solo = None;
+                self.solo.clear();
                 self.sync();
             }
             (Key::Mute, _) => {
@@ -1579,7 +1797,8 @@ impl App {
     fn back(&mut self) {
         if self.shift || self.mute || self.erase || self.copy || self.soloing {
             (self.shift, self.mute, self.erase, self.copy) = (false, false, false, false);
-            (self.soloing, self.solo) = (false, None);
+            self.soloing = false;
+            self.solo.clear();
             self.sync();
         } else if self.screen != Screen::Home {
             self.screen = Screen::Home;
@@ -1596,6 +1815,15 @@ impl App {
         self.overdub = false;
         self.song = false;
         self.send(if was { Command::Stop } else { Command::Silence });
+        // Stop twice: whatever the latch kept repeating stops too.
+        if !was {
+            for (index, tune) in std::mem::take(&mut self.latched) {
+                self.send(Command::Release {
+                    pad: index as u8,
+                    tune,
+                });
+            }
+        }
         self.send_pattern();
     }
 

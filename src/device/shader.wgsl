@@ -179,16 +179,16 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
   if (material.kind == 2.0) {
     if (cut < 0.02) { discard; }
     normal = normalize(normal + (part.world * vec4f(slope.x, 0.0, slope.y, 0.0)).xyz * 0.7);
-    color = vec3f(0.92, 0.925, 0.94);
+    color = ENGRAVE_COLOR;
     metal = 1.0;
-    rough = 0.42;
+    rough = ENGRAVE_ROUGHNESS;
   }
   if (material.grain > 0.0) {
     // The grain fades out before it gets finer than a pixel, so it never shimmers.
-    let fine = clamp(0.00012 / max(length(fwidth(in.local)), 1e-7), 0.0, 1.0);
-    let grain = hash3(floor(in.local / 0.00005) + 400.0) - 0.5;
-    normal = normalize(normal + grain * 0.075 * fine);
-    rough = clamp(rough + grain.x * 0.09 * fine, 0.05, 1.0);
+    let fine = clamp(GRAIN_SIZE * 2.4 / max(length(fwidth(in.local)), 1e-7), 0.0, 1.0);
+    let grain = hash3(floor(in.local / GRAIN_SIZE) + 400.0) - 0.5;
+    normal = normalize(normal + grain * GRAIN_STRENGTH * fine);
+    rough = clamp(rough + grain.x * GRAIN_JITTER * fine, 0.05, 1.0);
   }
   var light = shade(in.world, normal, color, metal, rough, material.coat, 1.0, in.clip.xy);
   var glow = part.glow.rgb * part.glow.a;
@@ -212,7 +212,6 @@ fn pits(p: vec2f, share: f32) -> f32 {
   return 1.0 - smoothstep(size * 0.5, size, length((fract(p) - 0.3 - 0.4 * seed.xy) * vec2f(1.0, 0.7 + seed.x * 0.6)));
 }
 
-const TILE = 0.6;
 
 /// Poured concrete, painted once: soft clouds, trowel mottling, sand and fine pits.
 @fragment fn table_paint(@builtin(position) at: vec4f) -> @location(0) vec4f {
@@ -225,7 +224,7 @@ const TILE = 0.6;
   let rough = vec2f(noise(p * 900.0), noise(p * 900.0 + 70.0)) * 0.35;
   let patches = smoothstep(0.4, 0.7, noise(p * 24.0));
   let holes = pits(p * 420.0 + rough, 0.05) * patches + pits(p * 150.0 + rough, 0.012) * 0.8;
-  return vec4f(0.60 + clouds * 0.20 + mottle * 0.20 - smoothstep(0.03, 0.0, ridges) * 0.03 + sand * 0.035 - holes * 0.15);
+  return vec4f(TABLE_TONE + clouds * TABLE_CLOUDS + mottle * TABLE_MOTTLE - smoothstep(0.03, 0.0, ridges) * 0.03 + sand * 0.035 - holes * 0.15);
 }
 
 @vertex fn paint_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -239,5 +238,5 @@ const TILE = 0.6;
   let local = (scene.device * vec4f(in.world, 1.0)).xyz;
   let outside = length(max(abs(local) - scene.half_size.xyz, vec3f(0.0)));
   let open = 1.0 - 0.6 * exp(-outside / 0.007) - 0.14 * exp(-outside / 0.05);
-  return vec4f(shade(in.world, vec3f(0.0, 1.0, 0.0), color, 0.0, 0.88, 0.0, open, in.clip.xy), 0.0);
+  return vec4f(shade(in.world, vec3f(0.0, 1.0, 0.0), color, 0.0, TABLE_ROUGHNESS, 0.0, open, in.clip.xy), 0.0);
 }

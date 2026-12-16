@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -10,7 +11,7 @@ use crate::audio::clip;
 use crate::audio::engine::{Clip, Command, Frame, Hit, Kit, Pattern, engine};
 use crate::audio::master::Master;
 use crate::media::analyse;
-use crate::media::files::{self, Audio};
+use crate::media::files::{self, Audio, Depth};
 use crate::project::import;
 use crate::project::model::{Effect, Layer, Origin, SoundId};
 use crate::project::store;
@@ -22,12 +23,16 @@ pub enum Job {
     Add {
         path: PathBuf,
         folder: PathBuf,
+        to: Goes,
     },
     /// Keeps a recording as a file of the project.
+    /// Saves sound into the project as a new one, named like `name`.
     Keep {
         frames: Vec<Frame>,
         rate: u32,
         folder: PathBuf,
+        name: String,
+        origin: Origin,
     },
     Analyse {
         sound: SoundId,
@@ -40,6 +45,10 @@ pub enum Job {
     Export(Export),
     Read {
         sound: SoundId,
+        path: PathBuf,
+    },
+    /// Reads a file outside the project, to hear it.
+    Hear {
         path: PathBuf,
     },
     Clip {
@@ -62,9 +71,26 @@ pub struct Export {
     pub master: Master,
     /// Frames between two echoes of the pads' echo send.
     pub echo: usize,
+    /// A file for each pad played, beside the mix.
+    pub pads: bool,
+    pub depth: Depth,
+    /// How far it has got, in thousandths, for the screen to show.
+    pub progress: Arc<AtomicU32>,
+}
+
+/// Where a file brought in goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    /// Onto the next empty pad: one file on its own.
+    Pad,
+    /// Only into Sounds: one of many.
+    Sounds,
+    /// In place of a sound whose file went missing.
+    Replace(SoundId),
 }
 
 pub struct Added {
+    pub to: Goes,
     pub origin: Origin,
     pub name: String,
     pub file: String,
@@ -72,11 +98,14 @@ pub struct Added {
 }
 
 pub enum Done {
-    Added(Result<Added, String>),
+    /// Where it was going, and how it went.
+    Added(Goes, Result<Added, String>),
     Analysed(SoundId, Option<f64>, Option<String>),
     Imported(Result<(PathBuf, Vec<String>), String>),
-    Exported(Result<PathBuf, String>),
+    /// The mix, and how many files were written.
+    Exported(Result<(PathBuf, usize), String>),
     Read(SoundId, Result<Arc<Audio>, String>),
+    Heard(PathBuf, Result<Arc<Audio>, String>),
     Clip(String, Arc<Clip>),
 }
 
@@ -136,12 +165,14 @@ impl Worker {
 
 fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
     Some(match job {
-        Job::Add { path, folder } => Done::Added(add(&path, &folder)),
+        Job::Add { path, folder, to } => Done::Added(to, add(&path, &folder, to)),
         Job::Keep {
             frames,
             rate,
             folder,
-        } => Done::Added(keep(frames, rate, &folder)),
+            name,
+            origin,
+        } => Done::Added(Goes::Pad, keep(frames, rate, &folder, &name, origin)),
         Job::Analyse { sound, audio } => {
             let mono = audio.mono();
             Done::Analysed(
@@ -153,6 +184,10 @@ fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
         Job::Import { old, home } => Done::Imported(import::import(&old, &home)),
         Job::Export(export) => Done::Exported(write_out(&export)),
         Job::Read { sound, path } => Done::Read(sound, files::read(&path).map(Arc::new)),
+        Job::Hear { path } => {
+            let audio = files::read(&path).map(Arc::new);
+            Done::Heard(path, audio)
+        }
         Job::Clip {
             key,
             audio,
@@ -173,7 +208,7 @@ fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
     })
 }
 
-fn add(path: &Path, folder: &std::path::Path) -> Result<Added, String> {
+fn add(path: &Path, folder: &Path, to: Goes) -> Result<Added, String> {
     let audio = Arc::new(files::read(path)?);
     let name = path
         .file_stem()
@@ -191,6 +226,7 @@ fn add(path: &Path, folder: &std::path::Path) -> Result<Added, String> {
         copy.file_name().unwrap_or_default().to_string_lossy()
     );
     Ok(Added {
+        to,
         origin: Origin::File,
         name,
         file,
@@ -198,13 +234,30 @@ fn add(path: &Path, folder: &std::path::Path) -> Result<Added, String> {
     })
 }
 
-fn keep(frames: Vec<Frame>, rate: u32, folder: &Path) -> Result<Added, String> {
-    let path = store::free_name(&folder.join("audio"), "Take", "wav");
+fn keep(
+    frames: Vec<Frame>,
+    rate: u32,
+    folder: &Path,
+    name: &str,
+    origin: Origin,
+) -> Result<Added, String> {
+    // A name that is also a file name: no slashes or colons from a sound's name.
+    let name: String = name
+        .chars()
+        .map(|one| if "/\\:".contains(one) { '-' } else { one })
+        .collect();
+    let name = if name.trim().is_empty() {
+        "Sound"
+    } else {
+        name.trim()
+    };
+    let path = store::free_name(&folder.join("audio"), name, "wav");
     files::write(&path, &frames, rate)
-        .map_err(|error| format!("The take can't be saved: {error}"))?;
+        .map_err(|error| format!("{name} can't be saved: {error}"))?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     Ok(Added {
-        origin: Origin::Take,
+        to: Goes::Pad,
+        origin,
         name: path
             .file_stem()
             .unwrap_or_default()
@@ -216,31 +269,46 @@ fn keep(frames: Vec<Frame>, rate: u32, folder: &Path) -> Result<Added, String> {
 }
 
 /// Plays everything through the same engine you hear, as fast as it goes.
-fn write_out(export: &Export) -> Result<PathBuf, String> {
+fn write_out(export: &Export) -> Result<(PathBuf, usize), String> {
     let folder = store::free_name(&export.folder, &export.name, "");
     let failed = |error: std::io::Error| format!("Not exported: {error}");
     std::fs::create_dir_all(&folder).map_err(failed)?;
     let mix = folder.join("Mix.wav");
-    let write = |path: &Path, hits: Vec<Hit>| {
-        files::write(path, &play(export, hits), export.rate).map_err(failed)
+    let pads: Vec<(&String, Vec<Hit>)> = if export.pads {
+        let of = |pad: usize| {
+            let hits = export.pattern.hits.iter();
+            hits.filter(|hit| usize::from(hit.pad) == pad)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let all = export.names.iter().enumerate();
+        all.map(|(pad, name)| (name, of(pad)))
+            .filter(|(_, hits)| !hits.is_empty())
+            .collect()
+    } else {
+        Vec::new()
     };
-    write(&mix, export.pattern.hits.clone())?;
-    for (pad, name) in export.names.iter().enumerate() {
-        let hits = export
-            .pattern
-            .hits
-            .iter()
-            .filter(|hit| usize::from(hit.pad) == pad);
-        let hits: Vec<Hit> = hits.copied().collect();
-        if !hits.is_empty() {
-            write(&store::free_name(&folder, name, "wav"), hits)?;
-        }
+    let files = pads.len() + 1;
+    let write = |path: &Path, hits: Vec<Hit>, done: usize| {
+        let shown = |share: f32| {
+            let share = (done as f32 + share) / files as f32;
+            export
+                .progress
+                .store((share * 1000.0) as u32, Ordering::Relaxed);
+        };
+        let audio = play(export, hits, &shown);
+        files::write_as(path, &audio, export.rate, export.depth).map_err(failed)
+    };
+    write(&mix, export.pattern.hits.clone(), 0)?;
+    for (done, (name, hits)) in pads.into_iter().enumerate() {
+        write(&store::free_name(&folder, name, "wav"), hits, done + 1)?;
     }
-    Ok(mix)
+    export.progress.store(1000, Ordering::Relaxed);
+    Ok((mix, files))
 }
 
 /// The hits once through, and whatever still rings after them.
-fn play(export: &Export, hits: Vec<Hit>) -> Vec<Frame> {
+fn play(export: &Export, hits: Vec<Hit>, shown: &dyn Fn(f32)) -> Vec<Frame> {
     let (length, rate) = (export.pattern.length as usize, export.rate as usize);
     let (mut remote, mut engine) = engine(export.rate);
     let pattern = Pattern {
@@ -257,6 +325,9 @@ fn play(export: &Export, hits: Vec<Hit>) -> Vec<Frame> {
     let mut audio = vec![[0.0; 2]; (length + rate * 12).next_multiple_of(512)];
     let mut end = audio.len();
     for (block, part) in audio.chunks_mut(512).enumerate() {
+        if block % 64 == 0 {
+            shown(((block * 512) as f32 / (length + rate).max(1) as f32).min(0.99));
+        }
         if block * 512 >= length {
             if block * 512 < length + 512 {
                 // Lets loops go; everything else rings out.
@@ -327,6 +398,9 @@ mod tests {
             name: String::new(),
             master,
             echo: 18_000,
+            pads: false,
+            depth: Depth::Float32,
+            progress: Arc::default(),
         }
     }
 
@@ -339,12 +413,17 @@ mod tests {
         let open = play(
             &export(Master::default()),
             vec![export(Master::default()).pattern.hits[0]],
+            &|_| {},
         );
         let closed = Master {
             filter: 0.02,
             ..Master::default()
         };
-        let shut = play(&export(closed), vec![export(closed).pattern.hits[0]]);
+        let shut = play(
+            &export(closed),
+            vec![export(closed).pattern.hits[0]],
+            &|_| {},
+        );
         let (open, shut) = (
             loudness(&open[2_400..20_000]),
             loudness(&shut[2_400..20_000]),

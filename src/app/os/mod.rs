@@ -358,7 +358,7 @@ impl App {
                 }
             }),
             // The selected pad moves along, as with the BANK key.
-            Spot::Bank(bank) => self.to_bank(bank),
+            Spot::Bank(bank) => self.show_bank(bank),
             // Higher up on a pad is harder, as on the device.
             Spot::Pad(pad) | Spot::Row(pad) => {
                 let velocity = crate::screen::os::pad_velocity(hit.up(y));

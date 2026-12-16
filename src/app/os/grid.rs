@@ -500,3 +500,35 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod erase_tests {
+    use super::super::tests::{app, find_on};
+    use super::*;
+
+    /// With ERASE lit, a click on the grid takes a hit away and never adds one, as ERASE and
+    /// a lit step do on the device.
+    #[test]
+    fn erase_on_the_grid_only_takes_hits_away() {
+        let mut app = app();
+        let cells = find_on(&mut app, Tab::Grid, |spot| {
+            matches!(spot, Spot::Cells { .. })
+        });
+        let [x, y, w, h] = cells.rect;
+        let steps = app.os_view().grid.steps as f32;
+        let (row_y, step_w) = (y + h / 16.0 * 5.5, w / steps);
+        let pad = app.bank * PADS_PER_BANK + 5;
+        if !app.has_hit(pad, 2, None) {
+            app.os_press(cells, (x + step_w * 2.5, row_y));
+            app.os_release(cells);
+        }
+        assert!(app.has_hit(pad, 2, None));
+        app.press(Key::Erase);
+        app.os_press(cells, (x + step_w * 2.5, row_y));
+        app.os_release(cells);
+        assert!(!app.has_hit(pad, 2, None), "the hit is erased");
+        app.os_press(cells, (x + step_w * 2.5, row_y));
+        app.os_release(cells);
+        assert!(!app.has_hit(pad, 2, None), "and not put back");
+    }
+}

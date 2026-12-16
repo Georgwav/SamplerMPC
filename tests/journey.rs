@@ -739,3 +739,81 @@ fn two_chops_on_pads_you_choose_pitched_crunched_and_looped_with_an_808() {
     );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
+
+/// One mode has the pads at a time, and the device, its lights and the touch screen all say
+/// which, with how to leave it; BACK leaves it before anything else.
+#[test]
+fn the_pads_follow_one_mode_and_both_screens_name_it() {
+    let mut player = Player::new("modes");
+    let said = |player: &mut Player| player.app.page().hint;
+    player.app.press(Key::Notes);
+    player.app.press(Key::Fx);
+    assert!(said(&mut player).contains("Notes are off"));
+    let (what, _) = player.app.page().banner.expect("FX PADS is named");
+    assert!(what.starts_with("FX"), "{what}");
+    player.app.press(Key::Mute);
+    let device = player.app.page().banner;
+    player.app.open_os();
+    let touch = player.app.os_view();
+    assert_eq!(touch.banner, device, "both screens say the same");
+    let (what, leave) = device.expect("MUTE is named");
+    assert_eq!(what, "Mute");
+    assert!(leave.contains("MUTE or BACK"), "{leave}");
+    assert_eq!(touch.pads[2].does.as_deref(), Some("Mute it"));
+    // A click on the touch pad mutes it, as the banner says.
+    player.app.press_pad(2, 100);
+    assert!(player.app.os_view().pads[2].mute);
+    player.app.close_os();
+    player.app.press(Key::Back);
+    assert!(player.app.page().banner.is_none());
+    assert_eq!(said(&mut player), "Mute is off");
+    // At HOME, BACK leaves NOTES before it stops anything.
+    player.app.press(Key::Notes);
+    player.app.press(Key::Back);
+    assert_eq!(player.app.screen, Screen::Home);
+    assert!(
+        player.app.page().banner.is_some(),
+        "leaving the NOTES page keeps NOTES"
+    );
+    player.app.press(Key::Back);
+    assert!(player.app.page().banner.is_none());
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// ERASE on STEPS takes the step away, COPY copies the pad it was pressed on even past BANK,
+/// and SHIFT + ERASE clears a pad, as its print says.
+#[test]
+fn erase_copy_and_clear_act_on_what_the_pads_show() {
+    let mut player = Player::new("edits");
+    player.app.select(4);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 100);
+    player.app.select(0);
+    player.app.press_pad(0, 100);
+    player.app.press_pad(4, 100);
+    assert_eq!(player.events().len(), 3);
+    player.app.press(Key::Erase);
+    let (what, _) = player.app.page().banner.expect("ERASE is named on STEPS");
+    assert!(what.starts_with("Erase steps"), "{what}");
+    player.app.press_pad(4, 100);
+    assert_eq!(
+        player.events(),
+        vec![(0, 0), (0, 4)],
+        "only the kick's step 5 went"
+    );
+    player.app.press(Key::Erase);
+    player.app.press(Key::Back);
+    // COPY the kick, then BANK: it is still the kick that is copied.
+    player.app.press(Key::Copy);
+    player.app.press(Key::Bank);
+    player.app.press_pad(4, 100);
+    assert_eq!(player.app.selection.pad, 20);
+    assert_eq!(player.app.page().title, "Kick");
+    // SHIFT tapped, then ERASE: CLEAR PAD, for one pad.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Erase);
+    player.app.press_pad(4, 100);
+    assert!(!player.app.os_view().pads[4].used);
+    assert!(player.app.page().banner.is_none());
+    std::fs::remove_dir_all(&player.home).unwrap();
+}

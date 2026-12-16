@@ -1759,7 +1759,7 @@ impl App {
 
     /// BANK, on the device or the touch screen: the pads show another bank. With Notes or
     /// 16 Levels on, they keep playing the sound they had: SHIFT + a pad picks another.
-    pub(super) fn to_bank(&mut self, bank: usize) {
+    pub(super) fn show_bank(&mut self, bank: usize) {
         let bank = bank % 8;
         if self.scale.is_some() || self.levels {
             self.bank = bank;
@@ -1884,7 +1884,7 @@ impl App {
                 self.tap();
             }
             (Key::Tap, true) => self.match_tempo(),
-            (Key::Bank, shift) => self.to_bank(self.bank + if shift { 7 } else { 1 }),
+            (Key::Bank, shift) => self.show_bank(self.bank + if shift { 7 } else { 1 }),
             (Key::Tc, false) => {
                 let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
                 let at = (now.unwrap_or(0) + 1) % TIMINGS.len();

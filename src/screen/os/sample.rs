@@ -30,10 +30,6 @@ pub struct Sample {
     pub at: Option<f32>,
 }
 
-/// The design's radii.
-const SMALL: f32 = 6.0;
-const MEDIUM: f32 = 14.0;
-
 /// Room above the wave for the trim grips and their times.
 const GRIPS: f32 = 30.0;
 
@@ -145,7 +141,7 @@ fn triangle(ui: &mut Ui, cx: f32, cy: f32, size: f32, color: Color) {
 
 /// The wave, its trim grips, its parts, and the part the pointer would play.
 fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
-    ui.outline(wave, MEDIUM, ui.inks.line, 1.5);
+    ui.outline(wave, RADIUS.medium, ui.inks.line, 1.5);
     let inner = [
         wave[0] + 12.0,
         wave[1] + GRIPS + 6.0,
@@ -158,7 +154,7 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
     // What is cut off is shaded, so the part that plays stands out.
     for (from, to) in [(ix, start_x), (end_x, ix + iw)] {
         if to - from > 0.5 {
-            ui.fill([from, iy, to - from, ih], SMALL, ui.inks.tile);
+            ui.fill([from, iy, to - from, ih], RADIUS.small, ui.inks.tile);
         }
     }
     // The part under the pointer: lit, with a play mark, so a click to hear it is expected.
@@ -168,7 +164,7 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
         .and_then(|(px, _)| part_at(sample, (px - ix) / iw));
     if let Some((from, to)) = hovered {
         let rect = [ix + iw * from, iy, iw * (to - from), ih];
-        ui.fill(rect, SMALL, mix(ui.inks.back, ui.inks.accent, 0.14));
+        ui.fill(rect, RADIUS.small, mix(ui.inks.back, ui.inks.accent, 0.14));
     }
     let played_to = sample
         .at

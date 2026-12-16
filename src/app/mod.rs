@@ -263,6 +263,8 @@ pub struct App {
     /// What each pad held down started: where it plays and which notes.
     held: HashMap<usize, (usize, Vec<i8>)>,
     sounding: HashMap<u8, (u32, u64)>,
+    /// Pads played over in this recording pass; their older hits are gone.
+    replaced: std::collections::HashSet<u8>,
     taps: Vec<Instant>,
     message: Option<(String, Instant)>,
     played: Option<(usize, Instant)>,
@@ -384,6 +386,7 @@ impl App {
             fresh: Vec::new(),
             held: HashMap::new(),
             sounding: HashMap::new(),
+            replaced: std::collections::HashSet::new(),
             taps: Vec::new(),
             message: message.map(|message| (message, Instant::now())),
             played: None,
@@ -583,6 +586,11 @@ impl App {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn sequence_mut_for_test(&mut self) -> &mut Sequence {
+        &mut self.project.sequences[self.selection.sequence]
+    }
+
     fn edit_sequence(&mut self, what: &'static str, change: impl FnOnce(&mut Sequence)) {
         self.edit(what, |project, selection| {
             change(&mut project.sequences[selection.sequence])
@@ -739,9 +747,13 @@ impl App {
             swing: self.sequence().swing,
         }));
         self.send(Command::Arp(self.arpeggio()));
-        // A dotted eighth, the echo that sits best in a groove.
+        self.send(Command::EchoTime(self.echo_time()));
+    }
+
+    /// A dotted eighth, the echo that sits best in a groove.
+    pub(super) fn echo_time(&self) -> usize {
         let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
-        self.send(Command::EchoTime((beat * 0.75) as usize));
+        (beat * 0.75) as usize
     }
 
     /// With Notes and Repeat both on, held notes play one after another.
@@ -842,7 +854,9 @@ impl App {
                     return false;
                 }
                 let ticks = self.sequence().ticks();
-                let played = (position as f64 / per_tick).round() as u32;
+                // Swing is added again when it plays, so the hit is kept where it sits unswung.
+                let played = pattern::unswung(position as f64 / per_tick, self.sequence().swing)
+                    .round() as u32;
                 let event = Event {
                     tick: pattern::quantize(played, self.grid, ticks),
                     pad,
@@ -855,9 +869,14 @@ impl App {
                 let half = (f64::from(ticks) * per_tick / 2.0) as u64;
                 self.fresh.push((event, clock + half));
                 self.sounding.insert(pad, (event.tick, clock));
+                // Recording, not overdubbing, plays a pad over: its old hits make way.
+                let fresh_pad = self.recording == Recording::On && self.replaced.insert(pad);
                 let track = &mut self.project.sequences[self.selection.sequence].tracks
                     [self.selection.track];
                 track.events.retain(|old| {
+                    if fresh_pad && old.pad == pad {
+                        return false;
+                    }
                     (old.tick, old.pad, old.tune) != (event.tick, event.pad, event.tune)
                 });
                 track.events.push(event);
@@ -1078,15 +1097,13 @@ impl App {
         self.held.insert(pad, (index, tunes));
     }
 
-    /// Armed, the first thing played starts the recording: this track starts over, and it plays.
+    /// Armed, the first thing played starts the recording, and it plays.
+    /// Only the pads played over lose their old hits; the rest of the beat stays.
     fn start_armed(&mut self) {
         if self.recording == Recording::Armed {
             self.recording = Recording::On;
             self.start_pass();
             self.past_record();
-            self.project.sequences[self.selection.sequence].tracks[self.selection.track]
-                .events
-                .clear();
             self.send_pattern();
             self.send(Command::Play);
         }
@@ -1500,6 +1517,7 @@ impl App {
 
     /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.
     fn start_pass(&mut self) {
+        self.replaced.clear();
         let seconds = self.sequence().seconds().max(0.1);
         let now = Instant::now();
         self.record_pass = Some((now, now + Duration::from_secs_f64(seconds)));

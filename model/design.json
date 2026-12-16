@@ -43,17 +43,18 @@
     }
   },
   "os": {
-    "$comment": "The screen's own small OS: monochrome, dot-matrix headings, one red accent, in light and dark.",
+    "$comment": "The screen's own small OS: monochrome, dot-matrix headings, one red accent, in light and dark. The screen takes the pads' and values' colours from its own theme (accent for red, then navy, green, white), so each reads on its background: text at least 4.5:1, marks at least 3:1.",
     "light": {
       "background": "#EFEFEC",
       "surface": "#FFFFFF",
       "ink": "#111111",
-      "dim": "#7C7C78",
+      "dim": "#666662",
       "line": "#D6D6D2",
       "accent": "#F0561D",
       "onAccent": "#FFFFFF",
       "navy": "#3D63D6",
-      "green": "#2E9A62"
+      "green": "#26875A",
+      "white": "#7E7F7D"
     },
     "dark": {
       "background": "#000000",
@@ -64,12 +65,12 @@
       "accent": "#FF6A2B",
       "onAccent": "#FFFFFF",
       "navy": "#6F90DC",
-      "green": "#4FB582"
+      "green": "#4FB582",
+      "white": "#DADBD8"
     },
     "type": {
       "display": "Doto",
-      "text": "Space Grotesk",
-      "mono": "IBM Plex Mono"
+      "text": "Space Grotesk"
     },
     "radius": {
       "small": 6,

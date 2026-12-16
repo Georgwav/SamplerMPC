@@ -160,7 +160,7 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
         // Which pad it is on, as a small tag in the pad's place.
         if let Some(pad) = &row.pad {
             let tag = [lx + lw - 8.0 - 44.0, ry + 7.0, 44.0, ROW - 18.0];
-            ui.outline(tag, 6.0, dim, 1.5);
+            ui.outline(tag, RADIUS.small, dim, 1.5);
             ui.label(pad, tag, 12.0, ink);
         }
         ui.hit(rect, Spot::Sound(place));
@@ -223,9 +223,9 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
     let wave = [ax, y + 60.0, about_w, 110.0];
     let live = chosen.is_some();
     if live && ui.over(wave) {
-        ui.fill(wave, 12.0, ui.inks.tile);
+        ui.fill(wave, RADIUS.medium, ui.inks.tile);
     }
-    ui.outline(wave, 12.0, ui.inks.line, 1.5);
+    ui.outline(wave, RADIUS.medium, ui.inks.line, 1.5);
     match (&browser.peaks, live) {
         (Some(peaks), true) => {
             let shape = outline(
@@ -293,10 +293,10 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
     by += KEY + 8.0;
     if let Some((share, words)) = &browser.splitting {
         let bar = [ax, by, about_w - 86.0, KEY];
-        ui.outline(bar, 12.0, ui.inks.line, 1.5);
+        ui.outline(bar, RADIUS.medium, ui.inks.line, 1.5);
         ui.fill(
             [ax, by, (about_w - 86.0) * share.clamp(0.0, 1.0), KEY],
-            12.0,
+            RADIUS.medium,
             ui.inks.accent,
         );
         ui.label(words, bar, 13.0, ui.inks.ink);
@@ -318,7 +318,7 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
 
 /// A key that can't do anything yet: the same shape, greyed, and not clickable.
 fn off_key(ui: &mut Ui, rect: [f32; 4], words: &str) {
-    ui.outline(rect, 12.0, ui.inks.line, 2.0);
+    ui.outline(rect, RADIUS.medium, ui.inks.line, 2.0);
     ui.label(words, rect, 15.0, ui.inks.dim);
 }
 
@@ -327,7 +327,7 @@ fn arrow(ui: &mut Ui, rect: [f32; 4], way: f32, live: bool, spot: Spot) {
     let ink = if live {
         ui.face(rect, false)
     } else {
-        ui.outline(rect, 12.0, ui.inks.line, 2.0);
+        ui.outline(rect, RADIUS.medium, ui.inks.line, 2.0);
         ui.inks.line
     };
     let (cx, cy) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);

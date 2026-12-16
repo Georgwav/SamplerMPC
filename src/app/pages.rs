@@ -249,19 +249,23 @@ impl App {
             Screen::Tempo => {
                 let sequence = self.sequence();
                 let small = format!(
-                    "{}, swing {:.0}%, metronome {}",
+                    "{}, swing {:.0}%, click {}",
                     self.length_words(),
                     sequence.swing * 100.0,
-                    if self.click { "on" } else { "off" }
+                    if self.click { "on to record" } else { "off" }
                 );
                 let (big, hint) = match self.typed_tempo() {
                     Some(typed) => (
                         format!("{typed}_ BPM"),
                         "Type the BPM. Enter sets it, Esc cancels",
                     ),
+                    None if self.fine_tempo() => (
+                        format!("{} BPM", bpm_words(sequence.tempo)),
+                        "Turn SELECT: tenths. Push it: whole beats. Or TAP TEMPO",
+                    ),
                     None => (
                         format!("{} BPM", bpm_words(sequence.tempo)),
-                        "Turn SELECT to change it (SHIFT: tenths), or press TAP TEMPO in time",
+                        "Turn SELECT: whole beats. Push it: tenths. Or TAP TEMPO",
                     ),
                 };
                 ("TEMPO".into(), Body::Words { big, small }, hint)
@@ -328,10 +332,12 @@ impl App {
         let hint = match (&self.message, self.recording) {
             (Some((message, _)), _) => message.clone(),
             _ if let Some(help) = &self.help => help.clone(),
-            (_, Recording::Armed | Recording::On) => self
-                .record_progress()
-                .map(|(_, words)| format!("{words}. It stops by itself"))
-                .unwrap_or_default(),
+            // Recording, armed or overdubbing: what it does and how it ends.
+            _ if let Some((_, words)) = self.record_progress()
+                && (self.recording != Recording::Off || self.screen != Screen::Steps) =>
+            {
+                words
+            }
             // A key that took the pads over: the hint says what a press does, as the banner.
             _ if let Some(words) = self.pad_hint() => words,
             _ => hint.into(),
@@ -861,25 +867,6 @@ impl App {
         let pad = self.pad().cloned().unwrap_or_default();
         let layer = self.selection.layer_of(&self.project);
         let sequence = self.sequence();
-        if self.shift && !matches!(self.screen, Screen::Steps | Screen::Sounds) {
-            return [
-                dial(
-                    "Tempo",
-                    bpm_words(sequence.tempo),
-                    (sequence.tempo - 40.0) / 200.0,
-                ),
-                dial(
-                    "Swing",
-                    format!("{:.0}%", sequence.swing * 100.0),
-                    (sequence.swing - 0.5) * 4.0,
-                ),
-                dial(
-                    "Click",
-                    if self.click { "On" } else { "Off" },
-                    f64::from(u8::from(self.click)),
-                ),
-            ];
-        }
         let bars = match sequence.length {
             Length::Bars(bars) => bars,
             Length::Free(_) => 1,
@@ -889,6 +876,10 @@ impl App {
             bars.to_string(),
             share_of(bars.ilog2() as usize, BAR_CHOICES),
         );
+        // One SHIFT layer on every page: tempo, swing, bars. The click is METRONOME's.
+        if self.shift && self.screen != Screen::Sounds {
+            return self.tempo_dials(bars_dial);
+        }
         match self.screen {
             Screen::Sample => {
                 let start = match self.threshold {
@@ -970,8 +961,6 @@ impl App {
                 ]
             }
             Screen::Pad => self.pad_dials(&pad, layer),
-            // Tempo is on the first knob wherever SHIFT reaches it.
-            Screen::Steps if self.shift => self.tempo_dials(bars_dial),
             Screen::Tempo => self.tempo_dials(bars_dial),
             Screen::Steps => match self.step() {
                 Some(step) => [
@@ -1023,7 +1012,27 @@ impl App {
         }
     }
 
-    /// Tempo, swing and length, for the Tempo page and SHIFT on Steps.
+    /// Sets the sequence's length. Shorter, the hits past the end are kept for when it grows
+    /// again, and it says so.
+    fn set_bars(&mut self, bars: u32) {
+        let was = self.sequence().length;
+        if was == Length::Bars(bars) {
+            return;
+        }
+        self.edit_sequence("bars", |one| one.length = Length::Bars(bars));
+        let end = self.sequence().ticks();
+        let hidden = self
+            .sequence()
+            .tracks
+            .iter()
+            .any(|track| track.events.iter().any(|event| event.tick >= end));
+        if hidden {
+            let now = self.length_words();
+            self.say(format!("Now {now}. Hits after it are kept for more bars"));
+        }
+    }
+
+    /// Tempo, swing and length: the Tempo page, and SHIFT on every page.
     fn tempo_dials(&self, bars_dial: Dial) -> [Dial; 3] {
         let sequence = self.sequence();
         [
@@ -1186,19 +1195,15 @@ impl App {
         self.popup = Some((index.min(2), std::time::Instant::now()));
         let tempo = (40.0 + share * 200.0).round();
         let swing = 0.5 + (share * 25.0).round() / 100.0;
-        if self.shift && !matches!(self.screen, Screen::Steps | Screen::Sounds) {
+        let bars = 1 << choice(share, BAR_CHOICES);
+        if self.shift && self.screen != Screen::Sounds {
             match index {
                 0 => self.set_tempo(tempo),
                 1 => self.edit_sequence("swing", |one| one.swing = swing),
-                _ => {
-                    self.click = share > 0.5;
-                    self.send_pattern();
-                    self.changed = true;
-                }
+                _ => self.set_bars(bars),
             }
             return;
         }
-        let bars = 1 << choice(share, BAR_CHOICES);
         match (self.screen, index) {
             (Screen::Sample, 0) => {
                 self.set_from(share);
@@ -1245,18 +1250,11 @@ impl App {
             (Screen::Home | Screen::Sounds | Screen::Beats, _) => {
                 self.set_effect(EffectKind::Space, share);
             }
+            (Screen::Tempo, 0) => self.set_tempo(tempo),
+            (Screen::Tempo, 1) => self.edit_sequence("swing", |one| one.swing = swing),
+            (Screen::Tempo, _) => self.set_bars(bars),
             (Screen::Chop, _) => self.set_chop_dial(index, share),
             (Screen::Pad, _) => self.set_pad_dial(index, share),
-            (Screen::Tempo, _) => match index {
-                0 => self.set_tempo(tempo),
-                1 => self.edit_sequence("swing", |one| one.swing = swing),
-                _ => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
-            },
-            (Screen::Steps, _) if self.shift => match index {
-                0 => self.set_tempo(tempo),
-                1 => self.edit_sequence("swing", |one| one.swing = swing),
-                _ => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
-            },
             (Screen::Steps, 0) => {
                 self.edit_step(|step| step.velocity = (share * 127.0).round().max(1.0) as u8);
             }
@@ -1326,7 +1324,7 @@ impl App {
         let dial = &self.dials()[index];
         if dial.name == "Tempo" {
             // A beat a step; on the Tempo page SHIFT makes it a tenth.
-            let fine = self.shift && self.screen == Screen::Tempo;
+            let fine = self.screen == Screen::Tempo && self.fine_tempo();
             return self.step_tempo(by.signum() as i32, fine);
         }
         let steps = match dial.name {
@@ -1504,9 +1502,9 @@ impl App {
     pub fn turn_select(&mut self, steps: i32) {
         self.changed = true;
         if self.screen == Screen::Tempo {
-            // SELECT steps the tempo here, a beat a click; SHIFT makes it a tenth.
+            // SELECT steps the tempo here, a beat a turn; pushed (or with SHIFT), a tenth.
             self.typing_tempo = None;
-            return self.step_tempo(steps, self.shift);
+            return self.step_tempo(steps, self.fine_tempo());
         }
         if self.count() == 0 {
             let from = self.bank * PADS_PER_BANK;
@@ -1566,7 +1564,7 @@ impl App {
             Screen::Beats => self.choose_project(self.row),
             Screen::Export if !self.exporting() => self.export(),
             Screen::Export => {}
-            Screen::Tempo => self.start_typing_tempo(),
+            Screen::Tempo => self.toggle_fine_tempo(),
             Screen::Sample => self.toggle_take(),
             Screen::Sounds if self.row == 0 => return true,
             Screen::Sounds if self.row > self.project.sounds.len() => {

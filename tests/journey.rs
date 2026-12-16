@@ -148,6 +148,22 @@ fn master_knob_moves_are_recorded_played_back_and_erased() {
 }
 
 #[test]
+fn the_whole_mix_opens_where_it_was_left() {
+    let mut player = Player::new("whole-mix");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Mix));
+    player.app.set_dial(2, 0.4);
+    let crunch = player.app.page().dials[2].value.clone();
+    assert_ne!(crunch, "0%");
+    player.app.save();
+    let mut again = Player::open(player.home.clone());
+    again.app.press(Key::Shift);
+    again.app.press(Key::Open(Screen::Mix));
+    assert_eq!(again.app.page().dials[2].value, crunch);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn add_a_loop_and_chop_it_onto_pads() {
     let mut player = Player::new("chop");
     let file = player.home.join("My loop.wav");

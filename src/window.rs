@@ -13,13 +13,14 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::app::{App, Ask, Key, Screen, worker::Wake};
+use crate::app::{App, Ask, Key, worker::Wake};
 use crate::audio::output::Output;
 use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
 use crate::device::model::Model;
 use crate::device::render::{PartState, Placement, Renderer, gpu};
 use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help};
+use crate::keys;
 use crate::menu::{Action, Bar};
 use crate::project::store;
 use crate::screen;
@@ -110,26 +111,6 @@ fn haptic() {
         );
     }
 }
-
-/// Keys for the sixteen pads, by where they are on the keyboard, whatever is printed on them.
-const PAD_KEYS: [KeyCode; 16] = [
-    KeyCode::KeyZ,
-    KeyCode::KeyX,
-    KeyCode::KeyC,
-    KeyCode::KeyV,
-    KeyCode::KeyA,
-    KeyCode::KeyS,
-    KeyCode::KeyD,
-    KeyCode::KeyF,
-    KeyCode::KeyQ,
-    KeyCode::KeyW,
-    KeyCode::KeyE,
-    KeyCode::KeyR,
-    KeyCode::Digit1,
-    KeyCode::Digit2,
-    KeyCode::Digit3,
-    KeyCode::Digit4,
-];
 
 enum Event {
     Wake,
@@ -442,6 +423,12 @@ impl Desk {
             Action::Undo => self.app.undo(true),
             Action::Redo => self.app.undo(false),
             Action::Quit => events.exit(),
+            Action::Press(key) => {
+                let now = self.now();
+                self.stage.press(Control::Key(key), true, now);
+                self.stage.press(Control::Key(key), false, now);
+                self.app.press(key);
+            }
         }
         if let Some(bar) = &self.bar {
             bar.list(&self.app.projects());
@@ -831,7 +818,8 @@ impl Desk {
             self.hover_screen();
             if let Some(shown) = &self.shown {
                 let under = self.under().map(|touch| touch.control);
-                self.app.set_help(under.map(help));
+                self.app
+                    .set_help(under.map(|control| keys::hint(control, help(control))));
                 let icon = match under {
                     Some(Control::Knob(_) | Control::Fader) => CursorIcon::Grab,
                     Some(_) => CursorIcon::Pointer,
@@ -1022,7 +1010,7 @@ impl Desk {
                 return;
             }
         }
-        if let Some(pad) = PAD_KEYS.iter().position(|key| *key == code) {
+        if let Some(pad) = keys::pad(code) {
             if !event.repeat {
                 self.stage.press(Control::Pad(pad), down, self.now());
                 if down {
@@ -1033,40 +1021,14 @@ impl Desk {
             }
             return;
         }
-        let key = match code {
-            KeyCode::Space => Key::Play,
-            KeyCode::Tab => Key::Record,
-            KeyCode::KeyY => Key::Overdub,
-            KeyCode::Period => Key::Stop,
-            KeyCode::Escape if self.stage.hand.up() => {
-                if down {
-                    self.stage.put_down(self.aspect());
-                }
-                return;
+        if code == KeyCode::Escape && self.stage.hand.up() {
+            if down {
+                self.stage.put_down(self.aspect());
             }
-            KeyCode::Escape => Key::Back,
-            KeyCode::KeyT => Key::Tap,
-            KeyCode::KeyU => Key::Open(Screen::Sounds),
-            KeyCode::KeyI => Key::Open(Screen::Sample),
-            KeyCode::KeyO => Key::Open(Screen::Chop),
-            KeyCode::KeyP => Key::Open(Screen::Pad),
-            KeyCode::KeyJ => Key::Open(Screen::Steps),
-            KeyCode::KeyK => Key::Open(Screen::Mix),
-            KeyCode::KeyL => Key::Open(Screen::Song),
-            KeyCode::KeyB => Key::Bank,
-            KeyCode::KeyG => Key::Repeat,
-            KeyCode::KeyH => Key::Levels,
-            KeyCode::KeyN => Key::Notes,
-            KeyCode::KeyM => Key::Mute,
-            KeyCode::Backspace => Key::Erase,
-            KeyCode::BracketLeft => Key::Fx,
-            KeyCode::BracketRight => Key::Auto,
-            KeyCode::Semicolon => Key::Full,
-            KeyCode::Quote => Key::Tc,
-            KeyCode::Comma => Key::Seq,
-            KeyCode::Slash => Key::Copy,
-            KeyCode::Backquote => Key::Click,
-            _ => return self.knob_key(code, down, event.repeat),
+            return;
+        }
+        let Some(key) = keys::key(code) else {
+            return self.knob_key(code, down, event.repeat);
         };
         if !event.repeat {
             self.stage.press(Control::Key(key), down, self.now());

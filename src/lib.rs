@@ -4,6 +4,7 @@ pub mod app;
 pub mod audio;
 pub mod design;
 pub mod device;
+pub mod keys;
 pub mod media;
 pub mod menu;
 pub mod project;

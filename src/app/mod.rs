@@ -360,7 +360,7 @@ impl App {
             xy_held: Vec::new(),
             xy_from: None,
             auto: false,
-            click: false,
+            click: true,
             bank: 0,
             repeat: None,
             scale: None,

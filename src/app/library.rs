@@ -157,6 +157,14 @@ impl App {
         ));
     }
 
+    /// Puts the sound on the selected pad in place of what it played: its only layer.
+    pub(super) fn replace_sound(&mut self, id: SoundId) {
+        let layer = Layer::whole(id, &self.project.sounds[&id]);
+        self.edit_pad("replace", |pad| pad.layers = vec![layer]);
+        self.selection.layer = 0;
+        self.say(format!("Pad {} plays {}", self.pad_name(), self.name()));
+    }
+
     // ---------- splitting ----------
 
     /// The selected sound, if it is a song that has not been split yet.

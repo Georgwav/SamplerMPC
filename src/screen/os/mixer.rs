@@ -230,7 +230,7 @@ fn shown(ui: &Ui, color: u8) -> Color {
 fn bar(ui: &mut Ui, rect: [f32; 4], share: f32, color: usize, balance: bool, spot: Spot) {
     let [x, y, w, h] = rect;
     let over = ui.over(rect);
-    let color = rgb(DIALS[color % 3]);
+    let color = dial_color(color);
     let thick = if over { 6.0 } else { 4.0 };
     let middle = y + h / 2.0;
     ui.fill(

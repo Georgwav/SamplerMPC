@@ -114,7 +114,7 @@ pub(super) fn sample_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             [at, wave[1] + 4.0, 24.0, 20.0]
         };
         ui.fill(tab, 5.0, ui.inks.accent);
-        ui.label(name, tab, 12.0, rgb(0xFFFFFF));
+        ui.label(name, tab, 12.0, ui.inks.on_accent);
         let grab = [at - 16.0, wave[1], 32.0, wave[3]];
         ui.hit(grab, Spot::Trim { end, wave: inner });
     }

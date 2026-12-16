@@ -327,6 +327,8 @@ mod tests {
             length: 0,
             after: 0,
             chance: 100,
+            gain: 1.0,
+            pan: 0.0,
         };
         Export {
             names: vec!["Noise".into()],

@@ -265,6 +265,8 @@ pub enum Spot {
     /// The chosen sound in place of what the selected pad plays.
     Replace,
     Split,
+    /// Choose where the chosen sound's missing file is now.
+    FindFile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

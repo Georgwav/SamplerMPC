@@ -13,7 +13,7 @@ pub(super) use sounds::Browse;
 use grid::KEY_HELD;
 
 use super::{App, Key, Recording, Screen};
-use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode};
+use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
 use crate::screen::os::{Chosen, Hit, Knob, PadCell, Sequence, Spot, Tab, TrackRow, Value, View};
 
@@ -34,6 +34,8 @@ fn knob(dial: &Dial) -> Knob {
 pub enum Ask {
     Nothing,
     ChooseFile,
+    /// Where the missing file of this sound is now.
+    FindFile(SoundId),
 }
 
 impl App {
@@ -255,6 +257,11 @@ impl App {
             }
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             Spot::AddFile => return Ask::ChooseFile,
+            Spot::FindFile => {
+                if let Some(id) = self.browse_chosen() {
+                    return Ask::FindFile(id);
+                }
+            }
             // Each tab answers its own.
             _ => {
                 let _ = self.main_press(hit)

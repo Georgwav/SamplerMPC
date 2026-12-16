@@ -97,7 +97,8 @@
       "dishInset": 0.16,
       "lightWidth": 0.56,
       "lightHeight": 0.085,
-      "lightFromTop": 0.32
+      "lightFromTop": 0.32,
+      "secondSize": 0.21
     },
     "frameCorner": 0.9,
     "frameHeight": 1.9,
@@ -120,6 +121,7 @@
     "engrave": 0.08,
     "engraveLip": 0.03,
     "engraveBold": 0.03,
+    "rimMark": 0.26,
     "signature": {
       "$comment": "The maker's signature, engraved left of the SAMPLER MPC logo with its baseline on the logo's. The image is drawn once and kept in device/signature.png; baseline is where the name sits, from the image's top.",
       "image": "signature.png",
@@ -209,7 +211,7 @@
         "corner": 0.22,
         "depth": 0.05
       },
-      "labelSize": 0.15,
+      "labelSize": 0.19,
       "labelUp": 0.4,
       "portDown": 0.17
     },
@@ -271,8 +273,8 @@
       "sweep": 240,
       "knobShift": -0.5,
       "nameFrom": 0.8,
-      "nameSize": 0.14,
-      "endsSize": 0.085
+      "nameSize": 0.18,
+      "endsSize": 0.11
     },
     "speaker": {
       "$comment": "The speaker at the left end of the front wall: a pill of drilled holes, largest in the middle, finer towards the ends. cm, x in grid steps.",

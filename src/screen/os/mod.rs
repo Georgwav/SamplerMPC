@@ -1,0 +1,924 @@
+//! The touch screen: the device's own system with room to click, like a big sampler's touchscreen.
+//! It looks like the device's screen and is drawn on it, or over the whole window.
+//! Everything is laid out in points and drawn at any pixel density.
+
+use std::sync::Arc;
+
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+};
+
+use super::{Canvas, DOTS, TEXT, dial_color, inks, measure, rgb};
+use crate::design;
+
+mod grid;
+mod main;
+mod mixer;
+mod program;
+mod sample;
+mod sounds;
+
+pub use grid::{Grid, Keys};
+pub use mixer::MixStrip;
+pub use program::Card;
+pub use sample::Sample;
+pub use sounds::{Browser, SoundRow};
+
+use grid::grid_page;
+use main::main_page;
+use mixer::mixer_page;
+use program::program_page;
+use sample::sample_page;
+use sounds::sounds_page;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Main,
+    Grid,
+    Sample,
+    Program,
+    Mixer,
+    Sounds,
+}
+
+pub const TABS: [(Tab, &str); 6] = [
+    (Tab::Main, "Main"),
+    (Tab::Grid, "Grid"),
+    (Tab::Sample, "Sample"),
+    (Tab::Program, "Program"),
+    (Tab::Mixer, "Mixer"),
+    (Tab::Sounds, "Sounds"),
+];
+
+/// Ways to chop, as the Sample edit page names them.
+pub const CHOPS: [&str; 6] = ["Hits", "2", "4", "8", "16", "32"];
+
+/// Everything the full-window screen shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct View {
+    pub tab: Tab,
+    pub light: bool,
+    pub playing: bool,
+    /// Waiting for the first hit, or recording.
+    pub armed: bool,
+    pub recording: bool,
+    pub tempo: f64,
+    pub hint: String,
+    pub sequence: Sequence,
+    pub tracks: Vec<TrackRow>,
+    pub track: usize,
+    pub bank: usize,
+    /// The sixteen pads of the bank shown.
+    pub pads: Vec<PadCell>,
+    /// The selected pad, if it is in this bank.
+    pub pad: Option<usize>,
+    pub chosen: Chosen,
+    pub grid: Grid,
+    pub sample: Option<Sample>,
+    /// Where the pointer is, in points.
+    pub pointer: Option<(f32, f32)>,
+    /// Drawn over the whole window, round the window's own buttons at the top left.
+    pub window: bool,
+    /// While recording: how far through, and what to say about it.
+    pub progress: Option<(f32, String)>,
+    /// Program: every value of the selected pad, a card of three per page, then Notes and Timing.
+    pub cards: Vec<Card>,
+    /// Mixer: the sixteen pads of the bank, and the live effects on everything.
+    pub strips: Vec<MixStrip>,
+    pub master: Vec<Knob>,
+    pub browser: Browser,
+}
+
+/// One value on a card, set by dragging along it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Knob {
+    pub name: String,
+    pub value: String,
+    pub share: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sequence {
+    pub name: String,
+    pub index: usize,
+    pub count: usize,
+    /// None for a free take.
+    pub bars: Option<u32>,
+    pub meter: (u8, u8),
+    pub swing: f64,
+    pub seconds: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackRow {
+    pub name: String,
+    pub mute: bool,
+    pub level: f32,
+    pub hits: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PadCell {
+    pub name: String,
+    pub color: u8,
+    pub used: bool,
+    pub mute: bool,
+    /// How brightly it shows a hit right now, 0 to 1.
+    pub lit: f32,
+}
+
+/// The selected pad's main values.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chosen {
+    pub label: String,
+    pub name: String,
+    pub used: bool,
+    pub level: f32,
+    pub pan: f32,
+    pub semitones: i8,
+    pub mode: &'static str,
+    pub mute: bool,
+}
+
+/// Values set by dragging along them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value {
+    Level,
+    Pan,
+    Pitch,
+    Swing,
+    Gain,
+    FadeIn,
+    FadeOut,
+}
+
+/// What a click lands on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    Tab(Tab),
+    Close,
+    Play,
+    Stop,
+    Record,
+    /// Dragged up or across to change.
+    Tempo,
+    /// One beat a minute slower or faster.
+    TempoBy(i32),
+    Tap,
+    Sequence(i32),
+    NewSequence,
+    Bars(i32),
+    Meter,
+    Track(usize),
+    TrackMute(usize),
+    Bank(usize),
+    Pad(usize),
+    /// How the selected pad plays: once, while held, or looped.
+    Mode(usize),
+    Mute,
+    /// A pad's name in the grid: plays and picks it.
+    Row(usize),
+    Value(Value),
+    /// The grid of hits: which steps it shows.
+    Cells {
+        from: usize,
+        steps: usize,
+    },
+    /// How hard each hit of the selected pad is.
+    Lane {
+        from: usize,
+        steps: usize,
+    },
+    Page(i32),
+    Wave,
+    /// A trim handle, and the wave it moves along.
+    Trim {
+        end: bool,
+        wave: [f32; 4],
+    },
+    Chop(usize),
+    SendParts,
+    Reverse,
+    Normalize,
+    Preview,
+    AddFile,
+    /// The grid shows the sixteen pads, or the notes of one.
+    Notes,
+    /// The notes an octave lower or higher.
+    Octave(i32),
+    /// A row of the piano roll: plays that note.
+    Key(usize),
+    /// The pad before or after the selected one.
+    PadBy(i32),
+    /// A value on a Program card.
+    Knob {
+        card: usize,
+        index: usize,
+    },
+    /// A pad's strip in the Mixer: its fader, pan, echo, mute, solo, and its name.
+    Fader(usize),
+    Pan(usize),
+    Send(usize),
+    StripMute(usize),
+    StripSolo(usize),
+    Strip(usize),
+    TrackLevel(usize),
+    Master(usize),
+    Folder(usize),
+    Sound(usize),
+    /// Shows rows further on or back, by this many.
+    List(i32),
+    Hear,
+    Place,
+    AddLayer,
+    Split,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub rect: [f32; 4],
+    pub spot: Spot,
+}
+
+impl Hit {
+    /// How far across, 0 to 1.
+    pub fn across(&self, x: f32) -> f32 {
+        let [left, _, wide, _] = self.rect;
+        ((x - left) / wide.max(1.0)).clamp(0.0, 1.0)
+    }
+
+    /// How far up, 0 at the bottom to 1 at the top.
+    pub fn up(&self, y: f32) -> f32 {
+        let [_, top, _, tall] = self.rect;
+        (1.0 - (y - top) / tall.max(1.0)).clamp(0.0, 1.0)
+    }
+
+    /// Which of the sixteen rows and which step a point in the grid falls on.
+    pub fn cell(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let (Spot::Cells { from, steps } | Spot::Lane { from, steps }) = self.spot else {
+            return None;
+        };
+        let [left, top, wide, tall] = self.rect;
+        let step = ((x - left) / wide * steps as f32).clamp(0.0, steps as f32 - 1.0) as usize;
+        let row = ((y - top) / tall * 16.0).clamp(0.0, 15.0) as usize;
+        Some((row, from + step))
+    }
+}
+
+/// The topmost thing under a point.
+pub fn hit_at(hits: &[Hit], (x, y): (f32, f32)) -> Option<Hit> {
+    hits.iter()
+        .rev()
+        .copied()
+        .find(|hit| inside(hit.rect, x, y))
+}
+
+fn inside([left, top, wide, tall]: [f32; 4], x: f32, y: f32) -> bool {
+    x >= left && x < left + wide && y >= top && y < top + tall
+}
+
+/// The device screen's own colours, and a few made from them.
+struct Palette {
+    back: Color,
+    /// A faint fill for things that can be pressed.
+    tile: Color,
+    line: Color,
+    ink: Color,
+    dim: Color,
+    accent: Color,
+    /// Text and marks drawn on the accent.
+    on_accent: Color,
+}
+
+fn palette(light: bool) -> Palette {
+    let inks = inks(light);
+    Palette {
+        tile: mix(inks.back, inks.ink, if light { 0.05 } else { 0.085 }),
+        back: inks.back,
+        line: inks.line,
+        ink: inks.ink,
+        dim: inks.dim,
+        accent: inks.accent,
+        on_accent: rgb(design::color(if light {
+            "os.light.onAccent"
+        } else {
+            "os.dark.onAccent"
+        })),
+    }
+}
+
+/// The pads' own colours, as on the device: orange, green, blue, white.
+fn pad_color(color: u8) -> Color {
+    rgb(design::color(&design::pad(usize::from(color))))
+}
+
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color::from_rgba(
+        a.red() + (b.red() - a.red()) * t,
+        a.green() + (b.green() - a.green()) * t,
+        a.blue() + (b.blue() - a.blue()) * t,
+        1.0,
+    )
+    .unwrap_or(a)
+}
+
+const TOP_BAR: f32 = 64.0;
+const STATUS: f32 = 34.0;
+const EDGE: f32 = 18.0;
+const GAP: f32 = 14.0;
+/// Room for the window's own buttons at the top left.
+const WINDOW_BUTTONS: f32 = 76.0;
+
+struct Ui {
+    canvas: Canvas,
+    scale: f32,
+    inks: Palette,
+    pointer: Option<(f32, f32)>,
+    hits: Vec<Hit>,
+}
+
+impl Ui {
+    fn px(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        [
+            x * self.scale,
+            y * self.scale,
+            w * self.scale,
+            h * self.scale,
+        ]
+    }
+
+    fn fill(&mut self, rect: [f32; 4], radius: f32, color: Color) {
+        let rect = self.px(rect);
+        self.canvas.rounded(rect, radius * self.scale, color, None);
+    }
+
+    fn outline(&mut self, rect: [f32; 4], radius: f32, color: Color, width: f32) {
+        let s = self.scale;
+        let [x, y, w, h] = self.px(rect);
+        let half = width * s / 2.0;
+        self.canvas.rounded(
+            [x + half, y + half, w - half * 2.0, h - half * 2.0],
+            radius * s,
+            color,
+            Some(width * s),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        words: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: Color,
+        align: f32,
+        room: f32,
+    ) {
+        let s = self.scale;
+        self.canvas.write(
+            &TEXT,
+            words,
+            (x * s, y * s),
+            size * s,
+            color,
+            align,
+            room * s,
+        );
+    }
+
+    /// Numbers in the screen's dot letters.
+    #[allow(clippy::too_many_arguments)]
+    fn dots(
+        &mut self,
+        words: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: Color,
+        align: f32,
+        room: f32,
+    ) {
+        let s = self.scale;
+        self.canvas.write(
+            &DOTS,
+            words,
+            (x * s, y * s),
+            size * s,
+            color,
+            align,
+            room * s,
+        );
+    }
+
+    /// A small name in capitals above what it names.
+    fn caption(&mut self, words: &str, x: f32, y: f32, room: f32) {
+        self.text(words, x, y, 11.5, self.inks.dim, 0.0, room);
+    }
+
+    /// Text centred in a box.
+    fn label(&mut self, words: &str, [x, y, w, h]: [f32; 4], size: f32, color: Color) {
+        self.text(
+            words,
+            x + w / 2.0,
+            y + h / 2.0 + size * 0.36,
+            size,
+            color,
+            0.5,
+            w - 8.0,
+        );
+    }
+
+    fn path(&mut self, points: &[(f32, f32)], color: Color, width: Option<f32>) {
+        let s = self.scale;
+        let mut path = PathBuilder::new();
+        for (index, (x, y)) in points.iter().enumerate() {
+            if index == 0 {
+                path.move_to(x * s, y * s);
+            } else {
+                path.line_to(x * s, y * s);
+            }
+        }
+        if width.is_none() {
+            path.close();
+        }
+        let Some(path) = path.finish() else { return };
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        let pixels: &mut Pixmap = &mut self.canvas.pixels;
+        match width {
+            Some(width) => {
+                let stroke = Stroke {
+                    width: width * s,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                pixels.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+            None => pixels.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            ),
+        }
+    }
+
+    fn over(&self, rect: [f32; 4]) -> bool {
+        self.pointer.is_some_and(|(x, y)| inside(rect, x, y))
+    }
+
+    fn hit(&mut self, rect: [f32; 4], spot: Spot) {
+        self.hits.push(Hit { rect, spot });
+    }
+
+    /// A key on the screen, drawn like a row of the device's lists: a thin outline, filled in when chosen.
+    fn button(&mut self, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
+        let ink = self.face(rect, on);
+        self.label(words, rect, 15.0, ink);
+        self.hit(rect, spot);
+    }
+
+    /// Draws a key's face and gives back the colour for what goes on it.
+    fn face(&mut self, rect: [f32; 4], on: bool) -> Color {
+        if on {
+            self.fill(rect, 12.0, self.inks.ink);
+            return self.inks.back;
+        }
+        if self.over(rect) {
+            self.fill(rect, 12.0, self.inks.line);
+        }
+        self.outline(rect, 12.0, self.inks.line, 2.0);
+        self.inks.ink
+    }
+
+    /// A value as the device shows its three: a bar in its colour with a handle, the name and the number.
+    fn slider(
+        &mut self,
+        rect: [f32; 4],
+        name: &str,
+        value: &str,
+        share: f32,
+        which: (Value, usize),
+    ) {
+        self.slide(rect, name, value, share, which.1, Spot::Value(which.0));
+    }
+
+    fn slide(
+        &mut self,
+        rect: [f32; 4],
+        name: &str,
+        value: &str,
+        share: f32,
+        color: usize,
+        spot: Spot,
+    ) {
+        let [x, y, w, h] = rect;
+        let over = self.over(rect);
+        let color = dial_color(color);
+        self.text(name, x, y + 16.0, 14.0, self.inks.dim, 0.0, w * 0.5);
+        self.dots(value, x + w, y + 18.0, 22.0, self.inks.ink, 1.0, w * 0.5);
+        let thick = if over { 7.0 } else { 4.5 };
+        let middle = y + h - 10.0;
+        self.fill(
+            [x, middle - thick / 2.0, w, thick],
+            thick / 2.0,
+            self.inks.line,
+        );
+        let share = share.clamp(0.0, 1.0);
+        if share > 0.0 {
+            self.fill(
+                [x, middle - thick / 2.0, w * share, thick],
+                thick / 2.0,
+                color,
+            );
+        }
+        let knob = if over { 9.0 } else { 6.5 };
+        let at = x + w * share;
+        self.fill(
+            [at - knob, middle - knob, knob * 2.0, knob * 2.0],
+            knob,
+            color,
+        );
+        self.hit(rect, spot);
+    }
+
+    /// A thin bar set by dragging across it, for the Mixer's narrow strips.
+    fn bar(&mut self, rect: [f32; 4], share: f32, color: Color, middle: bool, spot: Spot) {
+        let [x, y, w, h] = rect;
+        let thick = if self.over(rect) { 6.0 } else { 4.0 };
+        let line = [x, y + h / 2.0 - thick / 2.0, w, thick];
+        self.fill(line, thick / 2.0, self.inks.line);
+        let share = share.clamp(0.0, 1.0);
+        let (from, to) = if middle {
+            (share.min(0.5), share.max(0.5))
+        } else {
+            (0.0, share)
+        };
+        if to > from {
+            self.fill(
+                [x + w * from, line[1], w * (to - from), thick],
+                thick / 2.0,
+                color,
+            );
+        }
+        let at = x + w * share;
+        self.fill([at - 1.5, y + 2.0, 3.0, h - 4.0], 1.5, color);
+        self.hit(rect, spot);
+    }
+}
+
+/// The wave's outline between two shares of it, above and below its middle line.
+fn outline(
+    peaks: &[f32],
+    from: f32,
+    to: f32,
+    [x, middle, wide, half]: [f32; 4],
+) -> Vec<(f32, f32)> {
+    if to <= from || peaks.is_empty() {
+        return Vec::new();
+    }
+    let count = peaks.len() as f32;
+    let at = |share: f32| {
+        let place = (share * count - 0.5).clamp(0.0, count - 1.0);
+        let (low, high) = (place.floor() as usize, place.ceil() as usize);
+        let peak = peaks[low] + (peaks[high] - peaks[low]) * (place - low as f32);
+        (x + wide * share, (peak * half).max(0.6))
+    };
+    let steps = ((to - from) * count * 2.0).ceil().max(1.0) as usize;
+    let top: Vec<(f32, f32)> = (0..=steps)
+        .map(|step| at(from + (to - from) * step as f32 / steps as f32))
+        .collect();
+    let mut shape: Vec<(f32, f32)> = top.iter().map(|(px, tall)| (*px, middle - tall)).collect();
+    shape.extend(top.iter().rev().map(|(px, tall)| (*px, middle + tall)));
+    shape
+}
+
+/// Draws the whole screen at `size` pixels, `scale` pixels to a point.
+/// Gives back the pixels as straight RGBA and what each place does when clicked.
+pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
+    let mut ui = Ui {
+        canvas: Canvas {
+            pixels: Pixmap::new(size.0.max(1), size.1.max(1)).expect("the screen has a size"),
+        },
+        scale,
+        pointer: view.pointer,
+        hits: Vec::new(),
+        inks: palette(view.light),
+    };
+    ui.canvas.pixels.fill(ui.inks.back);
+    let (wide, tall) = (size.0 as f32 / scale, size.1 as f32 / scale);
+    top_bar(&mut ui, view, wide);
+    let area = [
+        EDGE,
+        TOP_BAR + 6.0,
+        wide - EDGE * 2.0,
+        tall - TOP_BAR - STATUS - 10.0,
+    ];
+    match view.tab {
+        Tab::Main => main_page(&mut ui, view, area),
+        Tab::Grid => grid_page(&mut ui, view, area),
+        Tab::Sample => sample_page(&mut ui, view, area),
+        Tab::Program => program_page(&mut ui, view, area),
+        Tab::Mixer => mixer_page(&mut ui, view, area),
+        Tab::Sounds => sounds_page(&mut ui, view, area),
+    }
+    status(&mut ui, view, wide, tall);
+    (ui.canvas.pixels.take(), ui.hits)
+}
+
+/// The bottom line: what to do next, or how far a recording has got.
+fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
+    let base = tall - STATUS / 2.0 + 5.0;
+    let right = format!("{}  {}", view.chosen.label, view.chosen.name);
+    ui.text(
+        &right,
+        wide - EDGE,
+        base,
+        14.0,
+        ui.inks.ink,
+        1.0,
+        wide * 0.25,
+    );
+    if let Some((share, words)) = &view.progress {
+        ui.fill([EDGE, base - 12.0, 12.0, 12.0], 6.0, ui.inks.accent);
+        ui.text(words, EDGE + 20.0, base, 14.0, ui.inks.ink, 0.0, 220.0);
+        let bar = [EDGE + 240.0, base - 8.0, wide * 0.7 - 260.0, 5.0];
+        ui.fill(bar, 2.5, ui.inks.line);
+        ui.fill(
+            [bar[0], bar[1], bar[2] * share.clamp(0.0, 1.0), 5.0],
+            2.5,
+            ui.inks.accent,
+        );
+        return;
+    }
+    ui.text(&view.hint, EDGE, base, 14.0, ui.inks.dim, 0.0, wide * 0.72);
+}
+
+fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
+    let left = if view.window { WINDOW_BUTTONS } else { EDGE };
+    // The pages, named large like the device's titles; the one shown is underlined.
+    let mut x = left;
+    for (tab, name) in TABS {
+        let size = 22.0;
+        let width = measure(&TEXT, name, size);
+        let rect = [x - 8.0, 10.0, width + 16.0, 46.0];
+        let on = view.tab == tab;
+        let ink = if on || ui.over(rect) {
+            ui.inks.ink
+        } else {
+            ui.inks.dim
+        };
+        ui.text(name, x, 40.0, size, ink, 0.0, width + 20.0);
+        if on {
+            ui.fill([x, 50.0, width, 3.5], 1.75, ui.inks.accent);
+        }
+        ui.hit(rect, Spot::Tab(tab));
+        x += width + 24.0;
+    }
+    // From the right: the zoom button that leads back, the transport, then the tempo.
+    let (y, h) = (12.0, 42.0);
+    let mut right = wide - EDGE;
+    let close = [right - h, y, h, h];
+    zoom_button(ui, close);
+    right -= h + 16.0;
+    for spot in [Spot::Play, Spot::Stop, Spot::Record] {
+        let rect = [right - 50.0, y, 50.0, h];
+        let on = match spot {
+            Spot::Play => view.playing,
+            Spot::Record => view.armed || view.recording,
+            _ => false,
+        };
+        let ink = ui.face(rect, on && spot == Spot::Play);
+        if on && spot == Spot::Record {
+            ui.fill(rect, 12.0, ui.inks.accent);
+        }
+        let (cx, cy) = (rect[0] + 25.0, y + h / 2.0);
+        match spot {
+            Spot::Play => ui.path(
+                &[(cx - 5.0, cy - 8.0), (cx + 8.0, cy), (cx - 5.0, cy + 8.0)],
+                ink,
+                None,
+            ),
+            Spot::Stop => ui.fill([cx - 6.5, cy - 6.5, 13.0, 13.0], 2.0, ink),
+            _ => {
+                let dot = if on { ui.inks.on_accent } else { ui.inks.accent };
+                ui.fill([cx - 7.5, cy - 7.5, 15.0, 15.0], 7.5, dot);
+            }
+        }
+        ui.hit(rect, spot);
+        right -= 56.0;
+    }
+    right -= 10.0;
+    // The tempo: tap it in, step it, or drag the number.
+    let tap = [right - 56.0, y, 56.0, h];
+    ui.button(tap, "Tap", false, Spot::Tap);
+    right -= 62.0;
+    let more = [right - 36.0, y, 36.0, h];
+    ui.button(more, "+", false, Spot::TempoBy(1));
+    right -= 40.0;
+    let number = [right - 112.0, y, 112.0, h];
+    if ui.over(number) {
+        ui.fill(number, 12.0, ui.inks.line);
+    }
+    let tempo = if view.tempo.fract().abs() < 0.05 {
+        format!("{:.0}", view.tempo)
+    } else {
+        format!("{:.1}", view.tempo)
+    };
+    ui.dots(
+        &tempo,
+        number[0] + 70.0,
+        y + 32.0,
+        32.0,
+        ui.inks.ink,
+        1.0,
+        80.0,
+    );
+    ui.text(
+        "BPM",
+        number[0] + 76.0,
+        y + 29.0,
+        12.0,
+        ui.inks.dim,
+        0.0,
+        34.0,
+    );
+    ui.hit(number, Spot::Tempo);
+    right -= 116.0;
+    ui.button([right - 36.0, y, 36.0, h], "-", false, Spot::TempoBy(-1));
+}
+
+/// The device screen's zoom button, corners pointing in: it leads back.
+fn zoom_button(ui: &mut Ui, rect: [f32; 4]) {
+    let [x, y, w, h] = rect;
+    if ui.over(rect) {
+        ui.fill(rect, 12.0, ui.inks.line);
+    }
+    ui.outline(rect, 12.0, ui.inks.dim, 2.0);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (reach, arm) = (3.5, 6.5);
+    let ink = ui.inks.ink;
+    for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let corner = (cx + sx * reach, cy + sy * reach);
+        let path = [
+            (corner.0 + sx * arm, corner.1),
+            corner,
+            (corner.0, corner.1 + sy * arm),
+        ];
+        ui.path(&path, ink, Some(2.2));
+    }
+    ui.hit(rect, Spot::Close);
+}
+
+#[cfg(test)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(super) fn view(tab: Tab) -> View {
+        let pads = (0..16)
+            .map(|index| PadCell {
+                name: format!("Pad {index}"),
+                color: index as u8,
+                used: index % 3 == 0,
+                mute: index == 3,
+                lit: if index == 6 { 1.0 } else { 0.0 },
+            })
+            .collect();
+        View {
+            tab,
+            tempo: 92.0,
+            hint: "Click a pad".into(),
+            sequence: Sequence {
+                name: "Sequence 1".into(),
+                count: 2,
+                bars: Some(2),
+                meter: (4, 4),
+                swing: 0.54,
+                ..Default::default()
+            },
+            tracks: vec![TrackRow {
+                name: "Drums".into(),
+                ..Default::default()
+            }],
+            pads,
+            pad: Some(0),
+            chosen: Chosen {
+                label: "A01".into(),
+                name: "Kick".into(),
+                used: true,
+                level: 0.8,
+                ..Default::default()
+            },
+            grid: Grid {
+                from: 0,
+                steps: 32,
+                total: 32,
+                bar: 16,
+                beat: 4,
+                hits: (0..16)
+                    .map(|row| {
+                        (0..32)
+                            .map(|step| f32::from(u8::from(step % 4 == row % 4)))
+                            .collect()
+                    })
+                    .collect(),
+                now: Some(5),
+                lane: vec![0.5; 32],
+                keys: None,
+            },
+            sample: Some(Sample {
+                name: "Break".into(),
+                seconds: 2.0,
+                peaks: Arc::new(vec![0.5; 300]),
+                start: 0.1,
+                end: 0.9,
+                cuts: vec![0.1, 0.5, 0.9],
+                parts: 2,
+                gain: 1.0,
+                ..Default::default()
+            }),
+            pointer: Some((300.0, 300.0)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn every_page_draws_with_something_to_click() {
+        let knob = |name: &str| Knob {
+            name: name.into(),
+            value: "50%".into(),
+            share: 0.5,
+        };
+        for (tab, _) in TABS {
+            let mut shown = view(tab);
+            shown.cards = (0..8)
+                .map(|_| Card {
+                    name: "Tone".into(),
+                    knobs: vec![knob("Filter"), knob("Tilt"), knob("Pan")],
+                })
+                .collect();
+            shown.strips = vec![MixStrip::default(); 16];
+            shown.master = vec![knob("Filter"), knob("Echo"), knob("Crunch")];
+            shown.browser = Browser {
+                folders: vec![("All", 30), ("Kits", 16)],
+                rows: vec![SoundRow::default(); 30],
+                chosen: Some(2),
+                can_split: true,
+                ..Browser::default()
+            };
+            // The window at two densities, and the device's own screen.
+            for (size, scale) in [((1080, 800), 1.0), ((2160, 1600), 2.0), ((1270, 600), 1.2)] {
+                let (pixels, hits) = draw(&shown, size, scale);
+                assert_eq!(pixels.len(), (size.0 * size.1 * 4) as usize);
+                assert!(hits.len() > 10, "{tab:?}");
+                let (wide, tall) = (size.0 as f32 / scale + 1.0, size.1 as f32 / scale + 1.0);
+                for hit in &hits {
+                    let [x, y, w, h] = hit.rect;
+                    assert!(w > 0.0 && h > 0.0, "{tab:?} {hit:?}");
+                    assert!(
+                        x >= 0.0 && y >= 0.0 && x + w <= wide && y + h <= tall,
+                        "{tab:?} {size:?} {hit:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_small_window_still_draws() {
+        for tab in [Tab::Main, Tab::Grid, Tab::Sample] {
+            let (_, hits) = draw(&view(tab), (560, 480), 1.0);
+            assert!(hit_at(&hits, (100.0, 30.0)).is_some());
+        }
+    }
+
+    #[test]
+    fn a_click_finds_what_is_on_top() {
+        let (_, hits) = draw(&view(Tab::Main), (1080, 800), 1.0);
+        let find = |spot: Spot| hits.iter().find(|hit| hit.spot == spot).copied();
+        for spot in [
+            Spot::Tab(Tab::Grid),
+            Spot::Close,
+            Spot::Play,
+            Spot::Pad(15),
+            Spot::Bank(3),
+        ] {
+            let hit = find(spot).unwrap_or_else(|| panic!("{spot:?}"));
+            let [x, y, w, h] = hit.rect;
+            assert_eq!(
+                hit_at(&hits, (x + w / 2.0, y + h / 2.0)).map(|hit| hit.spot),
+                Some(spot)
+            );
+        }
+        // Pad 1 is at the bottom left, pad 16 at the top right.
+        let (one, last) = (find(Spot::Pad(0)).unwrap(), find(Spot::Pad(15)).unwrap());
+        assert!(one.rect[1] > last.rect[1] && one.rect[0] < last.rect[0]);
+    }
+}

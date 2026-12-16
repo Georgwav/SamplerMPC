@@ -892,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    fn parts_on_pads_come_with_a_sequence_that_plays_them_in_order() {
+    fn parts_go_on_the_pad_pressed_and_the_empty_ones_after_it() {
         let mut app = with_tone();
         app.edit_sequence("tempo", |one| one.tempo = 120.0);
         let before = app.project.sequences.len();
@@ -912,19 +912,15 @@ mod tests {
             "the first part is on the pad pressed"
         );
         assert!((at..at + 4).all(|pad| !app.pads()[pad].layers.is_empty()));
-        assert_eq!(app.project.sequences.len(), before + 1);
-        let sequence = app.sequence();
-        assert!(sequence.name.starts_with("Chop of"));
-        let events = &sequence.tracks[0].events;
-        assert_eq!(events.len(), 4);
-        let ticks: Vec<u32> = events.iter().map(|one| one.tick).collect();
-        let half = PPQ / 2;
-        assert_eq!(ticks, [0, half, half * 2, half * 3]);
-        assert_eq!(sequence.length, Length::Bars(1));
-        // One undo takes the pads and the sequence back.
+        assert_eq!(
+            app.project.sequences.len(),
+            before,
+            "only the pads change: no new sequence"
+        );
+        // One undo takes the pads back.
         assert!(app.pads()[at + 4].layers.is_empty());
         app.undo(true);
-        assert_eq!(app.project.sequences.len(), before);
+        assert!(app.pads()[at].layers.is_empty());
     }
 
     #[test]

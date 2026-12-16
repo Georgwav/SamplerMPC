@@ -827,24 +827,8 @@ impl App {
             .collect();
         let placed = parts.len().min(free.len());
         let color = self.pad().map_or(0, |pad| pad.color);
-        // A new sequence that plays the parts where they fell, so PLAY gives the sound back.
-        let rate = self
-            .audio
-            .get(&layer.sound)
-            .map_or(48_000, |audio| audio.rate);
-        let name = self
-            .project
-            .sounds
-            .get(&layer.sound)
-            .map_or_else(String::new, |sound| sound.name.clone());
-        let sequence = (placed > 1)
-            .then(|| chop_sequence(self.sequence(), parts, &free[..placed], rate, &name));
-        let made = sequence.is_some();
+        // Only the pads change: no new sequence, no other bank.
         self.edit("chop", |project, selection| {
-            if let Some(mut sequence) = sequence {
-                sequence.id = SequenceId(project.new_id());
-                project.sequences.push(sequence);
-            }
             for (&(start, end), &pad) in parts.iter().zip(&free) {
                 let target = crate::project::model::Selection { pad, ..selection };
                 if let Some(pad) = target.pad_mut(project) {
@@ -866,24 +850,14 @@ impl App {
             self.select(*first);
             self.screen = Screen::Home;
         }
-        if made {
-            self.selection.sequence = self.project.sequences.len() - 1;
-            self.selection.track = 0;
-            self.sync();
-        }
-        let and = if made {
-            ". PLAY plays them in order"
-        } else {
-            ""
-        };
         let pad = self.pad_name();
         self.say(match placed {
             0 => "No empty pads left".to_owned(),
             1 => format!("It is on pad {pad}. Play it, or press REC to record it"),
             _ if placed < parts.len() => {
-                format!("{placed} of {} parts fit on the pads{and}", parts.len())
+                format!("{placed} of {} parts fit on the pads", parts.len())
             }
-            _ => format!("{placed} parts are on the pads{and}"),
+            _ => format!("{placed} parts are on the pads, from {pad}"),
         });
     }
 
@@ -1736,46 +1710,4 @@ fn pan(pan: f32) -> String {
         _ if pan < 0.0 => format!("L {:.0}", -pan * 100.0),
         _ => format!("R {:.0}", pan * 100.0),
     }
-}
-
-/// A sequence like `like`, empty but for one hit of each pad where its part starts in the sound,
-/// at the sequence's tempo: the chopped sound played back as it was.
-fn chop_sequence(
-    like: &crate::project::model::Sequence,
-    parts: &[(usize, usize)],
-    pads: &[usize],
-    rate: u32,
-    name: &str,
-) -> crate::project::model::Sequence {
-    let mut sequence = like.clone();
-    sequence.name = format!("Chop of {name}");
-    sequence.moves.clear();
-    for track in &mut sequence.tracks {
-        track.events.clear();
-    }
-    let first = parts.first().map_or(0, |part| part.0);
-    let ticks_per_frame = sequence.tempo / 60.0 * f64::from(PPQ) / f64::from(rate.max(1));
-    let tick = |frame: usize| (frame.saturating_sub(first) as f64 * ticks_per_frame).round() as u32;
-    let placed = parts.len().min(pads.len());
-    let end = placed
-        .checked_sub(1)
-        .map_or(first, |last| parts[last].1.max(first));
-    let bar = u32::from(sequence.meter.0) * PPQ * 4 / u32::from(sequence.meter.1.max(1));
-    let bars = tick(end).div_ceil(bar.max(1)).clamp(1, 64);
-    sequence.length = Length::Bars(bars);
-    if let Some(track) = sequence.tracks.first_mut() {
-        for (&(start, stop), &pad) in parts.iter().zip(pads) {
-            track.events.push(crate::project::model::Event {
-                tick: tick(start),
-                pad: pad as u8,
-                velocity: 110,
-                tune: 0,
-                length: (tick(stop) - tick(start)).max(1),
-                chance: 100,
-                ratchet: 1,
-                shape: Default::default(),
-            });
-        }
-    }
-    sequence
 }

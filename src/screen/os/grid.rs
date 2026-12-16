@@ -29,6 +29,24 @@ pub struct Grid {
     pub pad_hits: usize,
     /// Whether the sequence can be doubled: whole bars, 32 or fewer.
     pub can_double: bool,
+    /// For each hit shown: how likely it plays, 0 to 1, and how many times it plays in its step.
+    pub marks: Vec<Vec<(f32, u8)>>,
+    /// In the piano roll: how many cells each note lasts.
+    pub lengths: Vec<Vec<f32>>,
+    /// What the lane under the grid shows and sets, by its place in LANES.
+    pub lane_kind: usize,
+}
+
+/// What the lane under the grid can show and set for the selected pad's hits.
+pub const LANES: [&str; 3] = ["How hard", "Chance", "Repeats"];
+
+/// A lane value as words: velocity, percent or times.
+pub fn lane_words(kind: usize, level: f32) -> String {
+    match kind {
+        1 => format!("{:.0}%", level * 100.0),
+        2 => format!("{}x", (level * 8.0).round().max(1.0)),
+        _ => format!("{:.0}", level * 127.0),
+    }
 }
 
 /// What the cells and recorded hits snap to, coarse to fine; the last one leaves them as played.
@@ -69,7 +87,7 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let keys = grid.keys.as_ref();
     head(ui, view, [x, y, w]);
     tools(ui, view, [x, y + HEAD + 8.0, w]);
-    let lane = (h * 0.16).clamp(48.0, 84.0);
+    let lane = (h * 0.16).clamp(84.0, 104.0);
     let top = y + HEAD + 8.0 + TOOLS + 10.0;
     let tall = h - (top - y) - lane - 10.0;
     let row = tall / 16.0;
@@ -206,7 +224,46 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             } else {
                 ui.inks.tile
             };
-            ui.fill(cell, radius, fill);
+            let (chance, ratchet) = grid
+                .marks
+                .get(index)
+                .and_then(|marks| marks.get(step))
+                .copied()
+                .unwrap_or((1.0, 1));
+            if *level > 0.0 && chance < 1.0 {
+                // A hit that only sometimes plays is only partly filled, from the bottom.
+                let [cx, cy, cw, ch] = cell;
+                ui.fill(cell, radius, ui.inks.tile);
+                let high = (ch * chance).max(2.0);
+                ui.fill([cx, cy + ch - high, cw, high], radius, fill);
+                ui.outline(cell, radius, fill, 1.5);
+            } else {
+                ui.fill(cell, radius, fill);
+            }
+            if *level > 0.0 && ratchet > 1 {
+                // A hit that repeats in its step is cut into that many parts.
+                let [cx, cy, cw, ch] = cell;
+                for part in 1..ratchet {
+                    let px = cx + cw * f32::from(part) / f32::from(ratchet);
+                    ui.fill([px - 0.75, cy + 2.0, 1.5, ch - 4.0], 0.75, ui.inks.back);
+                }
+            }
+        }
+        // A note in the piano roll lasts as long as its bar runs on, over the cells after it.
+        for (step, level) in hits.iter().enumerate() {
+            let length = grid
+                .lengths
+                .get(index)
+                .and_then(|lengths| lengths.get(step))
+                .copied()
+                .unwrap_or(0.0);
+            if *level <= 0.0 || length <= 1.0 {
+                continue;
+            }
+            let sx = cells[0] + step as f32 * step_w + 1.5;
+            let run = (length * step_w - 3.0).min(cells[0] + cells[2] - sx);
+            let fill = mix(ui.inks.back, color, 0.4 + 0.6 * level);
+            ui.fill([sx, ry + 1.5, run, row - 3.0], radius, fill);
         }
     }
     // A line at the start of every bar.
@@ -452,23 +509,29 @@ fn step_key(ui: &mut Ui, rect: [f32; 4], words: &str, enabled: bool, spot: Spot)
     }
 }
 
-/// How hard each hit of the selected pad is: a bar per hit with a handle on top to pull it
-/// up or down. The value under the pointer is shown as a number.
+/// The selected pad's hits, one value each: how hard, how likely, or how many times it plays.
+/// Three keys on the left say which; each hit is a bar with a handle on top to pull it up or
+/// down, and the value under the pointer is written above it.
 fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2]) {
     let grid = &view.grid;
     let [lx, ly, lw, lh] = lane;
     let step_w = lw / grid.steps.max(1) as f32;
-    ui.outline(lane, RADIUS.medium, ui.inks.line, 1.5);
-    ui.caption("HOW HARD", x, ly + 14.0, names - 12.0);
-    ui.text(
-        &view.chosen.label,
-        x,
-        ly + 34.0,
-        13.0,
-        ui.inks.ink,
-        0.0,
-        names - 12.0,
-    );
+    ui.outline(lane, 8.0, ui.inks.line, 1.5);
+    let each = (lh - 8.0) / LANES.len() as f32;
+    for (index, name) in LANES.iter().enumerate() {
+        let rect = [
+            x,
+            ly + index as f32 * (each + 4.0),
+            names - 12.0,
+            each - 4.0,
+        ];
+        let on = index == grid.lane_kind;
+        let ink = ui.face(rect, on);
+        ui.label(name, rect, 12.5, ink);
+        if !on {
+            ui.hit(rect, Spot::LaneKind(index));
+        }
+    }
     let color = pad_color(
         match &grid.keys {
             Some(keys) => keys.color,
@@ -487,8 +550,13 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
         .and_then(|(px, py)| (Hit { rect: inner, spot }).cell(px, py))
         .map(|(_, step)| step - grid.from);
     if grid.lane.iter().all(|level| *level <= 0.0) {
+        let who = if view.chosen.name.is_empty() {
+            &view.chosen.label
+        } else {
+            &view.chosen.name
+        };
         ui.label(
-            &format!("{} has no hits in these bars", view.chosen.label),
+            &format!("{who} has no hits in these bars"),
             lane,
             13.0,
             ui.inks.dim,
@@ -500,7 +568,7 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
         }
         let over = under == Some(step);
         let sx = lx + step as f32 * step_w;
-        let room = lh - 24.0;
+        let room = lh - 30.0;
         let bar = room * level;
         let bw = (step_w * 0.3).clamp(2.0, 4.0);
         let cx = sx + step_w / 2.0;
@@ -513,16 +581,8 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
             color,
         );
         if over {
-            let number = format!("{:.0}", level * 127.0);
-            ui.dots(
-                &number,
-                x,
-                ly + lh - 8.0,
-                20.0,
-                ui.inks.ink,
-                0.0,
-                names - 12.0,
-            );
+            let words = lane_words(grid.lane_kind, *level);
+            ui.text(&words, cx, head - knob - 4.0, 12.0, ui.inks.ink, 0.5, 60.0);
         }
     }
     ui.hit(inner, spot);

@@ -18,7 +18,7 @@ mod program;
 mod sample;
 mod sounds;
 
-pub use grid::{Grid, GridTool, Keys, SNAP_NAMES};
+pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_words};
 pub use main::pad_velocity;
 pub use mixer::MixStrip;
 pub use program::{Card, Control};
@@ -216,6 +216,8 @@ pub enum Spot {
     Snap(usize),
     /// A key of the grid's edit row.
     Tool(GridTool),
+    /// What the lane under the grid shows and sets, by its place in LANES.
+    LaneKind(usize),
     /// A row of the piano roll: plays that note.
     Key(usize),
     /// The pad before or after the selected one.

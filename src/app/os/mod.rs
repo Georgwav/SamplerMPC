@@ -8,9 +8,11 @@ pub(super) mod mixer;
 mod program;
 mod project;
 mod sample;
+mod shelf;
 mod sounds;
 
 pub(super) use export::ExportChoice;
+pub(super) use shelf::Shelf;
 pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
@@ -41,6 +43,8 @@ pub enum Ask {
     ChooseFile,
     /// Where the missing file of this sound is now.
     FindFile(SoundId),
+    /// A folder of your own samples, for the Library.
+    ChooseFolder,
 }
 
 impl App {
@@ -236,7 +240,15 @@ impl App {
         if self.text.is_some() && !typing_here {
             self.finish_typing();
         }
-        if self.project_press(hit) || self.export_press(hit) || self.tab_press(hit, (x, y), true) {
+        if self.project_press(hit) || self.export_press(hit) {
+            return Ask::Nothing;
+        }
+        if self.os == Some(Tab::Sounds)
+            && let Some(ask) = self.shelf_press(hit)
+        {
+            return ask;
+        }
+        if self.tab_press(hit, (x, y), true) {
             return Ask::Nothing;
         }
         match hit.spot {

@@ -294,6 +294,8 @@ pub enum Spot {
     Sort,
     Rename,
     Remove,
+    /// Chooses the folder of your own samples, for the Library.
+    SamplesFolder,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

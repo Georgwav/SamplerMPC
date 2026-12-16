@@ -12,23 +12,51 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Where ort keeps the ONNX Runtime it downloads, cached with the build that links to it.
+  ORT_CACHE_DIR: ${{ github.workspace }}/.ort
 
 jobs:
-  test:
-    name: fmt, clippy, test (macOS)
-    runs-on: macos-latest
-    timeout-minutes: 45
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
+          components: rustfmt
 
       - name: Check formatting
         run: cargo fmt --all --check
+
+  test:
+    name: clippy, test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: macOS }
+          - { os: windows-latest, name: Windows }
+          - { os: ubuntu-latest, name: Linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libasound2-dev libxdo-dev libssl-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-directories: .ort
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings

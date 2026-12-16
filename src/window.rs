@@ -292,6 +292,8 @@ impl ApplicationHandler<Event> for Desk {
                 .with_title_hidden(true)
                 .with_fullsize_content_view(true)
         };
+        #[cfg(not(target_os = "macos"))]
+        let looks = looks.with_window_icon(icon());
         let proxy = std::sync::Mutex::new(self.proxy.clone());
         let bar = Bar::new(move |action| {
             if let Ok(proxy) = proxy.lock() {
@@ -1097,7 +1099,19 @@ impl Desk {
         };
         let down = event.state == ElementState::Pressed;
         // Command keys belong to the menu bar.
+        #[cfg(target_os = "macos")]
         if self.modifiers.super_key() {
+            return;
+        }
+        // Without a menu bar, Ctrl does what Cmd does on a Mac, and never plays a pad.
+        #[cfg(not(target_os = "macos"))]
+        if self.modifiers.control_key() {
+            if down
+                && !event.repeat
+                && let Some(action) = crate::menu::shortcut(code, self.modifiers.shift_key())
+            {
+                let _ = self.proxy.send_event(Event::Menu(action));
+            }
             return;
         }
         if self.text_key(event, code, down) || self.tempo_key(code, down) {
@@ -1297,6 +1311,46 @@ fn is_modifier(code: KeyCode) -> bool {
     )
 }
 
+/// The app's icon for the title bar and task bar; macOS takes it from the app bundle.
+#[cfg(not(target_os = "macos"))]
+fn icon() -> Option<winit::window::Icon> {
+    /// Big enough for any task bar, small enough for every window system to take.
+    const SIDE: u32 = 256;
+    let bytes: &[u8] = include_bytes!("../assets/icon/icon.png");
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    let (width, height) = (info.width, info.height);
+    if info.color_type != png::ColorType::Rgba || width == 0 || height == 0 {
+        return None;
+    }
+    // Each pixel of the small icon is the average of the square of big ones it covers.
+    let (small_width, small_height) = (width.min(SIDE), height.min(SIDE));
+    let mut small = Vec::with_capacity((small_width * small_height * 4) as usize);
+    for y in 0..small_height {
+        let rows = y * height / small_height
+            ..((y + 1) * height / small_height).max(y * height / small_height + 1);
+        for x in 0..small_width {
+            let columns = x * width / small_width
+                ..((x + 1) * width / small_width).max(x * width / small_width + 1);
+            let mut sum = [0u64; 4];
+            for row in rows.clone() {
+                for column in columns.clone() {
+                    let at = ((row * width + column) * 4) as usize;
+                    for (channel, total) in sum.iter_mut().enumerate() {
+                        *total += u64::from(pixels[at + channel]);
+                    }
+                }
+            }
+            let count = u64::from(rows.len() as u32 * columns.len() as u32);
+            small.extend(sum.map(|total| (total / count) as u8));
+        }
+    }
+    winit::window::Icon::from_rgba(small, small_width, small_height).ok()
+}
+
 /// Runs on its own thread, so the pads never wait for the picture.
 fn paint(
     instance: &wgpu::Instance,
@@ -1307,9 +1361,13 @@ fn paint(
     proxy: &EventLoopProxy<Event>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (adapter, device, queue) = gpu(instance, Some(surface))?;
-    let mut config = surface
-        .get_default_config(&adapter, size.0, size.1)
-        .ok_or("This Mac can't show the device")?;
+    let mut config = surface.get_default_config(&adapter, size.0, size.1).ok_or(
+        if cfg!(target_os = "macos") {
+            "This Mac can't show the device"
+        } else {
+            "This computer can't show the device"
+        },
+    )?;
     config.format = config.format.add_srgb_suffix();
     config.present_mode = wgpu::PresentMode::AutoVsync;
     config.desired_maximum_frame_latency = 1;
@@ -1369,4 +1427,12 @@ fn paint(
         last = Some(picture);
     }
     Ok(())
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    #[test]
+    fn the_window_icon_comes_from_the_bundled_picture() {
+        assert!(super::icon().is_some());
+    }
 }

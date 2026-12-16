@@ -1,11 +1,17 @@
 //! The Mac menu bar: projects, files and undo live here, so the device keeps its keys for music.
+//! Windows and Linux have no menu bar; the same commands come from Ctrl and a letter there.
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
 use muda::accelerator::{Accelerator, Code, Modifiers};
+#[cfg(target_os = "macos")]
 use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(not(target_os = "macos"))]
+use winit::keyboard::KeyCode;
 
 use crate::app::Key;
+#[cfg(target_os = "macos")]
 use crate::keys;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,9 +32,12 @@ pub enum Action {
     Press(Key),
 }
 
+#[cfg(target_os = "macos")]
 const PROJECT: &str = "project:";
+#[cfg(target_os = "macos")]
 const PRESS: &str = "key:";
 
+#[cfg(target_os = "macos")]
 impl Action {
     fn id(self) -> String {
         match self {
@@ -66,21 +75,25 @@ impl Action {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub struct Bar {
     menu: Menu,
     projects: Submenu,
 }
 
+#[cfg(target_os = "macos")]
 fn item(text: &str, action: Action, keys: Option<(Modifiers, Code)>) -> MenuItem {
     let keys = keys.map(|(held, code)| Accelerator::new(Some(held), code));
     MenuItem::with_id(action.id(), text, true, keys)
 }
 
+#[cfg(target_os = "macos")]
 /// A line in the Keys menu that only tells.
 fn note(text: &str) -> MenuItem {
     MenuItem::new(text, false, None)
 }
 
+#[cfg(target_os = "macos")]
 /// The Keys menu: every device key with the computer key that presses it, so nobody has to guess.
 /// Plain letters can't be menu shortcuts (the menu would take them from the pads), so each line
 /// names its key, and choosing it presses that device key.
@@ -124,6 +137,7 @@ fn keys_menu() -> muda::Result<Submenu> {
     Ok(menu)
 }
 
+#[cfg(target_os = "macos")]
 impl Bar {
     /// Builds the menu bar and sends every choice made in it to `chosen`.
     pub fn new(chosen: impl Fn(Action) + Send + Sync + 'static) -> Self {
@@ -185,11 +199,8 @@ impl Bar {
             Menu::with_items(&[&app, &file, &edit, &shortcuts, &window])
         })();
         let menu = result.unwrap_or_default();
-        #[cfg(target_os = "macos")]
-        {
-            menu.init_for_nsapp();
-            window.set_as_windows_menu_for_nsapp();
-        }
+        menu.init_for_nsapp();
+        window.set_as_windows_menu_for_nsapp();
         Self { menu, projects }
     }
 
@@ -212,7 +223,7 @@ impl Bar {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
@@ -235,5 +246,49 @@ mod tests {
             assert_eq!(Action::of(&MenuId::new(action.id())), Some(action));
         }
         assert_eq!(Action::of(&MenuId::new("nothing")), None);
+    }
+}
+
+/// Off the Mac there is no menu bar to build or fill.
+#[cfg(not(target_os = "macos"))]
+pub struct Bar;
+
+#[cfg(not(target_os = "macos"))]
+impl Bar {
+    pub fn new(_chosen: impl Fn(Action) + Send + Sync + 'static) -> Self {
+        Self
+    }
+
+    pub fn list(&self, _rows: &[(String, String, Option<PathBuf>)]) {}
+}
+
+/// What Ctrl and a key do where there is no menu bar: what Cmd and the key do on a Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn shortcut(code: KeyCode, shift: bool) -> Option<Action> {
+    Some(match code {
+        KeyCode::KeyN => Action::NewProject,
+        KeyCode::KeyO => Action::AddSounds,
+        KeyCode::KeyS => Action::Save,
+        KeyCode::KeyE => Action::Export,
+        KeyCode::KeyZ if shift => Action::Redo,
+        KeyCode::KeyZ => Action::Undo,
+        KeyCode::KeyY => Action::Redo,
+        KeyCode::KeyQ | KeyCode::KeyW => Action::Quit,
+        _ => return None,
+    })
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_keys_do_what_the_mac_menu_does() {
+        assert_eq!(shortcut(KeyCode::KeyS, false), Some(Action::Save));
+        assert_eq!(shortcut(KeyCode::KeyZ, false), Some(Action::Undo));
+        assert_eq!(shortcut(KeyCode::KeyZ, true), Some(Action::Redo));
+        assert_eq!(shortcut(KeyCode::KeyY, false), Some(Action::Redo));
+        assert_eq!(shortcut(KeyCode::KeyW, false), Some(Action::Quit));
+        assert_eq!(shortcut(KeyCode::KeyA, false), None);
     }
 }

@@ -168,37 +168,62 @@ fn header(ui: &mut Ui, sample: &Sample, [x, y, w]: [f32; 3]) {
     );
     right -= 92.0 + 12.0;
     let room = (right - x).max(60.0);
-    ui.text(&sample.name, x, y + 24.0, 24.0, ui.inks.ink, 0.0, room);
-    let used = measure(&DOTS, &length, 18.0).min(room) + 14.0;
+    // What acts on the whole sound sits after its name: saving it as it sounds, and splitting.
+    let stems = match &sample.stems {
+        Stems::No => None,
+        Stems::Can => Some(("Split into stems", None)),
+        // The fill shows how far; the Sounds tab says what it is doing.
+        Stems::Running(share, _) => Some(("Splitting  ·  Stop", Some(*share))),
+    };
+    let mut chips = vec![("Save as a new sound", None, Spot::KeepEdit)];
+    chips.extend(stems.map(|(words, share)| (words, share, Spot::SplitHere)));
+    let wide = |chips: &[(&str, Option<f32>, Spot)]| {
+        chips
+            .iter()
+            .map(|(words, ..)| measure(&TEXT, words, 13.0) + 32.0)
+            .sum::<f32>()
+    };
+    let named = measure(&TEXT, &sample.name, 24.0) + 16.0;
+    // Too little room: the name keeps up to 140 points, and the last chip goes first.
+    while !chips.is_empty() && named.min(140.0) + wide(&chips) > room {
+        chips.pop();
+    }
+    let name_room = (room - wide(&chips)).max(60.0);
+    ui.text(
+        &sample.name,
+        x,
+        y + 24.0,
+        24.0,
+        ui.inks.ink,
+        0.0,
+        name_room - 16.0,
+    );
+    let mut cx = x + named.min(name_room);
+    for (words, share, spot) in chips {
+        cx += chip(ui, words, share, spot, [cx, y + 4.0, x + room - cx]);
+    }
     ui.dots(&length, x, y + 48.0, 18.0, ui.inks.dim, 0.0, room);
-    stems_chip(ui, &sample.stems, [x + used, y + 34.0, room - used]);
 }
 
-/// Beside the length: a small key to take the sound apart, or how far that has got.
-fn stems_chip(ui: &mut Ui, stems: &Stems, [x, y, room]: [f32; 3]) {
-    let (words, share) = match stems {
-        Stems::No => return,
-        Stems::Can => ("Split into vocals, drums, bass, music".to_owned(), None),
-        Stems::Running(share, words) => (format!("{words}  ·  Stop"), Some(*share)),
-    };
-    let wide = (measure(&TEXT, &words, 13.0) + 24.0).min(room);
-    if wide < 120.0 {
-        return;
+/// Beside the length: a small key that acts on the whole sound, filled as far as `share` when
+/// it shows progress. Gives back how much room it took, nothing if there was too little.
+fn chip(ui: &mut Ui, words: &str, share: Option<f32>, spot: Spot, [x, y, room]: [f32; 3]) -> f32 {
+    let wide = measure(&TEXT, words, 13.0) + 24.0;
+    if wide > room {
+        return 0.0;
     }
     let rect = [x, y, wide, 24.0];
     let over = ui.over(rect);
     if let Some(share) = share {
         ui.fill(rect, 12.0, ui.inks.tile);
-        ui.fill(
-            [x, y, wide * share.clamp(0.0, 1.0), 24.0],
-            12.0,
-            mix(ui.inks.back, ui.inks.accent, 0.5),
-        );
+        let done = mix(ui.inks.back, ui.inks.accent, 0.5);
+        ui.fill([x, y, wide * share.clamp(0.0, 1.0), 24.0], 12.0, done);
     }
     let ink = if over { ui.inks.ink } else { ui.inks.dim };
     ui.outline(rect, 12.0, ink, 1.2);
-    ui.label(&words, rect, 13.0, ink);
-    ui.hit(rect, Spot::SplitHere);
+    ui.label(words, rect, 13.0, ink);
+    ui.hit(rect, spot);
+    wide + 8.0
 }
 
 /// A key with a play mark in front of its name.

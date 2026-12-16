@@ -574,6 +574,8 @@ impl App {
             frames: take.frames,
             rate: take.rate,
             folder: self.folder.clone(),
+            name: "Take".into(),
+            origin: Origin::Take,
         });
     }
 

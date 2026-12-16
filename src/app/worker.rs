@@ -26,10 +26,13 @@ pub enum Job {
         to: Goes,
     },
     /// Keeps a recording as a file of the project.
+    /// Saves sound into the project as a new one, named like `name`.
     Keep {
         frames: Vec<Frame>,
         rate: u32,
         folder: PathBuf,
+        name: String,
+        origin: Origin,
     },
     Analyse {
         sound: SoundId,
@@ -162,7 +165,9 @@ fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
             frames,
             rate,
             folder,
-        } => Done::Added(Goes::Pad, keep(frames, rate, &folder)),
+            name,
+            origin,
+        } => Done::Added(Goes::Pad, keep(frames, rate, &folder, &name, origin)),
         Job::Analyse { sound, audio } => {
             let mono = audio.mono();
             Done::Analysed(
@@ -220,14 +225,30 @@ fn add(path: &Path, folder: &Path, to: Goes) -> Result<Added, String> {
     })
 }
 
-fn keep(frames: Vec<Frame>, rate: u32, folder: &Path) -> Result<Added, String> {
-    let path = store::free_name(&folder.join("audio"), "Take", "wav");
+fn keep(
+    frames: Vec<Frame>,
+    rate: u32,
+    folder: &Path,
+    name: &str,
+    origin: Origin,
+) -> Result<Added, String> {
+    // A name that is also a file name: no slashes or colons from a sound's name.
+    let name: String = name
+        .chars()
+        .map(|one| if "/\\:".contains(one) { '-' } else { one })
+        .collect();
+    let name = if name.trim().is_empty() {
+        "Sound"
+    } else {
+        name.trim()
+    };
+    let path = store::free_name(&folder.join("audio"), name, "wav");
     files::write(&path, &frames, rate)
-        .map_err(|error| format!("The take can't be saved: {error}"))?;
+        .map_err(|error| format!("{name} can't be saved: {error}"))?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     Ok(Added {
         to: Goes::Pad,
-        origin: Origin::Take,
+        origin,
         name: path
             .file_stem()
             .unwrap_or_default()

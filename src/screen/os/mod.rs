@@ -245,6 +245,8 @@ pub enum Spot {
     BeatSnap,
     /// Splits the Sample tab's sound into its parts, or stops that.
     SplitHere,
+    /// Saves the part that plays, as it sounds, as a new sound.
+    KeepEdit,
     /// Starts a take, or ends the one that runs.
     RecToggle,
     /// Record from this input, by its place in the list.

@@ -112,6 +112,7 @@ impl App {
             Spot::BeatSnap => self.snap = !self.snap,
             Spot::Zoom(by) => self.zoom_by(by as f32, 0.5),
             Spot::ZoomBar => self.pan_to(hit, x),
+            Spot::KeepEdit => self.keep_edit(),
             Spot::SplitHere => {
                 let sound = self.selection.layer_of(&self.project).map(|one| one.sound);
                 match sound {
@@ -227,6 +228,31 @@ impl App {
             share
         };
         self.trim(end, share.clamp(0.0, 1.0).into());
+    }
+
+    /// Saves the part that plays, as it sounds, as a sound of its own on the next empty pad.
+    fn keep_edit(&mut self) {
+        let Some(layer) = self.selection.layer_of(&self.project).cloned() else {
+            return;
+        };
+        let (Some(audio), Some(sound)) = (
+            self.audio.get(&layer.sound).cloned(),
+            self.project.sounds.get(&layer.sound).cloned(),
+        ) else {
+            return;
+        };
+        let clip = crate::audio::clip::render(&audio.frames, audio.rate, &layer, &[], self.rate);
+        if clip.0.len() < 480 {
+            return self.say("There is too little to save");
+        }
+        self.worker.send(crate::app::worker::Job::Keep {
+            frames: clip.0,
+            rate: self.rate,
+            folder: self.folder.clone(),
+            name: format!("{} edit", sound.name),
+            origin: crate::project::model::Origin::File,
+        });
+        self.say(format!("Saving {} as a new sound", sound.name));
     }
 
     /// The arrow keys move a trim handle: one was touched on the Sample tab.
@@ -389,12 +415,16 @@ mod tests {
             frames,
             rate: 48_000,
         });
-        app.added(crate::app::worker::Added {
-            origin: crate::project::model::Origin::File,
-            name: "Tone".into(),
-            file: "tone.wav".into(),
-            audio,
-        });
+        app.added(
+            crate::app::worker::Goes::Pad,
+            Ok(crate::app::worker::Added {
+                to: crate::app::worker::Goes::Pad,
+                origin: crate::project::model::Origin::File,
+                name: "Tone".into(),
+                file: "tone.wav".into(),
+                audio,
+            }),
+        );
         app
     }
 
@@ -473,21 +503,46 @@ mod tests {
         assert_eq!(app.os_sample(&short).unwrap().stems, Stems::No);
         let frames = vec![[0.1f32; 2]; 48_000 * 5];
         app.select(20);
-        app.added(crate::app::worker::Added {
-            origin: crate::project::model::Origin::Take,
-            name: "Take".into(),
-            file: "take.wav".into(),
-            audio: std::sync::Arc::new(crate::media::files::Audio {
-                frames,
-                rate: 48_000,
+        app.added(
+            crate::app::worker::Goes::Pad,
+            Ok(crate::app::worker::Added {
+                to: crate::app::worker::Goes::Pad,
+                origin: crate::project::model::Origin::Take,
+                name: "Take".into(),
+                file: "take.wav".into(),
+                audio: std::sync::Arc::new(crate::media::files::Audio {
+                    frames,
+                    rate: 48_000,
+                }),
             }),
-        });
+        );
         let take = app.selection.layer_of(&app.project).unwrap().clone();
         assert_eq!(
             app.selection.pad, 20,
             "a new sound goes on the empty pad you chose"
         );
         assert_eq!(app.os_sample(&take).unwrap().stems, Stems::Can);
+    }
+
+    #[test]
+    fn parts_on_pads_come_with_a_sequence_that_plays_them_in_order() {
+        let mut app = with_tone();
+        app.edit_sequence("tempo", |one| one.tempo = 120.0);
+        let before = app.project.sequences.len();
+        app.parts = 4; // four parts of a quarter second: half a beat each
+        app.send_parts();
+        assert_eq!(app.project.sequences.len(), before + 1);
+        let sequence = app.sequence();
+        assert!(sequence.name.starts_with("Chop of"));
+        let events = &sequence.tracks[0].events;
+        assert_eq!(events.len(), 4);
+        let ticks: Vec<u32> = events.iter().map(|one| one.tick).collect();
+        let half = PPQ / 2;
+        assert_eq!(ticks, [0, half, half * 2, half * 3]);
+        assert_eq!(sequence.length, Length::Bars(1));
+        // One undo takes the pads and the sequence back.
+        app.undo(true);
+        assert_eq!(app.project.sequences.len(), before);
     }
 
     #[test]

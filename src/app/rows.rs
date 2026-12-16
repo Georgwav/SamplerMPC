@@ -813,6 +813,7 @@ mod tests {
                 length: PPQ / 4,
                 chance: 100,
                 ratchet: 1,
+                shape: Default::default(),
             });
         app.grid = 0;
         app.set_shift(true);

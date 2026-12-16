@@ -384,6 +384,7 @@ mod tests {
             chance: 100,
             gain: 1.0,
             pan: 0.0,
+            shape: Default::default(),
         };
         Export {
             names: vec!["Noise".into()],

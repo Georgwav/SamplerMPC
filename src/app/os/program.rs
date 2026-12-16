@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app::pages::{PAD_PAGES, choice, share_of, split, split_evenly};
-use crate::app::{CHORDS, REPEATS, ROOTS, SCALES, TIMINGS};
+use crate::app::{CHORDS, LevelsOf, REPEATS, ROOTS, SCALES, TIMINGS};
 use crate::audio::engine::{Arp, Command};
 use crate::project::model::{EffectKind, MAX_INSERTS, PADS};
 use crate::screen::Dial;
@@ -162,6 +162,14 @@ impl App {
                 choose("Chords", &CHORD_NAMES, self.chords),
                 choose("Arpeggio", &arps, arp),
                 choose("Octave", &OCTAVES, (self.octave + 2).clamp(0, 4) as usize),
+                choose(
+                    "16 Levels",
+                    &LevelsOf::ALL.map(LevelsOf::name),
+                    LevelsOf::ALL
+                        .iter()
+                        .position(|of| *of == self.levels_of)
+                        .unwrap_or(0),
+                ),
             ],
         });
         let repeats: Vec<&str> = std::iter::once("Off")
@@ -252,10 +260,17 @@ impl App {
                 }
             }
             (true, 3) => self.arp = ARPS[choice(share, ARPS.len())].0,
-            (true, _) => {
+            (true, 4) => {
                 self.octave = choice(share, OCTAVES.len()) as i8 - 2;
                 self.scale = self.scale.or(Some(0));
                 self.levels = false;
+            }
+            // Choosing what the levels change turns them on, so it is heard at once.
+            (true, _) => {
+                self.levels_of = LevelsOf::ALL[choice(share, LevelsOf::ALL.len())];
+                self.levels = true;
+                self.scale = None;
+                self.full = false;
             }
             (false, 0) => {
                 self.repeat = choice(share, REPEATS.len() + 1).checked_sub(1);
@@ -307,7 +322,7 @@ mod tests {
         let mut app = app();
         let cards = app.os_cards();
         assert_eq!(cards.len(), PAD_PAGES.len() + 2);
-        assert_eq!(cards[PAD_PAGES.len()].controls.len(), 5);
+        assert_eq!(cards[PAD_PAGES.len()].controls.len(), 6);
         // Play also says when a pad starts and what a second hit does; the rest are
         // the device's three knobs.
         assert_eq!(cards[0].controls.len(), 5);
@@ -378,5 +393,19 @@ mod tests {
         assert_eq!(app.scale, Some(0));
         let cards = app.os_cards();
         assert_eq!(cards[PAD_PAGES.len()].controls[1].value, ROOTS[1]);
+    }
+
+    #[test]
+    fn choosing_what_16_levels_change_turns_them_on_and_labels_the_pads() {
+        let mut app = app();
+        let notes = PAD_PAGES.len();
+        app.set_card(notes, 5, share_of(2, LevelsOf::ALL.len()));
+        assert!(app.levels && app.levels_of == LevelsOf::Filter);
+        assert_eq!(app.os_cards()[notes].controls[5].value, "Filter");
+        let ((_, _, shape), name, _) = app.levels_of.play(0, 100);
+        assert_eq!(name, "Filter 1");
+        assert!(shape.filter < 0.1 && shape.length == 1.0);
+        let ((_, tune, _), name, _) = LevelsOf::Pitch.play(15, 100);
+        assert_eq!((tune, name.as_str()), (7, "+7"));
     }
 }

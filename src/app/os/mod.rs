@@ -229,6 +229,7 @@ impl App {
             chosen,
             grid,
             sample,
+            sound_list: self.os_sound_list(tab),
             rec: self.os_rec(),
             pointer: self.os_pointer,
             window: self.big_screen,
@@ -275,6 +276,8 @@ impl App {
             project: self.os_project(),
             project_name: self.project.name.clone(),
             saved: self.save_state(),
+            banner: self.banner(),
+            placing: self.placing.is_some(),
         }
     }
 
@@ -300,6 +303,11 @@ impl App {
             self.finish_typing();
         }
         if self.project_press(hit) || self.export_press(hit) {
+            return Ask::Nothing;
+        }
+        // The mode banner's key, over every tab.
+        if hit.spot == Spot::LeaveMode {
+            self.leave_mode();
             return Ask::Nothing;
         }
         if self.os == Some(Tab::Sounds)
@@ -527,10 +535,12 @@ mod tests {
         assert!(app.os_view().pads.iter().all(|pad| pad.plays.is_none()));
         app.press(Key::Notes);
         let pads = app.os_view().pads;
-        // Minor from C: the first pad is the sound as recorded, the eighth an octave up.
-        assert_eq!(pads[0].plays.as_deref(), Some("C3"));
-        assert_eq!(pads[2].plays.as_deref(), Some("D#3"));
-        assert_eq!(pads[7].plays.as_deref(), Some("C4"));
+        // Minor from C: the ninth pad is the sound as recorded, the pads below go down.
+        assert_eq!(pads[8].plays.as_deref(), Some("C3"));
+        assert_eq!(pads[10].plays.as_deref(), Some("D#3"));
+        assert_eq!(pads[15].plays.as_deref(), Some("C4"));
+        assert_eq!(pads[7].plays.as_deref(), Some("A#2"));
+        assert_eq!(pads[1].plays.as_deref(), Some("C2"));
         app.press(Key::Levels);
         let pads = app.os_view().pads;
         assert_eq!(pads[0].plays.as_deref(), Some("Level 7"));
@@ -589,8 +599,8 @@ mod tests {
         app.press(crate::app::Key::Notes);
         app.set_card(crate::app::pages::PAD_PAGES.len(), 4, 1.0);
         assert_eq!(app.octave, 2);
-        assert_eq!(app.os_view().pads[0].plays.as_deref(), Some("C5"));
-        assert_eq!(app.pad_note(0, 0), 24);
+        assert_eq!(app.os_view().pads[8].plays.as_deref(), Some("C5"));
+        assert_eq!(app.pad_note(0, 8), 24);
     }
 
     #[test]

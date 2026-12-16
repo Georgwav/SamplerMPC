@@ -4,6 +4,7 @@ mod library;
 mod midi;
 mod os;
 mod pages;
+mod placing;
 mod rows;
 mod tempo;
 mod text;
@@ -186,12 +187,18 @@ const CHORDS: [(&str, &[usize]); 4] = [
 
 /// How far a pad's note is from the sound as recorded, in semitones.
 /// Roots up to F# go up, G and above go down, so the sound never moves more than half an octave.
-pub(crate) fn note(scale: usize, root: usize, step: usize) -> i8 {
+/// `step` counts from the root, and below it when less than 0.
+pub(crate) fn note(scale: usize, root: usize, step: isize) -> i8 {
     let notes = SCALES[scale].1;
     let root = (root % 12) as i8;
     let shift = if root > 6 { root - 12 } else { root };
-    shift + notes[step % notes.len()] + 12 * (step / notes.len()) as i8
+    let count = notes.len() as isize;
+    shift + notes[step.rem_euclid(count) as usize] + 12 * step.div_euclid(count) as i8
 }
+
+/// With NOTES on, the pad that plays the root: the ninth, as with 16 Levels of pitch, so the
+/// pads below it go down and the pads above it go up.
+pub(crate) const MIDDLE_PAD: usize = 8;
 
 /// A note's name, with the sound as recorded as C3.
 pub(crate) fn note_name(tune: i8) -> String {
@@ -332,6 +339,8 @@ pub struct App {
     solo: std::collections::BTreeSet<usize>,
     soloing: bool,
     copy: bool,
+    /// Waiting for a press on the pad a sound or a chop's parts should go on.
+    placing: Option<placing::Placing>,
     chords: usize,
     remote: Option<Remote>,
     rate: u32,
@@ -416,6 +425,8 @@ pub struct App {
     marks: Option<(SoundId, Vec<u64>)>,
     /// The part of this sound the Sample tab's wave shows, as shares, when zoomed in.
     zoom: Option<(SoundId, f32, f32)>,
+    /// The Sample tab's list of sounds, open from this row; and how a drag along its overview began.
+    sample_tab: (Option<usize>, Option<(bool, f32)>),
     /// Trims pull to the beats of the sound's tempo.
     snap: bool,
     /// The trim handle the arrow keys move: the end one if true.
@@ -531,6 +542,7 @@ impl App {
             popup: None,
             solo: Default::default(),
             soloing: false,
+            placing: None,
             copy: false,
             chords: 0,
             remote,
@@ -586,6 +598,7 @@ impl App {
             sense: crate::media::chop::SENSE,
             marks: None,
             zoom: None,
+            sample_tab: (None, None),
             snap: false,
             nudging: None,
             recording: Recording::Off,
@@ -1432,7 +1445,17 @@ impl App {
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
         let index = self.bank * PADS_PER_BANK + pad;
         self.changed = true;
-        if self.copy {
+        if let Some(placing) = self.placing.take() {
+            self.put(placing, index);
+        } else if let Some(id) = self.sound_turned_to().filter(|_| {
+            !self.shift
+                && self
+                    .pads()
+                    .get(index)
+                    .is_some_and(|pad| pad.layers.is_empty())
+        }) {
+            self.put(placing::Placing::Sound(id), index);
+        } else if self.copy {
             self.copy_to(index);
         } else if self.soloing {
             self.toggle_solo(index);
@@ -1517,7 +1540,7 @@ impl App {
 
     /// The note a pad plays with Notes on: its step of the scale, moved by the octave.
     pub(crate) fn pad_note(&self, scale: usize, step: usize) -> i8 {
-        note(scale, self.root, step) + 12 * self.octave
+        note(scale, self.root, step as isize - MIDDLE_PAD as isize) + 12 * self.octave
     }
 
     /// Armed, the first thing played starts the recording, and it plays.
@@ -2101,7 +2124,9 @@ impl App {
     }
 
     fn back(&mut self) {
-        if self.shift || self.mute || self.erase || self.copy || self.soloing {
+        if self.placing.is_some() {
+            self.cancel_placing();
+        } else if self.shift || self.mute || self.erase || self.copy || self.soloing {
             (self.shift, self.mute, self.erase, self.copy) = (false, false, false, false);
             self.soloing = false;
             self.solo.clear();
@@ -2300,7 +2325,17 @@ impl App {
         let empty = found.layers.is_empty();
         let selected = index == self.selection.pad;
         // While a key changes what a press on a pad does, the pads show it in that key's colour.
-        if self.copy {
+        if self.placing.is_some() {
+            // The empty pads blink: a press puts it there. Pads in use stay faintly lit.
+            return if empty {
+                (3, if blink() { 0.9 } else { 0.2 })
+            } else {
+                (found.color, 0.1)
+            };
+        } else if self.sound_turned_to().is_some() && empty {
+            // On SOUNDS the empty pads glow: a press puts the sound turned to there.
+            return (3, 0.25);
+        } else if self.copy {
             // The pad being copied blinks, waiting for the pad to copy it to.
             if selected {
                 return (3, if blink() { 0.9 } else { 0.15 });

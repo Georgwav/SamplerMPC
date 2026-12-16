@@ -792,7 +792,7 @@ impl App {
 }
 
 /// How a sound sits on a pad at first: long ones start and stop with a press.
-fn new_pad(id: SoundId, sound: &Sound) -> Pad {
+pub(super) fn new_pad(id: SoundId, sound: &Sound) -> Pad {
     let (color, long) = match sound.origin {
         Origin::Stem { part, .. } => (part_color(part), true),
         Origin::Song => (3, true),

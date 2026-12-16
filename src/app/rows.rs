@@ -11,7 +11,7 @@ use crate::screen::os::GridTool;
 
 /// The rows of the CHOP page, and what a push does on each.
 pub(super) const CHOP_ROWS: [(&str, &str); 4] = [
-    ("Chop", "Push SELECT to put the parts on pads"),
+    ("Chop", "Push SELECT, then press the pad for part 1"),
     ("Trim", "Push SELECT to hear it"),
     ("Sound", "Push SELECT to save it as a new sound"),
     ("Cut", "Push SELECT to cut here, or to take the cut away"),

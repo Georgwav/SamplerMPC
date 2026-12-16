@@ -96,7 +96,8 @@ fn note(text: &str) -> MenuItem {
 #[cfg(target_os = "macos")]
 /// The Keys menu: every device key with the computer key that presses it, so nobody has to guess.
 /// Plain letters can't be menu shortcuts (the menu would take them from the pads), so each line
-/// names its key, and choosing it presses that device key.
+/// names its key, and choosing it presses that device key. The keys that change what the pads do
+/// need Option held, and their lines say so.
 fn keys_menu() -> muda::Result<Submenu> {
     let menu = Submenu::new("Keys", true);
     for (index, (group, shortcuts)) in keys::GROUPS.iter().enumerate() {
@@ -126,6 +127,7 @@ fn keys_menu() -> muda::Result<Submenu> {
     }
     for line in [
         "Soft hit: hold Option with a pad key    [Option]",
+        "Pad modes (Repeat, Levels, Notes, FX, Mute): hold Option too    [Option]",
         "Shift    [Shift]",
         "Undo    [Cmd Z]",
         "Knobs 1, 2, 3 down and up    [5 6, 7 8, 9 0]",

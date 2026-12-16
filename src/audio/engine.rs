@@ -159,7 +159,6 @@ pub enum Report {
 }
 
 /// What the engine is doing right now, readable from anywhere.
-#[derive(Default)]
 pub struct Status {
     pub playing: AtomicBool,
     /// Frames into the pattern.
@@ -169,13 +168,49 @@ pub struct Status {
     pub voices: AtomicU32,
     /// The shared echo still has something to say.
     pub ringing: AtomicBool,
+    /// For the device's lights.
     peaks: [AtomicU32; 2],
+    /// For the screen's meters, which read on their own clock.
+    out_peaks: [AtomicU32; 2],
+    /// The loudest each pad has been, after its level and pan.
+    pad_peaks: [AtomicU32; PADS],
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            position: AtomicU64::new(0),
+            clock: AtomicU64::new(0),
+            voices: AtomicU32::new(0),
+            ringing: AtomicBool::new(false),
+            peaks: Default::default(),
+            out_peaks: Default::default(),
+            pad_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
+}
+
+/// Raises a shared peak to `peak` if it is louder.
+fn raise(shared: &AtomicU32, peak: f32) {
+    if peak > f32::from_bits(shared.load(Relaxed)) {
+        shared.store(peak.to_bits(), Relaxed);
+    }
 }
 
 impl Status {
     /// The loudest sample on each side since the last call.
     pub fn take_peaks(&self) -> [f32; 2] {
         [0, 1].map(|side: usize| f32::from_bits(self.peaks[side].swap(0, Relaxed)))
+    }
+
+    /// The loudest sample on each side, and from each pad, since the last call.
+    pub fn take_meters(&self) -> ([f32; 2], [f32; PADS]) {
+        let take = |shared: &AtomicU32| f32::from_bits(shared.swap(0, Relaxed));
+        (
+            [0, 1].map(|side: usize| take(&self.out_peaks[side])),
+            std::array::from_fn(|pad| take(&self.pad_peaks[pad])),
+        )
     }
 }
 
@@ -201,6 +236,8 @@ struct Voice {
     /// 1 while it sounds; falls to 0 once let go.
     fade: f32,
     fading: bool,
+    /// The loudest it has been since the meters last looked.
+    peak: f32,
 }
 
 pub struct Engine {
@@ -381,10 +418,15 @@ impl Engine {
             }
         }
         self.touch(output);
-        for (shared, peak) in self.status.peaks.iter().zip(peaks) {
-            if peak > f32::from_bits(shared.load(Relaxed)) {
-                shared.store(peak.to_bits(), Relaxed);
+        for (side, peak) in peaks.into_iter().enumerate() {
+            raise(&self.status.peaks[side], peak);
+            raise(&self.status.out_peaks[side], peak);
+        }
+        for voice in &mut self.voices {
+            if let Some(shared) = self.status.pad_peaks.get(usize::from(voice.pad)) {
+                raise(shared, voice.peak);
             }
+            voice.peak = 0.0;
         }
         self.status.playing.store(self.playing, Relaxed);
         self.status.position.store(self.position, Relaxed);
@@ -627,6 +669,7 @@ impl Engine {
                     release_in: None,
                     fade: 1.0,
                     fading: false,
+                    peak: 0.0,
                 });
             }
             Command::Silence => {
@@ -715,6 +758,7 @@ impl Engine {
                 release_in: length.filter(|_| sound.mode == PadMode::Hold),
                 fade: 1.0,
                 fading: false,
+                peak: 0.0,
             });
         }
     }
@@ -832,6 +876,7 @@ impl Voice {
             let source = self.source();
             for side in 0..2 {
                 let sound = source[side] * self.gain[side] * self.fade;
+                self.peak = self.peak.max(sound.abs());
                 frame[side] += sound;
                 send[side] += sound * self.send;
             }
@@ -1131,6 +1176,22 @@ mod tests {
         assert!((half - left * 0.5).abs() < 0.02, "{half} vs {left}");
         let [hard_left, quiet] = both(1.0, -1.0);
         assert!(hard_left > left && quiet.abs() < 1e-3 && (left - right).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_meters_hear_each_pad_and_the_output() {
+        let (mut remote, mut engine) = with(vec![None, pad(100, PadMode::OneShot, None)]);
+        remote.send(Command::Hit {
+            pad: 1,
+            velocity: 127,
+            tune: 0,
+        });
+        run(&mut engine, 50, 50);
+        let (out, pads) = remote.status.take_meters();
+        assert!(out[0] > 0.3 && pads[1] > 0.3 && pads[0] == 0.0);
+        // Taken once; the device's own lights still get theirs.
+        assert_eq!(remote.status.take_meters().1[1], 0.0);
+        assert!(remote.status.take_peaks()[0] > 0.3);
     }
 
     #[test]

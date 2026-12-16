@@ -225,6 +225,10 @@ pub struct App {
     project_sheet: Option<bool>,
     /// Sounds whose tempo and key are still being found.
     analysing: HashSet<SoundId>,
+    /// The Library: sounds from other projects and the samples folder.
+    shelf: os::Shelf,
+    /// The folder of your own samples, shown in the Library.
+    samples: Option<PathBuf>,
     /// What the Sounds tab is filtered by.
     search: String,
     /// The export sheet and what it is set to.
@@ -396,6 +400,8 @@ impl App {
             export_choice: os::ExportChoice::default(),
             text: None,
             search: String::new(),
+            shelf: os::Shelf::default(),
+            samples: None,
             analysing: HashSet::new(),
             project_sheet: None,
             clips: HashMap::new(),
@@ -905,6 +911,8 @@ impl App {
                 Done::Clip(key, clip) => {
                     self.clips.insert(key, clip);
                 }
+                Done::Heard(path, Ok(audio)) => self.shelf_heard(path, audio),
+                Done::Heard(_, Err(message)) => self.say(message),
                 Done::Read(sound, Ok(audio)) => {
                     self.audio.insert(sound, audio);
                     self.sound_read(sound);

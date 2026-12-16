@@ -41,6 +41,10 @@ pub struct Browser {
     pub hearing: Option<f32>,
     /// Hear plays only the start of the chosen sound.
     pub cut: bool,
+    /// The Library is open: sounds from outside the project.
+    pub library: bool,
+    /// The samples folder shown in the Library, if one is chosen.
+    pub samples: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,6 +56,8 @@ pub struct SoundRow {
     pub pad: Option<String>,
     /// Its file is not where the project says.
     pub missing: bool,
+    /// Where it is kept, for a sound of the Library: a project, or "Samples".
+    pub from: Option<String>,
 }
 
 /// Height of a folder, a sound and a key on this tab.
@@ -161,6 +167,11 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
         let tag_w = if row.pad.is_some() { 48.0 } else { 0.0 };
         let detail = if row.missing {
             "Missing".to_owned()
+        } else if let Some(from) = &row.from {
+            match row.seconds {
+                0.0 => from.clone(),
+                seconds => format!("{from}  {seconds:.1} s"),
+            }
         } else {
             let seconds = row.seconds;
             if seconds >= 60.0 {
@@ -327,6 +338,9 @@ fn manage(ui: &mut Ui, browser: &Browser, [ax, y, about_w]: [f32; 3]) {
 /// The chosen sound: its name, its outline, and what to do with it.
 /// With nothing chosen the keys stay where they are, greyed, so it is clear what will be there.
 fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
+    if browser.library {
+        return shelf(ui, browser, [ax, y, about_w, h]);
+    }
     let chosen = browser.chosen.and_then(|at| browser.rows.get(at));
     if let Some(chosen) = chosen {
         name(ui, browser, chosen, [ax, y, about_w]);
@@ -506,6 +520,81 @@ fn missing_file(ui: &mut Ui, [ax, y, about_w, _]: [f32; 4]) {
         "Find the file…",
         true,
         Spot::FindFile,
+    );
+}
+
+/// A sound of the Library: where it is, its outline once heard, and a key to bring it in.
+/// At the foot, the samples folder the Library also looks in.
+fn shelf(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
+    let chosen = browser.chosen.and_then(|at| browser.rows.get(at));
+    let wave = [ax, y + 60.0, about_w, 110.0];
+    let by = y + 182.0;
+    let half = (about_w - 8.0) / 2.0;
+    if let Some(chosen) = chosen {
+        ui.text(&chosen.name, ax, y + 22.0, 20.0, ui.inks.ink, 0.0, about_w);
+        ui.text(
+            &browser.about,
+            ax,
+            y + 46.0,
+            13.0,
+            ui.inks.dim,
+            0.0,
+            about_w,
+        );
+        ui.outline(wave, RADIUS.medium, ui.inks.line, 1.5);
+        match &browser.peaks {
+            Some(peaks) => {
+                let shape = outline(
+                    peaks,
+                    0.0,
+                    1.0,
+                    [ax + 10.0, wave[1] + 55.0, about_w - 20.0, 46.0],
+                );
+                ui.path(&shape, ui.inks.ink, None);
+            }
+            None => ui.label("Click to hear it", wave, 13.0, ui.inks.dim),
+        }
+        ui.hit(wave, Spot::Hear);
+        let hear = [ax, by, half, KEY];
+        let ink = ui.face(hear, false);
+        play_mark(ui, ax + half / 2.0 - 26.0, by + KEY / 2.0, 6.0, ink);
+        ui.text(
+            "Hear",
+            ax + half / 2.0 - 14.0,
+            by + KEY / 2.0 + 5.4,
+            15.0,
+            ink,
+            0.0,
+            half,
+        );
+        ui.hit(hear, Spot::Hear);
+        let put = [ax + half + 8.0, by, half, KEY];
+        match &browser.place {
+            Some(pad) => ui.button(put, &format!("Bring onto {pad}"), false, Spot::Place),
+            None => off_key(ui, put, "Every pad is full"),
+        }
+        ui.text(
+            "A copy goes into this project, so it never goes missing",
+            ax,
+            by + KEY + 24.0,
+            13.0,
+            ui.inks.dim,
+            0.0,
+            about_w,
+        );
+    } else {
+        let words = "Sounds from your other projects, and your samples folder";
+        ui.text(words, ax, y + 22.0, 15.0, ui.inks.ink, 0.0, about_w);
+    }
+    let words = match &browser.samples {
+        Some(folder) => format!("Samples folder: {folder}"),
+        None => "Choose a samples folder…".to_owned(),
+    };
+    ui.button(
+        [ax, y + h - KEY, about_w, KEY],
+        &words,
+        browser.samples.is_none(),
+        Spot::SamplesFolder,
     );
 }
 

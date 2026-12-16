@@ -43,7 +43,12 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let key_w = ((left - NAMES - 7.0 * 6.0) / 8.0).min(44.0);
     for bank in 0..8 {
         ui.bank_key(
-            [x + NAMES + bank as f32 * (key_w + 6.0), y, key_w, 32.0],
+            [
+                x + NAMES + bank as f32 * (key_w + 6.0),
+                y,
+                key_w,
+                KEY_H.medium,
+            ],
             bank,
             view,
         );
@@ -72,7 +77,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             strip,
             index,
             view.pad == Some(index),
-            [sx, top, strip_w, 36.0],
+            [sx, top, strip_w, KEY_H.medium],
         );
         let pan = (strip.pan + 1.0) / 2.0;
         bar(
@@ -94,7 +99,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         effects(
             ui,
             strip,
-            [sx, fx_y, strip_w, 22.0],
+            [sx, fx_y, strip_w, KEY_H.small],
             Spot::StripEffects(index),
         );
         fader(
@@ -111,14 +116,14 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         );
         small_key(
             ui,
-            [sx, keys_y, strip_w, 22.0],
+            [sx, keys_y, strip_w, KEY_H.small],
             "Mute",
             strip.mute,
             Spot::StripMute(index),
         );
         small_key(
             ui,
-            [sx, keys_y + 26.0, strip_w, 22.0],
+            [sx, keys_y + KEY_H.small + 2.0, strip_w, KEY_H.small],
             "Solo",
             strip.solo,
             Spot::StripSolo(index),
@@ -160,7 +165,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         );
         small_key(
             ui,
-            [rx + side - 50.0, ty + tall - 22.0, 50.0, 22.0],
+            [rx + side - 50.0, ty + tall - KEY_H.small, 50.0, KEY_H.small],
             "Mute",
             track.mute,
             Spot::TrackMute(index),
@@ -189,7 +194,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         if recorded {
             small_key(
                 ui,
-                [rx + side - 50.0, ty + tall - 22.0, 50.0, 22.0],
+                [rx + side - 50.0, ty + tall - KEY_H.small, 50.0, KEY_H.small],
                 "Clear",
                 false,
                 Spot::ClearMoves(index),

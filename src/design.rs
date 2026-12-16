@@ -136,6 +136,7 @@ mod tests {
         linear(&ring_light());
         for size in ["small", "medium", "large"] {
             assert!(number(&format!("os.radius.{size}")) > 0.0);
+            assert!(number(&format!("os.size.key.{size}")) > 0.0);
         }
     }
 

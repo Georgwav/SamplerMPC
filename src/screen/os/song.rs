@@ -26,12 +26,10 @@ pub struct SongPart {
     pub seconds: f64,
 }
 
-const KEY: f32 = 36.0;
-
 pub(super) fn song_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let song = &view.song;
     ui.caption("SONG", x, y + 12.0, 120.0);
-    let play = [x, y + 22.0, 150.0, KEY];
+    let play = [x, y + 22.0, 150.0, KEY_H.medium];
     let (words, spot) = if song.playing {
         ("Stop", Spot::Stop)
     } else {
@@ -41,19 +39,24 @@ pub(super) fn song_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     ui.text(
         &song.length,
         x + 166.0,
-        y + 22.0 + KEY / 2.0 + 5.0,
+        y + 22.0 + KEY_H.medium / 2.0 + 5.0,
         14.0,
         ui.inks.dim,
         0.0,
         w - 170.0,
     );
-    let row = [x, y + 22.0 + KEY + 16.0, w, (h * 0.26).clamp(90.0, 150.0)];
+    let row = [
+        x,
+        y + 22.0 + KEY_H.medium + 16.0,
+        w,
+        (h * 0.26).clamp(90.0, 150.0),
+    ];
     parts(ui, song, row);
     let mut top = row[1] + row[3] + 14.0;
     if let Some(at) = song.at.filter(|at| *at < song.parts.len()) {
         part_keys(ui, song, at, [x, top, w]);
     }
-    top += 18.0 + KEY + 22.0;
+    top += 18.0 + KEY_H.medium + 22.0;
     add_keys(ui, song, [x, top, w, y + h - top]);
 }
 
@@ -150,13 +153,13 @@ fn part_keys(ui: &mut Ui, song: &SongView, at: usize, [x, y, w]: [f32; 3]) {
         ),
     ];
     for (words, enabled, spot, wide) in keys {
-        ui.key([left, top, wide, KEY], words, enabled, spot);
+        ui.key([left, top, wide, KEY_H.medium], words, enabled, spot);
         left += wide + GAP;
     }
     left += GAP;
     // How many times it plays, between a key for fewer and one for more.
     ui.key(
-        [left, top, KEY, KEY],
+        [left, top, KEY_H.medium, KEY_H.medium],
         "-",
         part.repeats > 1,
         Spot::SongRepeats(-1),
@@ -166,15 +169,25 @@ fn part_keys(ui: &mut Ui, song: &SongView, at: usize, [x, y, w]: [f32; 3]) {
     } else {
         format!("Plays {} times", part.repeats)
     };
-    ui.label(&times, [left + KEY, top, 130.0, KEY], 14.0, ui.inks.ink);
+    ui.label(
+        &times,
+        [left + KEY_H.medium, top, 130.0, KEY_H.medium],
+        14.0,
+        ui.inks.ink,
+    );
     ui.key(
-        [left + KEY + 130.0, top, KEY, KEY],
+        [left + KEY_H.medium + 130.0, top, KEY_H.medium, KEY_H.medium],
         "+",
         part.repeats < 64,
         Spot::SongRepeats(1),
     );
-    left += KEY * 2.0 + 130.0 + GAP * 2.0;
-    ui.key([left, top, 110.0, KEY], "Remove", true, Spot::SongRemove);
+    left += KEY_H.medium * 2.0 + 130.0 + GAP * 2.0;
+    ui.key(
+        [left, top, 110.0, KEY_H.medium],
+        "Remove",
+        true,
+        Spot::SongRemove,
+    );
 }
 
 /// Every sequence as a key that adds it to the song, after the chosen part.

@@ -132,6 +132,15 @@ impl Ui {
         }
     }
 
+    /// What an empty page or column says, the same everywhere: what is missing as a title,
+    /// one dim line on how to fill it, and the keys that do it below. Gives back the top of
+    /// the row of keys, which are `KEY_H.medium` tall.
+    pub(super) fn empty_state(&mut self, [x, y, room]: [f32; 3], title: &str, how: &str) -> f32 {
+        self.text(title, x, y + 20.0, 20.0, self.inks.ink, 0.0, room);
+        self.text(how, x, y + 44.0, 13.0, self.inks.dim, 0.0, room);
+        y + 58.0
+    }
+
     /// A key that stays on or off: a small light at its left says which, like the device's keys.
     pub(super) fn toggle(&mut self, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
         let ink = self.face(rect, false);
@@ -236,6 +245,19 @@ impl Ui {
         }
     }
 }
+
+/// The design's key heights (`os.size.key` in model/design.json).
+pub(super) struct KeyHeights {
+    pub small: f32,
+    pub medium: f32,
+    pub large: f32,
+}
+
+pub(super) static KEY_H: LazyLock<KeyHeights> = LazyLock::new(|| KeyHeights {
+    small: design::number("os.size.key.small"),
+    medium: design::number("os.size.key.medium"),
+    large: design::number("os.size.key.large"),
+});
 
 /// Size of the words on a key.
 pub(super) const KEY_TEXT: f32 = 15.0;

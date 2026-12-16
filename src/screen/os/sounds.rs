@@ -62,7 +62,6 @@ pub struct SoundRow {
 
 /// Height of a folder, a sound and a key on this tab.
 const ROW: f32 = 36.0;
-const KEY: f32 = 38.0;
 
 pub(super) fn sounds_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let browser = &view.browser;
@@ -99,9 +98,9 @@ fn folders(ui: &mut Ui, browser: &Browser, [x, y, w, h]: [f32; 4]) {
         fy += ROW + 4.0;
     }
     // In and out sit together: what comes in above, what goes out below.
-    add_file(ui, [x, y + h - KEY * 2.0 - 8.0, w, KEY]);
+    add_file(ui, [x, y + h - KEY_H.medium * 2.0 - 8.0, w, KEY_H.medium]);
     ui.button(
-        [x, y + h - KEY, w, KEY],
+        [x, y + h - KEY_H.medium, w, KEY_H.medium],
         "Export…",
         false,
         Spot::Export(ExportSpot::Open),
@@ -128,8 +127,8 @@ fn add_file(ui: &mut Ui, rect: [f32; 4]) {
 
 /// The sounds of the open folder. Each row plays when clicked, and says so with a play mark.
 fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
-    search(ui, browser, [lx, y, lw, KEY]);
-    let (y, h) = (y + KEY + 10.0, h - KEY - 10.0);
+    search(ui, browser, [lx, y, lw, KEY_H.medium]);
+    let (y, h) = (y + KEY_H.medium + 10.0, h - KEY_H.medium - 10.0);
     let fit = (((h - 40.0) / ROW).floor() as usize).max(1);
     if browser.rows.is_empty() {
         let name = browser
@@ -141,17 +140,12 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
         } else {
             format!("No sounds called \"{}\" in {name}", browser.search)
         };
-        ui.text(&empty, lx, y + 22.0, 15.0, ui.inks.ink, 0.0, lw);
-        ui.text(
-            "Drop files or folders on the window, or",
-            lx,
-            y + 46.0,
-            14.0,
-            ui.inks.dim,
-            0.0,
-            lw,
+        let keys = ui.empty_state(
+            [lx, y, lw],
+            &empty,
+            "Add a file, or drop files or folders on the window",
         );
-        add_file(ui, [lx, y + 62.0, 170.0_f32.min(lw), KEY]);
+        add_file(ui, [lx, keys, 170.0_f32.min(lw), KEY_H.medium]);
     }
     for (place, row) in browser.rows.iter().enumerate().skip(browser.from).take(fit) {
         let ry = y + (place - browser.from) as f32 * ROW;
@@ -226,13 +220,13 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
         let back = browser.from > 0;
         let on = browser.from + fit < browser.rows.len();
         ui.key(
-            [lx + lw - 84.0, by, 40.0, 32.0],
+            [lx + lw - 84.0, by, 40.0, KEY_H.medium],
             "<",
             back,
             Spot::List(-(fit as i32)),
         );
         ui.key(
-            [lx + lw - 40.0, by, 40.0, 32.0],
+            [lx + lw - 40.0, by, 40.0, KEY_H.medium],
             ">",
             on,
             Spot::List(fit as i32),
@@ -309,7 +303,7 @@ fn search(ui: &mut Ui, browser: &Browser, [x, y, w, h]: [f32; 4]) {
 fn name(ui: &mut Ui, browser: &Browser, chosen: &SoundRow, [ax, y, about_w]: [f32; 3]) {
     match &browser.renaming {
         Some(typed) => {
-            let field = [ax - 8.0, y, about_w + 8.0, 32.0];
+            let field = [ax - 8.0, y, about_w + 8.0, KEY_H.medium];
             ui.fill(field, RADIUS.medium, ui.inks.line);
             ui.outline(field, RADIUS.medium, ui.inks.accent, 2.0);
             let typed = format!("{typed}_");
@@ -324,9 +318,9 @@ fn manage(ui: &mut Ui, browser: &Browser, [ax, y, about_w]: [f32; 3]) {
     let half = (about_w - 8.0) / 2.0;
     let renaming = browser.renaming.is_some();
     let words = if renaming { "Keep the name" } else { "Rename" };
-    ui.button([ax, y, half, KEY], words, renaming, Spot::Rename);
+    ui.button([ax, y, half, KEY_H.medium], words, renaming, Spot::Rename);
     ui.button(
-        [ax + half + 8.0, y, half, KEY],
+        [ax + half + 8.0, y, half, KEY_H.medium],
         "Remove",
         false,
         Spot::Remove,
@@ -342,7 +336,7 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
     let chosen = browser.chosen.and_then(|at| browser.rows.get(at));
     if let Some(chosen) = chosen {
         name(ui, browser, chosen, [ax, y, about_w]);
-        manage(ui, browser, [ax, y + h - KEY, about_w]);
+        manage(ui, browser, [ax, y + h - KEY_H.medium, about_w]);
         ui.text(
             &browser.about,
             ax,
@@ -406,11 +400,11 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
     let mut by = y + 182.0;
     let half = (about_w - 8.0) / 2.0;
     // Hear: a play mark and the word, like the play key.
-    let hear = [ax, by, half, KEY];
+    let hear = [ax, by, half, KEY_H.medium];
     if live {
         let hearing = browser.hearing.is_some();
         let ink = ui.face(hear, hearing);
-        let (cx, cy) = (ax + half / 2.0 - 26.0, by + KEY / 2.0);
+        let (cx, cy) = (ax + half / 2.0 - 26.0, by + KEY_H.medium / 2.0);
         if hearing {
             // The stop key's square while it plays.
             ui.fill([cx - 5.5, cy - 5.5, 11.0, 11.0], 2.0, ink);
@@ -420,7 +414,7 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
         ui.text(
             if hearing { "Stop" } else { "Hear" },
             ax + half / 2.0 - 14.0,
-            by + KEY / 2.0 + 5.4,
+            by + KEY_H.medium / 2.0 + 5.4,
             15.0,
             ink,
             0.0,
@@ -431,7 +425,7 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
         ui.off_key(hear, "Hear");
     }
     // Put on a pad: names the pad it goes to, so it is clear before the click.
-    let put = [ax + half + 8.0, by, half, KEY];
+    let put = [ax + half + 8.0, by, half, KEY_H.medium];
     match (&browser.place, live) {
         (Some(pad), true) if browser.placed => {
             ui.button(put, &format!("Go to {pad}"), false, Spot::Place)
@@ -440,9 +434,9 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
         (None, true) => ui.off_key(put, "Every pad is full"),
         _ => ui.off_key(put, "Put on a pad"),
     }
-    by += KEY + 8.0;
+    by += KEY_H.medium + 8.0;
     // On the selected pad: in place of its sound, or on top of it.
-    let replace = [ax, by, about_w, KEY];
+    let replace = [ax, by, about_w, KEY_H.medium];
     if live && !browser.pad_is_chosen {
         ui.button(
             replace,
@@ -455,8 +449,8 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
     } else {
         ui.off_key(replace, &format!("Replace the sound on {}", browser.pad));
     }
-    by += KEY + 8.0;
-    let layer = [ax, by, about_w, KEY];
+    by += KEY_H.medium + 8.0;
+    let layer = [ax, by, about_w, KEY_H.medium];
     if live && !browser.pad_full {
         ui.button(
             layer,
@@ -469,25 +463,30 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
     } else {
         ui.off_key(layer, &format!("Add as a layer of {}", browser.pad));
     }
-    by += KEY + 8.0;
+    by += KEY_H.medium + 8.0;
     if let Some((share, words)) = &browser.splitting {
-        let bar = [ax, by, about_w - 86.0, KEY];
+        let bar = [ax, by, about_w - 86.0, KEY_H.medium];
         ui.outline(bar, RADIUS.medium, ui.inks.line, 1.5);
         ui.fill(
-            [ax, by, (about_w - 86.0) * share.clamp(0.0, 1.0), KEY],
+            [
+                ax,
+                by,
+                (about_w - 86.0) * share.clamp(0.0, 1.0),
+                KEY_H.medium,
+            ],
             RADIUS.medium,
             ui.inks.accent,
         );
         ui.label(words, bar, 13.0, ui.inks.ink);
         ui.button(
-            [ax + about_w - 78.0, by, 78.0, KEY],
+            [ax + about_w - 78.0, by, 78.0, KEY_H.medium],
             "Stop",
             false,
             Spot::Split,
         );
     } else if browser.can_split && live {
         ui.button(
-            [ax, by, about_w, KEY],
+            [ax, by, about_w, KEY_H.medium],
             "Split into vocals, drums, bass, other",
             false,
             Spot::Split,
@@ -507,10 +506,10 @@ fn missing_file(ui: &mut Ui, [ax, y, about_w, _]: [f32; 4]) {
     );
     let by = y + 122.0;
     let half = (about_w - 8.0) / 2.0;
-    ui.off_key([ax, by, half, KEY], "Hear");
-    ui.off_key([ax + half + 8.0, by, half, KEY], "Put on a pad");
+    ui.off_key([ax, by, half, KEY_H.medium], "Hear");
+    ui.off_key([ax + half + 8.0, by, half, KEY_H.medium], "Put on a pad");
     ui.button(
-        [ax, by + KEY + 8.0, about_w, KEY],
+        [ax, by + KEY_H.medium + 8.0, about_w, KEY_H.medium],
         "Find the file…",
         true,
         Spot::FindFile,
@@ -549,20 +548,26 @@ fn shelf(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
             None => ui.label("Click to hear it", wave, 13.0, ui.inks.dim),
         }
         ui.hit(wave, Spot::Hear);
-        let hear = [ax, by, half, KEY];
+        let hear = [ax, by, half, KEY_H.medium];
         let ink = ui.face(hear, false);
-        play_mark(ui, ax + half / 2.0 - 26.0, by + KEY / 2.0, 6.0, ink);
+        play_mark(
+            ui,
+            ax + half / 2.0 - 26.0,
+            by + KEY_H.medium / 2.0,
+            6.0,
+            ink,
+        );
         ui.text(
             "Hear",
             ax + half / 2.0 - 14.0,
-            by + KEY / 2.0 + 5.4,
+            by + KEY_H.medium / 2.0 + 5.4,
             15.0,
             ink,
             0.0,
             half,
         );
         ui.hit(hear, Spot::Hear);
-        let put = [ax + half + 8.0, by, half, KEY];
+        let put = [ax + half + 8.0, by, half, KEY_H.medium];
         match &browser.place {
             Some(pad) => ui.button(put, &format!("Bring onto {pad}"), false, Spot::Place),
             None => ui.off_key(put, "Every pad is full"),
@@ -570,7 +575,7 @@ fn shelf(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
         ui.text(
             "A copy goes into this project, so it never goes missing",
             ax,
-            by + KEY + 24.0,
+            by + KEY_H.medium + 24.0,
             13.0,
             ui.inks.dim,
             0.0,
@@ -585,7 +590,7 @@ fn shelf(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
         None => "Choose a samples folder…".to_owned(),
     };
     ui.button(
-        [ax, y + h - KEY, about_w, KEY],
+        [ax, y + h - KEY_H.medium, about_w, KEY_H.medium],
         &words,
         browser.samples.is_none(),
         Spot::SamplesFolder,

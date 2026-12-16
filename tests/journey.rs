@@ -318,7 +318,7 @@ fn export_writes_the_mix_and_every_pad() {
         player.app.page().hint.starts_with("Exported")
     });
     let mix = files::read(&folder.join("Mix.wav")).unwrap();
-    let kick = files::read(&folder.join("Kick.wav")).unwrap();
+    let kick = files::read(&folder.join("A01 Kick.wav")).unwrap();
     // Two bars at 120 are four seconds.
     assert!(mix.frames.len() >= RATE as usize * 4 && mix.frames == kick.frames);
     assert!(mix.frames[..4800].iter().any(|frame| frame[0].abs() > 0.2));

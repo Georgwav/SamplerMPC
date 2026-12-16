@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::audio::clip;
 use crate::audio::engine::{Clip, Command, Frame, Hit, Kit, Pattern, engine};
+use crate::audio::master::Master;
 use crate::media::analyse;
 use crate::media::files::{self, Audio};
 use crate::project::import;
@@ -57,6 +58,10 @@ pub struct Export {
     pub rate: u32,
     pub folder: PathBuf,
     pub name: String,
+    /// The master filter, echo and crunch as they are heard now.
+    pub master: Master,
+    /// Frames between two echoes of the pads' echo send.
+    pub echo: usize,
 }
 
 pub struct Added {
@@ -244,6 +249,9 @@ fn play(export: &Export, hits: Vec<Hit>) -> Vec<Frame> {
         beat: 0.0,
     };
     remote.send(Command::Kit(Arc::clone(&export.kit)));
+    // The same master and echo as playback, so the file sounds like what was heard.
+    remote.send(Command::Master(export.master));
+    remote.send(Command::EchoTime(export.echo));
     remote.send(Command::Pattern(Arc::new(pattern)));
     remote.send(Command::Play);
     let mut audio = vec![[0.0; 2]; (length + rate * 12).next_multiple_of(512)];
@@ -270,4 +278,75 @@ fn play(export: &Export, hits: Vec<Hit>) -> Vec<Frame> {
     }
     audio.truncate(end.max(length));
     audio
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::engine::{KitLayer, KitPad};
+
+    fn export(master: Master) -> Export {
+        // Loud noise, so a closed filter takes most of it away.
+        let mut seed = 1u32;
+        let noise: Vec<Frame> = (0..24_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let x = (seed >> 8) as f32 / (1u32 << 24) as f32 * 1.6 - 0.8;
+                [x, x]
+            })
+            .collect();
+        let pad = KitPad {
+            layers: vec![KitLayer {
+                clip: Arc::new(Clip(noise)),
+                velocity: (0, 127),
+                gain: 1.0,
+            }],
+            ..KitPad::default()
+        };
+        let hit = Hit {
+            frame: 0,
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+            length: 0,
+            after: 0,
+            chance: 100,
+        };
+        Export {
+            names: vec!["Noise".into()],
+            kit: Arc::new(Kit(vec![Some(pad)])),
+            pattern: Pattern {
+                hits: vec![hit],
+                length: 24_000,
+                beat: 0.0,
+            },
+            rate: 48_000,
+            folder: PathBuf::new(),
+            name: String::new(),
+            master,
+            echo: 18_000,
+        }
+    }
+
+    fn loudness(audio: &[Frame]) -> f32 {
+        audio.iter().map(|frame| frame[0] * frame[0]).sum::<f32>() / audio.len() as f32
+    }
+
+    #[test]
+    fn the_export_goes_through_the_master_as_heard() {
+        let open = play(
+            &export(Master::default()),
+            vec![export(Master::default()).pattern.hits[0]],
+        );
+        let closed = Master {
+            filter: 0.02,
+            ..Master::default()
+        };
+        let shut = play(&export(closed), vec![export(closed).pattern.hits[0]]);
+        let (open, shut) = (
+            loudness(&open[2_400..20_000]),
+            loudness(&shut[2_400..20_000]),
+        );
+        assert!(shut < open * 0.5, "{shut} is not quieter than {open}");
+    }
 }

@@ -739,3 +739,171 @@ fn two_chops_on_pads_you_choose_pitched_crunched_and_looped_with_an_808() {
     );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
+
+fn light(app: &App, name: &str) -> f32 {
+    app.lights()
+        .into_iter()
+        .find(|(one, _)| *one == name)
+        .map_or(0.0, |(_, level)| level)
+}
+
+#[test]
+fn overdub_from_stop_arms_counts_in_and_says_how_to_leave() {
+    let mut player = Player::new("overdub-arms");
+    player.app.press(Key::Overdub);
+    // Armed, like RECORD: nothing plays yet, and it says how to start and how to leave.
+    player.run(0.2);
+    assert!(!player.app.playing(), "OVERDUB waits for a pad or PLAY");
+    assert!(player.app.page().hint.contains("OVERDUB again: off"));
+    let (_, waiting) = player.app.record_progress().expect("it is armed");
+    assert!(waiting.contains("PLAY to count in"), "{waiting}");
+    assert_eq!(light(&player.app, "led-record"), 0.0, "RECORD stays dark");
+    // PLAY counts in first, then it adds, and says so for as long as it runs.
+    player.app.press(Key::Play);
+    let (_, count) = player.app.record_progress().expect("counting in");
+    assert!(count.starts_with("Count-in"), "{count}");
+    player.until(|player| {
+        player.run(0.1);
+        player.app.playing()
+            && player
+                .app
+                .record_progress()
+                .is_some_and(|(_, words)| words.starts_with("Overdub:"))
+    });
+    assert_eq!(light(&player.app, "led-overdub"), 1.0);
+    // RECORD while overdubbing ends the overdub; no replace take starts under it.
+    player.app.press(Key::Record);
+    assert!(player.app.page().hint.starts_with("Overdub off"));
+    assert_eq!(light(&player.app, "led-overdub"), 0.0);
+    assert_eq!(light(&player.app, "led-record"), 0.0);
+    assert!(player.app.record_progress().is_none());
+    player.app.press(Key::Stop);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn the_touch_screen_has_overdub_and_its_record_does_what_the_key_does() {
+    use samplermpc::screen::os::{Spot, draw};
+    let mut player = Player::new("overdub-touch");
+    player.app.open_os();
+    let find = |app: &mut App, spot: Spot| {
+        let (_, hits) = draw(&app.os_view(), (1270, 600), 1.2);
+        hits.into_iter()
+            .find(|hit| hit.spot == spot)
+            .expect("the top bar shows it")
+    };
+    let middle = |rect: [f32; 4]| (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let overdub = find(&mut player.app, Spot::Overdub);
+    player.app.os_press(overdub, middle(overdub.rect));
+    let view = player.app.os_view();
+    assert!(view.overdub && view.armed && !view.recording);
+    // A pad starts it.
+    player.tap(0);
+    player.until(|player| {
+        player.run(0.05);
+        player.app.playing()
+    });
+    assert!(player.app.os_view().overdub);
+    // The Record button while overdubbing ends it, as RECORD does.
+    let record = find(&mut player.app, Spot::Record);
+    player.app.os_press(record, middle(record.rect));
+    let view = player.app.os_view();
+    assert!(!view.overdub && !view.recording && !view.armed);
+    player.app.press(Key::Stop);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn record_says_it_replaces_before_and_when_it_does() {
+    let mut player = Player::new("record-replaces");
+    player.app.press(Key::Overdub);
+    player.tap(0);
+    player.run(0.3);
+    player.app.press(Key::Stop);
+    player.run(0.2);
+    assert!(
+        player.events().iter().any(|one| one.1 == 0),
+        "a hit to lose"
+    );
+    player.app.press(Key::Record);
+    assert!(
+        player.app.page().hint.contains("replace their old hits"),
+        "{}",
+        player.app.page().hint
+    );
+    player.tap(0);
+    player.until(|player| {
+        player.run(0.05);
+        player.app.page().hint.contains("old hits make way")
+    });
+    assert!(player.app.page().hint.contains("UNDO brings them back"));
+    player.app.press(Key::Stop);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn record_on_steps_says_play_starts_it() {
+    let mut player = Player::new("record-steps");
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press(Key::Record);
+    let (_, words) = player.app.record_progress().expect("armed");
+    assert!(words.starts_with("PLAY counts in"), "{words}");
+    player.app.press(Key::Stop);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn record_while_the_song_plays_says_what_to_do() {
+    let mut player = Player::new("record-song");
+    player.app.press(Key::Open(Screen::Song));
+    player.app.set_dial(2, 0.1);
+    assert!(!player.app.project.song.is_empty());
+    player.app.press(Key::Play);
+    player.until(|player| {
+        player.run(0.05);
+        player.app.playing()
+    });
+    player.app.press(Key::Record);
+    assert!(player.app.page().hint.starts_with("The song plays"));
+    assert!(player.app.record_progress().is_none(), "nothing armed");
+    player.app.press(Key::Overdub);
+    assert!(player.app.record_progress().is_none(), "nothing armed");
+    assert!(player.app.playing(), "the song goes on");
+    player.app.press(Key::Stop);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn tap_tempo_stays_on_the_page_and_says_the_tempo() {
+    let mut player = Player::new("tap-tempo");
+    player.app.press(Key::Open(Screen::Steps));
+    for _ in 0..4 {
+        player.app.press(Key::Tap);
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    assert_eq!(player.app.screen, Screen::Steps, "TAP keeps you on STEPS");
+    let hint = player.app.page().hint;
+    assert!(hint.starts_with("Tempo ") && hint.contains("BPM"), "{hint}");
+    // SHIFT + TAP (MATCH) names what changes: the sound, not the tempo.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Tap);
+    let hint = player.app.page().hint;
+    assert!(
+        hint.contains("UNDO: as it was") || hint.starts_with("No tempo found"),
+        "{hint}"
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn shift_and_the_third_knob_is_bars_on_every_page() {
+    let mut player = Player::new("shift-bars");
+    for screen in [Screen::Home, Screen::Steps, Screen::Pad, Screen::Mix] {
+        player.app.screen = screen;
+        player.app.set_shift(true);
+        let names: Vec<_> = player.app.dials().iter().map(|dial| dial.name).collect();
+        assert_eq!(names, ["Tempo", "Swing", "Bars"], "{screen:?}");
+        player.app.set_shift(false);
+    }
+    std::fs::remove_dir_all(&player.home).unwrap();
+}

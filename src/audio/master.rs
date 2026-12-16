@@ -213,6 +213,51 @@ impl Echo {
     }
 }
 
+/// Keeps everything the device plays under full level without distorting it: when the
+/// pads add up to more than the ceiling, the whole mix is turned down for a moment,
+/// fast enough to catch a hit and slow enough to let go without pumping. It looks at
+/// nothing ahead, so it adds no delay; the soft clip after it rounds off whatever an
+/// attack gets past it.
+pub struct Limiter {
+    gain: f32,
+    catch: f32,
+    let_go: f32,
+}
+
+/// Where the limiter holds the mix: just under where the soft clip starts to round off.
+pub const CEILING: f32 = 0.79;
+
+impl Limiter {
+    pub fn new(rate: f32) -> Self {
+        let over = |seconds: f32| 1.0 - (-1.0 / (seconds * rate)).exp();
+        Self {
+            gain: 1.0,
+            catch: over(0.000_3),
+            let_go: over(0.15),
+        }
+    }
+
+    pub fn process(&mut self, audio: &mut [Frame]) {
+        for frame in audio {
+            let peak = frame[0].abs().max(frame[1].abs());
+            let wanted = if peak > CEILING { CEILING / peak } else { 1.0 };
+            let speed = if wanted < self.gain {
+                self.catch
+            } else {
+                self.let_go
+            };
+            self.gain += (wanted - self.gain) * speed;
+            // Lets go all the way, so a quiet mix passes untouched.
+            if self.gain > 0.999 {
+                self.gain = 1.0;
+            }
+            if self.gain < 1.0 {
+                *frame = frame.map(|x| x * self.gain);
+            }
+        }
+    }
+}
+
 /// Quieter than this, an echo is over: 80 dB down.
 const AUDIBLE: f32 = 1e-4;
 
@@ -351,5 +396,28 @@ mod tests {
         let mut rest = vec![[0.0; 2]; 48_000 * 4];
         echo.process(&vec![[0.0; 2]; rest.len()], &mut rest);
         assert!(!echo.ringing());
+    }
+
+    #[test]
+    fn the_limiter_holds_a_loud_mix_without_bending_its_shape() {
+        let peak = |audio: &[Frame]| audio.iter().fold(0.0f32, |p, f| p.max(f[0].abs()));
+        let mut limiter = Limiter::new(48_000.0);
+        let big: Vec<Frame> = tone(220.0).iter().map(|f| f.map(|x| x * 4.0)).collect();
+        let mut out = big.clone();
+        limiter.process(&mut out);
+        let settled = &out[4800..];
+        assert!(peak(settled) <= CEILING * 1.02, "{}", peak(settled));
+        // Turned down evenly: what comes out is the tone, only quieter.
+        let ratio = peak(settled) / 2.0;
+        let bent = settled
+            .iter()
+            .zip(&big[4800..])
+            .map(|(out, x)| (out[0] - x[0] * ratio).abs())
+            .fold(0.0, f32::max);
+        assert!(bent < 0.03, "{bent}");
+        let mut quiet = tone(220.0);
+        limiter.process(&mut vec![[0.0; 2]; 96_000]);
+        limiter.process(&mut quiet);
+        assert!(quiet == tone(220.0));
     }
 }

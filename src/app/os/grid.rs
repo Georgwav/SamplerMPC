@@ -298,6 +298,7 @@ impl App {
                     length: STEP,
                     chance: 100,
                     ratchet: 1,
+                    shape: Default::default(),
                 });
             }
         });

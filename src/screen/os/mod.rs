@@ -19,7 +19,7 @@ mod sounds;
 
 pub use grid::{Grid, Keys};
 pub use mixer::MixStrip;
-pub use program::Card;
+pub use program::{Card, Control};
 pub use sample::Sample;
 pub use sounds::{Browser, SoundRow};
 
@@ -81,7 +81,7 @@ pub struct View {
     pub window: bool,
     /// While recording: how far through, and what to say about it.
     pub progress: Option<(f32, String)>,
-    /// Program: every value of the selected pad, a card of three per page, then Notes and Timing.
+    /// Program: every value of the selected pad, a card per page, then Notes and Timing.
     pub cards: Vec<Card>,
     /// Mixer: the sixteen pads of the bank, and the live effects on everything.
     pub strips: Vec<MixStrip>,
@@ -214,6 +214,12 @@ pub enum Spot {
     Knob {
         card: usize,
         index: usize,
+    },
+    /// One of the choices of a value on a Program card.
+    Choose {
+        card: usize,
+        index: usize,
+        pick: usize,
     },
     /// A pad's strip in the Mixer: its fader, pan, echo, mute, solo, and its name.
     Fader(usize),
@@ -853,9 +859,18 @@ mod tests {
         for (tab, _) in TABS {
             let mut shown = view(tab);
             shown.cards = (0..8)
-                .map(|_| Card {
+                .map(|number| Card {
                     name: "Tone".into(),
-                    knobs: vec![knob("Filter"), knob("Tilt"), knob("Pan")],
+                    shared: number >= 6,
+                    controls: ["Filter", "Tilt", "Pan"]
+                        .map(|name| Control {
+                            name: name.into(),
+                            value: "50%".into(),
+                            share: 0.5,
+                            live: true,
+                            ..Control::default()
+                        })
+                        .to_vec(),
                 })
                 .collect();
             shown.strips = vec![MixStrip::default(); 16];

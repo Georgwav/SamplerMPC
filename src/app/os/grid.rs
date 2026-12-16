@@ -28,6 +28,14 @@ fn note_name(tune: i8) -> String {
 const GRID_STEPS: usize = 64;
 
 impl App {
+    /// Sixteenths in one beat: a dotted quarter in 6/8, 9/8 and 12/8.
+    pub(super) fn beat_steps(&self) -> usize {
+        match self.sequence().meter {
+            (beats, 8) if beats % 3 == 0 => 6,
+            (_, unit) => (16 / usize::from(unit).max(1)).max(1),
+        }
+    }
+
     fn per_page(&self) -> usize {
         let bar = self.bar_steps();
         (GRID_STEPS / bar).max(1) * bar
@@ -86,7 +94,7 @@ impl App {
             steps,
             total,
             bar: self.bar_steps(),
-            beat: 4,
+            beat: self.beat_steps(),
             hits,
             now,
             lane,
@@ -201,9 +209,13 @@ impl App {
         };
         let velocity = (hit.up(y) * 126.0).round() as u8 + 1;
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
+        // In the piano roll, only the notes shown.
+        let notes = self.os_notes;
+        let shown =
+            move |tune: i8| notes.is_none_or(|low| (low..low.saturating_add(KEYS)).contains(&tune));
         self.edit_sequence("velocity", |sequence| {
             for event in &mut sequence.tracks[track].events {
-                if event.pad == pad && (event.tick / STEP) as usize == step {
+                if event.pad == pad && (event.tick / STEP) as usize == step && shown(event.tune) {
                     event.velocity = velocity;
                 }
             }

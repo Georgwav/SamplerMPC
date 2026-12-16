@@ -24,6 +24,19 @@ fn swung(tick: u32, swing: f64) -> f64 {
     f64::from(tick - tick % (SIXTEENTH * 2)) + moved * f64::from(SIXTEENTH * 2)
 }
 
+/// Where a tick heard with swing sits on the straight grid: the opposite of `swung`.
+pub fn unswung(tick: f64, swing: f64) -> f64 {
+    let pair = f64::from(SIXTEENTH * 2);
+    let start = (tick / pair).floor() * pair;
+    let moved = (tick - start) / pair;
+    let straight = if moved < swing {
+        moved / (2.0 * swing)
+    } else {
+        0.5 + (moved - swing) / (2.0 * (1.0 - swing))
+    };
+    start + straight * pair
+}
+
 pub fn frames_per_tick(sequence: &Sequence, rate: u32) -> f64 {
     60.0 / sequence.tempo / f64::from(PPQ) * f64::from(rate)
 }
@@ -175,6 +188,16 @@ mod tests {
         assert_eq!(frames(&project), [0, 6000, 12_000, 24_000]);
         project.sequences[0].swing = 0.66;
         assert_eq!(frames(&project), [0, 7920, 12_000, 24_000]);
+    }
+
+    #[test]
+    fn a_hit_played_with_swing_is_kept_where_it_sits_on_the_grid() {
+        for swing in [0.5, 0.58, 0.66, 0.75] {
+            for tick in [0, 100, 240, 300, 479, 480, 725] {
+                let back = unswung(swung(tick, swing), swing);
+                assert!((back - f64::from(tick)).abs() < 1e-6, "{tick} at {swing}");
+            }
+        }
     }
 
     #[test]

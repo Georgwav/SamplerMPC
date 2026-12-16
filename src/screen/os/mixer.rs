@@ -14,16 +14,21 @@ pub struct MixStrip {
     pub solo: bool,
 }
 
+/// Corners from the design's `os.radius`: small for keys in a strip, medium for a strip's outline.
+const SMALL: f32 = 6.0;
+/// Room at the left for the names of the rows.
+const NAMES: f32 = 52.0;
+
 pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let side = (w * 0.24).clamp(200.0, 280.0);
     let left = w - side - GAP * 2.0;
-    // Bank keys above the strips.
-    let keys = 8.0f32;
-    let key_w = ((left - 46.0 - 7.0 * 6.0) / keys).min(44.0);
+    // Which bank of sixteen pads the strips show.
+    ui.caption("BANK", x, y + 21.0, NAMES);
+    let key_w = ((left - NAMES - 7.0 * 6.0) / 8.0).min(44.0);
     for bank in 0..8 {
         let name = char::from(b'A' + bank as u8).to_string();
         ui.button(
-            [x + 46.0 + bank as f32 * (key_w + 6.0), y, key_w, 32.0],
+            [x + NAMES + bank as f32 * (key_w + 6.0), y, key_w, 32.0],
             &name,
             view.bank == bank,
             Spot::Bank(bank),
@@ -31,124 +36,90 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     }
     let top = y + 44.0;
     let count = view.strips.len().max(1) as f32;
-    let strip_w = (left - 46.0 - (count - 1.0) * 5.0) / count;
-    // Names of the rows, once, at the left.
-    let (pan_y, send_y, fader_y) = (top + 34.0, top + 60.0, top + 92.0);
-    let buttons_y = y + h - 26.0;
-    let fader_h = buttons_y - fader_y - 30.0;
-    ui.caption("PAN", x, pan_y + 13.0, 44.0);
-    ui.caption("ECHO", x, send_y + 13.0, 44.0);
-    ui.caption("LEVEL", x, fader_y + 12.0, 44.0);
+    let strip_w = (left - NAMES - (count - 1.0) * 5.0) / count;
+    let soloing = view.strips.iter().any(|strip| strip.solo);
+    // Names of the rows, once, at the left, level with what they name.
+    let (pan_y, send_y, fader_y) = (top + 46.0, top + 72.0, top + 104.0);
+    let keys_y = y + h - 50.0;
+    let fader_h = keys_y - fader_y - 30.0;
+    ui.caption("PAD", x, top + 22.0, NAMES);
+    ui.caption("PAN", x, pan_y + 14.0, NAMES);
+    ui.caption("ECHO", x, send_y + 14.0, NAMES);
+    ui.caption("LEVEL", x, fader_y + 12.0, NAMES);
     for (index, strip) in view.strips.iter().enumerate() {
-        let sx = x + 46.0 + index as f32 * (strip_w + 5.0);
-        let chosen = view.pad == Some(index);
-        let color = pad_color(strip.color);
-        let name_rect = [sx, top, strip_w, 26.0];
-        if chosen {
-            ui.fill(name_rect, 8.0, ui.inks.ink);
-        } else if ui.over(name_rect) {
-            ui.fill(name_rect, 8.0, ui.inks.line);
-        }
-        let ink = if chosen {
-            ui.inks.back
-        } else if strip.used {
-            ui.inks.ink
-        } else {
-            ui.inks.dim
-        };
-        ui.label(&(index + 1).to_string(), name_rect, 13.0, ink);
-        ui.hit(name_rect, Spot::Strip(index));
-        ui.bar(
+        let sx = x + NAMES + index as f32 * (strip_w + 5.0);
+        // Quiet when it has no sound, is muted, or another pad is soloed.
+        let heard = strip.used && !strip.mute && (!soloing || strip.solo);
+        header(
+            ui,
+            strip,
+            index,
+            view.pad == Some(index),
+            [sx, top, strip_w, 36.0],
+        );
+        let pan = (strip.pan + 1.0) / 2.0;
+        bar(
+            ui,
             [sx + 2.0, pan_y, strip_w - 4.0, 20.0],
-            (strip.pan + 1.0) / 2.0,
-            rgb(DIALS[1]),
+            pan,
+            1,
             true,
             Spot::Pan(index),
         );
-        ui.bar(
+        bar(
+            ui,
             [sx + 2.0, send_y, strip_w - 4.0, 20.0],
             strip.send,
-            rgb(DIALS[2]),
+            2,
             false,
             Spot::Send(index),
         );
-        // The fader: a groove filled as high as the level, in the pad's colour.
-        let groove = [sx + strip_w / 2.0 - 7.0, fader_y, 14.0, fader_h];
-        let fader = [sx, fader_y, strip_w, fader_h];
-        ui.fill(groove, 7.0, ui.inks.tile);
-        let level = strip.level.clamp(0.0, 1.0);
-        let fill = if strip.mute { ui.inks.line } else { color };
-        if level > 0.0 {
-            ui.fill(
-                [
-                    groove[0],
-                    fader_y + fader_h * (1.0 - level),
-                    14.0,
-                    fader_h * level,
-                ],
-                7.0,
-                fill,
-            );
-        }
-        let cap_y = fader_y + fader_h * (1.0 - level);
-        let cap_w = strip_w.min(34.0);
-        ui.fill(
-            [sx + (strip_w - cap_w) / 2.0, cap_y - 4.0, cap_w, 8.0],
-            4.0,
-            ui.inks.ink,
+        fader(
+            ui,
+            strip,
+            heard,
+            [sx, fader_y, strip_w, fader_h],
+            Spot::Fader(index),
         );
-        if ui.over(fader) {
-            ui.outline(fader, 8.0, ui.inks.line, 1.5);
-        }
-        ui.hit(fader, Spot::Fader(index));
-        ui.dots(
-            &format!("{:.0}", level * 100.0),
-            sx + strip_w / 2.0,
-            fader_y + fader_h + 22.0,
-            14.0,
-            ui.inks.dim,
-            0.5,
-            strip_w,
-        );
-        let half = (strip_w - 3.0) / 2.0;
         small_key(
             ui,
-            [sx, buttons_y, half, 24.0],
-            "M",
+            [sx, keys_y, strip_w, 22.0],
+            "Mute",
             strip.mute,
             Spot::StripMute(index),
         );
         small_key(
             ui,
-            [sx + half + 3.0, buttons_y, half, 24.0],
-            "S",
+            [sx, keys_y + 26.0, strip_w, 22.0],
+            "Solo",
             strip.solo,
             Spot::StripSolo(index),
         );
     }
-    // Tracks and the live effects on everything.
+    // The sequence's tracks, and the live effects on the whole mix.
     let rx = x + w - side;
     ui.caption("TRACKS", rx, y + 12.0, side);
     let mut ty = y + 22.0;
     for (index, track) in view.tracks.iter().enumerate().take(3) {
         ui.slide(
-            [rx, ty, side - 50.0, 44.0],
+            [rx, ty, side - 60.0, 44.0],
             &track.name,
             &format!("{:.0}%", track.level * 100.0),
             track.level,
             index,
             Spot::TrackLevel(index),
         );
-        ui.button(
-            [rx + side - 42.0, ty + 8.0, 42.0, 32.0],
-            "M",
+        small_key(
+            ui,
+            [rx + side - 50.0, ty + 22.0, 50.0, 22.0],
+            "Mute",
             track.mute,
             Spot::TrackMute(index),
         );
         ty += 52.0;
     }
     ty += 10.0;
-    ui.caption("EVERYTHING", rx, ty + 12.0, side);
+    ui.caption("WHOLE MIX", rx, ty + 12.0, side);
     ty += 22.0;
     for (index, knob) in view.master.iter().enumerate() {
         if ty + 44.0 > y + h {
@@ -166,18 +137,146 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     }
 }
 
-/// A key small enough for a mixer strip.
+/// A strip's name: its pad's number and the sound on it. Click to pick the pad.
+fn header(ui: &mut Ui, strip: &MixStrip, index: usize, chosen: bool, rect: [f32; 4]) {
+    let [sx, top, strip_w, _] = rect;
+    if chosen {
+        ui.fill(rect, SMALL, ui.inks.ink);
+    } else if ui.over(rect) {
+        ui.fill(rect, SMALL, ui.inks.line);
+    }
+    let (ink, dim) = if chosen {
+        (ui.inks.back, ui.inks.back)
+    } else if strip.used {
+        (ui.inks.ink, ui.inks.dim)
+    } else {
+        (ui.inks.dim, ui.inks.dim)
+    };
+    let middle = sx + strip_w / 2.0;
+    ui.text(
+        &(index + 1).to_string(),
+        middle,
+        top + 15.0,
+        13.0,
+        ink,
+        0.5,
+        strip_w - 4.0,
+    );
+    let name = if strip.used {
+        strip.name.as_str()
+    } else {
+        "Empty"
+    };
+    ui.text(name, middle, top + 30.0, 10.5, dim, 0.5, strip_w - 4.0);
+    ui.hit(rect, Spot::Strip(index));
+}
+
+/// The fader: a groove filled as high as the level in the pad's colour, a cap to grab, and the number.
+fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot) {
+    let [sx, fader_y, strip_w, fader_h] = rect;
+    let over = ui.over(rect);
+    if over {
+        ui.fill(rect, SMALL, ui.inks.tile);
+    }
+    let groove = [sx + strip_w / 2.0 - 7.0, fader_y, 14.0, fader_h];
+    ui.fill(groove, 7.0, ui.inks.tile);
+    let level = strip.level.clamp(0.0, 1.0);
+    // Only a strip that is heard fills in; a quiet one keeps just its cap.
+    if heard && level > 0.0 {
+        let filled = [
+            groove[0],
+            fader_y + fader_h * (1.0 - level),
+            14.0,
+            fader_h * level,
+        ];
+        ui.fill(filled, 7.0, shown(ui, strip.color));
+    }
+    // A cap with a grip line across, so it reads as something to slide.
+    let cap_y = fader_y + fader_h * (1.0 - level);
+    let cap_w = strip_w.min(36.0);
+    let cap_h = if over { 16.0 } else { 14.0 };
+    let cap_x = sx + (strip_w - cap_w) / 2.0;
+    let cap = if heard { ui.inks.ink } else { ui.inks.dim };
+    ui.fill([cap_x, cap_y - cap_h / 2.0, cap_w, cap_h], SMALL, cap);
+    ui.fill(
+        [cap_x + 6.0, cap_y - 1.0, cap_w - 12.0, 2.0],
+        1.0,
+        ui.inks.back,
+    );
+    ui.hit(rect, spot);
+    ui.dots(
+        &format!("{:.0}", level * 100.0),
+        sx + strip_w / 2.0,
+        fader_y + fader_h + 22.0,
+        14.0,
+        cap,
+        0.5,
+        strip_w,
+    );
+}
+
+/// A pad's colour on this screen: the white pad turns grey on the light screen, where white would vanish.
+fn shown(ui: &Ui, color: u8) -> Color {
+    let color = pad_color(color);
+    if ui.inks.back.red() > 0.5 && color.red().min(color.green()).min(color.blue()) > 0.7 {
+        mix(color, ui.inks.ink, 0.45)
+    } else {
+        color
+    }
+}
+
+/// A narrow value set by dragging across it, drawn like the larger ones: a line, its colour, a round handle.
+/// From the middle when it is a balance, with a mark there.
+fn bar(ui: &mut Ui, rect: [f32; 4], share: f32, color: usize, balance: bool, spot: Spot) {
+    let [x, y, w, h] = rect;
+    let over = ui.over(rect);
+    let color = dial_color(color);
+    let thick = if over { 6.0 } else { 4.0 };
+    let middle = y + h / 2.0;
+    ui.fill(
+        [x, middle - thick / 2.0, w, thick],
+        thick / 2.0,
+        ui.inks.line,
+    );
+    if balance {
+        ui.fill(
+            [x + w / 2.0 - 1.0, middle - 5.0, 2.0, 10.0],
+            1.0,
+            ui.inks.dim,
+        );
+    }
+    let share = share.clamp(0.0, 1.0);
+    let (from, to) = if balance {
+        (share.min(0.5), share.max(0.5))
+    } else {
+        (0.0, share)
+    };
+    if to > from {
+        let line = [x + w * from, middle - thick / 2.0, w * (to - from), thick];
+        ui.fill(line, thick / 2.0, color);
+    }
+    let knob = if over { 7.0 } else { 5.5 };
+    let at = x + w * share;
+    ui.fill(
+        [at - knob, middle - knob, knob * 2.0, knob * 2.0],
+        knob,
+        color,
+    );
+    ui.hit(rect, spot);
+}
+
+/// A key small enough for a mixer strip: outlined, filled in while on.
 fn small_key(ui: &mut Ui, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
     let ink = if on {
-        ui.fill(rect, 7.0, ui.inks.ink);
+        ui.fill(rect, SMALL, ui.inks.ink);
         ui.inks.back
     } else {
         if ui.over(rect) {
-            ui.fill(rect, 7.0, ui.inks.line);
+            ui.fill(rect, SMALL, ui.inks.line);
         }
-        ui.outline(rect, 7.0, ui.inks.line, 1.5);
+        ui.outline(rect, SMALL, ui.inks.line, 1.5);
         ui.inks.ink
     };
-    ui.label(words, rect, 12.0, ink);
+    ui.label(words, rect, 11.5, ink);
     ui.hit(rect, spot);
 }

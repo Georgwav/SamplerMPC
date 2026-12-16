@@ -8,7 +8,8 @@ use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
 };
 
-use super::{Canvas, DIALS, DOTS, TEXT, inks, measure, rgb};
+use super::{Canvas, DOTS, TEXT, dial_color, inks, measure, rgb};
+use crate::design;
 
 mod grid;
 mod main;
@@ -18,6 +19,7 @@ mod sample;
 mod sounds;
 
 pub use grid::{Grid, Keys};
+pub use main::pad_velocity;
 pub use mixer::MixStrip;
 pub use program::{Card, Control};
 pub use sample::Sample;
@@ -292,7 +294,8 @@ struct Palette {
     ink: Color,
     dim: Color,
     accent: Color,
-    red: Color,
+    /// Text and marks drawn on the accent.
+    on_accent: Color,
 }
 
 fn palette(light: bool) -> Palette {
@@ -304,13 +307,17 @@ fn palette(light: bool) -> Palette {
         ink: inks.ink,
         dim: inks.dim,
         accent: inks.accent,
-        red: rgb(0xFF3B30),
+        on_accent: rgb(design::color(if light {
+            "os.light.onAccent"
+        } else {
+            "os.dark.onAccent"
+        })),
     }
 }
 
 /// The pads' own colours, as on the device: orange, green, blue, white.
 fn pad_color(color: u8) -> Color {
-    rgb([0xF25A1C, 0x1FA055, 0x3A5BE0, 0xD9D6CE][usize::from(color) % 4])
+    rgb(design::color(&design::pad(usize::from(color))))
 }
 
 fn mix(a: Color, b: Color, t: f32) -> Color {
@@ -520,7 +527,7 @@ impl Ui {
     ) {
         let [x, y, w, h] = rect;
         let over = self.over(rect);
-        let color = rgb(DIALS[color % 3]);
+        let color = dial_color(color);
         self.text(name, x, y + 16.0, 14.0, self.inks.dim, 0.0, w * 0.5);
         self.dots(value, x + w, y + 18.0, 22.0, self.inks.ink, 1.0, w * 0.5);
         let thick = if over { 7.0 } else { 4.5 };
@@ -545,30 +552,6 @@ impl Ui {
             knob,
             color,
         );
-        self.hit(rect, spot);
-    }
-
-    /// A thin bar set by dragging across it, for the Mixer's narrow strips.
-    fn bar(&mut self, rect: [f32; 4], share: f32, color: Color, middle: bool, spot: Spot) {
-        let [x, y, w, h] = rect;
-        let thick = if self.over(rect) { 6.0 } else { 4.0 };
-        let line = [x, y + h / 2.0 - thick / 2.0, w, thick];
-        self.fill(line, thick / 2.0, self.inks.line);
-        let share = share.clamp(0.0, 1.0);
-        let (from, to) = if middle {
-            (share.min(0.5), share.max(0.5))
-        } else {
-            (0.0, share)
-        };
-        if to > from {
-            self.fill(
-                [x + w * from, line[1], w * (to - from), thick],
-                thick / 2.0,
-                color,
-            );
-        }
-        let at = x + w * share;
-        self.fill([at - 1.5, y + 2.0, 3.0, h - 4.0], 1.5, color);
         self.hit(rect, spot);
     }
 }
@@ -646,14 +629,14 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
         wide * 0.25,
     );
     if let Some((share, words)) = &view.progress {
-        ui.fill([EDGE, base - 12.0, 12.0, 12.0], 6.0, ui.inks.red);
+        ui.fill([EDGE, base - 12.0, 12.0, 12.0], 6.0, ui.inks.accent);
         ui.text(words, EDGE + 20.0, base, 14.0, ui.inks.ink, 0.0, 220.0);
         let bar = [EDGE + 240.0, base - 8.0, wide * 0.7 - 260.0, 5.0];
         ui.fill(bar, 2.5, ui.inks.line);
         ui.fill(
             [bar[0], bar[1], bar[2] * share.clamp(0.0, 1.0), 5.0],
             2.5,
-            ui.inks.red,
+            ui.inks.accent,
         );
         return;
     }
@@ -696,7 +679,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         };
         let ink = ui.face(rect, on && spot == Spot::Play);
         if on && spot == Spot::Record {
-            ui.fill(rect, 12.0, ui.inks.red);
+            ui.fill(rect, 12.0, ui.inks.accent);
         }
         let (cx, cy) = (rect[0] + 25.0, y + h / 2.0);
         match spot {
@@ -707,7 +690,11 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
             ),
             Spot::Stop => ui.fill([cx - 6.5, cy - 6.5, 13.0, 13.0], 2.0, ink),
             _ => {
-                let dot = if on { rgb(0xFFFFFF) } else { ui.inks.red };
+                let dot = if on {
+                    ui.inks.on_accent
+                } else {
+                    ui.inks.accent
+                };
                 ui.fill([cx - 7.5, cy - 7.5, 15.0, 15.0], 7.5, dot);
             }
         }

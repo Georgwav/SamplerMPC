@@ -114,12 +114,16 @@ impl App {
         let hint = match &self.message {
             Some((message, _)) => message.clone(),
             _ => match tab {
-                Tab::Main => "Click a pad to play it, higher up is harder. Click BPM to drag the tempo",
-                Tab::Grid if self.os_notes.is_some() => "Click a square to add a note. Click a key at the left to hear it",
-                Tab::Grid => "Click a square to add a hit, drag to paint several. Notes shows one pad as a piano roll",
-                Tab::Sample => "Drag S and E to trim. Click the wave to hear that part",
+                Tab::Main => {
+                    "Click a pad to play it, higher up is harder. Click BPM to drag the tempo"
+                }
+                // The grid shows what a click does where the pointer is, so it needs no words.
+                Tab::Grid => "",
+                // The Sample tab's grips, shading and play marks say it themselves.
+                Tab::Sample => "",
+                // Program's cards show which values are this pad's and which every pad's.
                 Tab::Program => "",
-                Tab::Mixer => "Drag a fader up or down. M mutes a pad, S plays only that one",
+                Tab::Mixer => "",
                 Tab::Sounds => "Click a sound to hear it, then put it on a pad",
             }
             .into(),
@@ -220,7 +224,7 @@ impl App {
             Spot::Bank(bank) => self.bank = bank,
             // Higher up on a pad is harder, as on the device.
             Spot::Pad(pad) | Spot::Row(pad) => {
-                let velocity = (52.0 + hit.up(y) * 75.0) as u8;
+                let velocity = crate::screen::os::pad_velocity(hit.up(y));
                 let velocity = if matches!(hit.spot, Spot::Row(_)) {
                     100
                 } else {

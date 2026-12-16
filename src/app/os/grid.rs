@@ -9,6 +9,9 @@ pub(super) const KEYS: i8 = 16;
 const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
+/// The lowest and highest note the piano roll can show, from the sound itself.
+const LOWEST: i32 = -36;
+const HIGHEST: i32 = 36;
 /// Rows of the piano roll are told apart from pad rows when let go.
 pub(super) const KEY_HELD: usize = 1000;
 
@@ -75,6 +78,8 @@ impl App {
         let keys = self.os_notes.map(|low| Keys {
             names: (0..KEYS).rev().map(|row| note_name(low + row)).collect(),
             color: self.pad().map_or(0, |pad| pad.color),
+            lower: i32::from(low) > LOWEST,
+            higher: i32::from(low) < HIGHEST - i32::from(KEYS),
         });
         Grid {
             from,
@@ -108,9 +113,9 @@ impl App {
                 };
             }
             Spot::Octave(by) => {
-                self.os_notes = self
-                    .os_notes
-                    .map(|low| (i32::from(low) + by * 12).clamp(-36, 36 - i32::from(KEYS)) as i8);
+                self.os_notes = self.os_notes.map(|low| {
+                    (i32::from(low) + by * 12).clamp(LOWEST, HIGHEST - i32::from(KEYS)) as i8
+                });
             }
             Spot::Key(row) => {
                 let tune = self.os_notes.unwrap_or(0) + KEYS - 1 - row as i8;

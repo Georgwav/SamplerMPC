@@ -320,7 +320,7 @@ impl Ui {
         let live = control.live;
         let over = live && self.over(rect);
         let color = if live {
-            rgb(DIALS[color % 3])
+            dial_color(color)
         } else {
             self.inks.line
         };

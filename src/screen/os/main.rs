@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// The pads' corners: the design's medium radius (`os.radius.medium` in model/design.json).
+const PAD_RADIUS: f32 = 14.0;
+
+/// How hard a click on a pad plays it: soft at the bottom, full at the top, as on the device.
+pub fn pad_velocity(up: f32) -> u8 {
+    (52.0 + up.clamp(0.0, 1.0) * 75.0) as u8
+}
+
 pub(super) fn main_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     if w >= 860.0 {
         // Wide, as on the device: the sequence, the pads, the pad's values side by side.
@@ -27,8 +35,10 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     ui.caption("SEQUENCE", x, y + 12.0, w);
     let row = 40.0;
     let mut top = y + 22.0;
+    // Step back and on through the sequences, or start a new one.
+    let new = 52.0;
     ui.button([x, top, 36.0, row], "<", false, Spot::Sequence(-1));
-    let name = [x + 42.0, top, w - 42.0 * 3.0, row];
+    let name = [x + 42.0, top, w - 42.0 * 2.0 - new - 6.0, row];
     ui.text(
         &one.name,
         name[0] + 6.0,
@@ -48,14 +58,14 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         name[2] - 12.0,
     );
     ui.button(
-        [x + w - 78.0, top, 36.0, row],
+        [x + w - new - 42.0, top, 36.0, row],
         ">",
         false,
         Spot::Sequence(1),
     );
     ui.button(
-        [x + w - 36.0, top, 36.0, row],
-        "+",
+        [x + w - new, top, new, row],
+        "New",
         false,
         Spot::NewSequence,
     );
@@ -104,15 +114,15 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         if top + 36.0 > y + h {
             break;
         }
-        let rect = [x, top, w - 52.0, 36.0];
+        let rect = [x, top, w - 62.0, 36.0];
         let ink = ui.face(rect, index == view.track);
         ui.text(&track.name, x + 12.0, top + 23.5, 15.0, ink, 0.0, w * 0.45);
         let hits = format!("{} hits", track.hits);
-        ui.text(&hits, x + w - 64.0, top + 23.5, 12.5, ink, 1.0, w * 0.3);
+        ui.text(&hits, x + w - 74.0, top + 23.5, 12.5, ink, 1.0, w * 0.3);
         ui.hit(rect, Spot::Track(index));
         ui.button(
-            [x + w - 46.0, top, 46.0, 36.0],
-            "M",
+            [x + w - 56.0, top, 56.0, 36.0],
+            "Mute",
             track.mute,
             Spot::TrackMute(index),
         );
@@ -134,22 +144,20 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         w - 44.0,
     );
     if !chosen.used {
-        ui.text(
-            "Empty. Drop a sound on it,",
-            x,
-            y + 72.0,
-            14.0,
-            ui.inks.dim,
-            0.0,
-            w,
+        // An empty pad offers the one thing to do with it.
+        ui.button(
+            [x, y + 58.0, w, 40.0],
+            "Choose a sound",
+            false,
+            Spot::Tab(Tab::Sounds),
         );
         ui.text(
-            "or add one in Sample edit",
-            x,
-            y + 92.0,
-            14.0,
+            "or drop a file on the pad",
+            x + w / 2.0,
+            y + 120.0,
+            13.0,
             ui.inks.dim,
-            0.0,
+            0.5,
             w,
         );
         return;
@@ -184,10 +192,12 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         ui.slider([x, top, w, 44.0], name, &value, share, (which, index));
         top += 52.0;
     }
-    if top + 36.0 > y + h {
+    if top + 54.0 > y + h {
         return;
     }
     // How the pad plays, and whether it is heard.
+    ui.caption("PLAYS", x, top + 10.0, w);
+    top += 18.0;
     let third = (w - 62.0 - 12.0) / 3.0;
     for (index, mode) in ["Once", "Hold", "Loop"].into_iter().enumerate() {
         let rect = [x + index as f32 * (third + 6.0), top, third, 36.0];
@@ -231,12 +241,13 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         } else {
             ui.inks.tile
         };
-        ui.fill(rect, 10.0, mix(base, color, pad.lit * 0.8));
+        ui.fill(rect, PAD_RADIUS, mix(base, color, pad.lit * 0.8));
         if pad.used && !pad.mute {
             ui.fill([px + 10.0, py + 10.0, 14.0, 4.0], 2.0, color);
+            velocity_cue(ui, rect, color, pad.lit);
         }
         if view.pad == Some(index) {
-            ui.outline(rect, 10.0, ui.inks.ink, 2.5);
+            ui.outline(rect, PAD_RADIUS, ui.inks.ink, 2.5);
         }
         let label = format!("{}{:02}", char::from(b'A' + view.bank as u8), index + 1);
         let small = (size * 0.13).clamp(10.0, 13.0);
@@ -266,5 +277,100 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             pw - 20.0,
         );
         ui.hit(rect, Spot::Pad(index));
+    }
+}
+
+/// Under the pointer, a pad fills up to where it would be hit and says how hard:
+/// higher up plays harder, which the pad now shows instead of a line of help.
+fn velocity_cue(ui: &mut Ui, [px, py, pw, ph]: [f32; 4], color: Color, lit: f32) {
+    let Some((_, at)) = ui.pointer.filter(|_| ui.over([px, py, pw, ph])) else {
+        return;
+    };
+    let up = (1.0 - (at - py) / ph).clamp(0.0, 1.0);
+    let tall = ph * up;
+    if tall > 1.0 {
+        let fill = mix(ui.inks.line, color, 0.35 + lit * 0.45);
+        let radius = PAD_RADIUS.min(tall / 2.0);
+        ui.fill([px, py + ph - tall, pw, tall], radius, fill);
+        // A level top edge, as a liquid fills: square off the top corners.
+        if tall > radius * 2.0 && tall < ph - 1.0 {
+            ui.fill([px, py + ph - tall, pw, radius], 0.0, fill);
+        }
+    }
+    ui.fill([px + 8.0, at - 1.0, pw - 16.0, 2.0], 1.0, color);
+    let size = (pw * 0.12).clamp(10.0, 13.0);
+    // Left, clear of the pad's colour mark at the top and its name at the bottom.
+    let label_y = (at - 6.0).min(py + ph - size - 18.0).max(py + size + 20.0);
+    ui.text(
+        &pad_velocity(up).to_string(),
+        px + 10.0,
+        label_y,
+        size,
+        ui.inks.ink,
+        0.0,
+        pw * 0.5,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::view;
+    use super::*;
+
+    fn hits(view: &View) -> Vec<Hit> {
+        draw(view, (1080, 800), 1.0).1
+    }
+
+    #[test]
+    fn a_pad_plays_harder_higher_up() {
+        assert!(pad_velocity(0.0) < pad_velocity(0.5));
+        assert!(pad_velocity(0.5) < pad_velocity(1.0));
+        assert_eq!(pad_velocity(1.0), 127);
+        assert_eq!(pad_velocity(2.0), 127);
+    }
+
+    #[test]
+    fn the_velocity_shows_on_the_pad_under_the_pointer() {
+        let mut shown = view(Tab::Main);
+        let pad = hits(&shown)
+            .into_iter()
+            .find(|hit| hit.spot == Spot::Pad(0))
+            .expect("pad 1 is drawn");
+        let [x, y, w, h] = pad.rect;
+        let plain = draw(&shown, (1080, 800), 1.0).0;
+        shown.pointer = Some((x + w / 2.0, y + h * 0.3));
+        let over = draw(&shown, (1080, 800), 1.0).0;
+        assert_ne!(plain, over);
+    }
+
+    #[test]
+    fn an_empty_pad_offers_a_sound() {
+        let mut shown = view(Tab::Main);
+        assert!(
+            !hits(&shown)
+                .iter()
+                .any(|hit| hit.spot == Spot::Tab(Tab::Sounds) && hit.rect[1] > TOP_BAR)
+        );
+        shown.chosen.used = false;
+        assert!(
+            hits(&shown)
+                .iter()
+                .any(|hit| hit.spot == Spot::Tab(Tab::Sounds) && hit.rect[1] > TOP_BAR)
+        );
+    }
+
+    #[test]
+    fn every_key_says_what_it_does() {
+        let hits = hits(&view(Tab::Main));
+        for spot in [
+            Spot::NewSequence,
+            Spot::TrackMute(0),
+            Spot::Mute,
+            Spot::Mode(2),
+            Spot::Meter,
+            Spot::Bars(1),
+        ] {
+            assert!(hits.iter().any(|hit| hit.spot == spot), "{spot:?}");
+        }
     }
 }

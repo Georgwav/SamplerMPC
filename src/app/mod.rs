@@ -4,6 +4,7 @@ mod library;
 mod midi;
 mod os;
 mod pages;
+mod tempo;
 pub mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -13,6 +14,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 pub use os::Ask;
+pub use tempo::{TypeKey, bpm_words};
 
 use library::{Splitting, Take};
 use worker::{Done, Job, Wake, Worker};
@@ -279,6 +281,8 @@ pub struct App {
     browse: os::Browse,
     /// The first-run tour, at this step.
     pub tour: Option<usize>,
+    /// The BPM typed so far, while one is being typed.
+    typing_tempo: Option<String>,
 }
 
 type Chopped = ((SoundId, u64, u64, usize), Arc<Vec<(usize, usize)>>);
@@ -387,6 +391,7 @@ impl App {
             record_pass: None,
             browse: os::Browse::default(),
             tour: None,
+            typing_tempo: None,
         };
         app.sync();
         app
@@ -1564,7 +1569,7 @@ impl App {
         };
         let speed = crate::media::tempo::fit_speed(bpm, self.sequence().tempo);
         self.edit_layer("speed", |layer| layer.speed = speed);
-        self.say(format!("Now at {:.0} BPM", self.sequence().tempo));
+        self.say(format!("Now at {} BPM", bpm_words(self.sequence().tempo)));
     }
 
     pub fn set_volume(&mut self, volume: f32) {

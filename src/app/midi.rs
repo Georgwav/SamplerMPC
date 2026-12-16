@@ -341,7 +341,10 @@ impl App {
             } else {
                 ""
             };
-            return format!("SYNC  own clock, {:.0} BPM{out}", self.sequence().tempo);
+            return format!(
+                "SYNC  own clock, {} BPM{out}",
+                super::bpm_words(self.sequence().tempo)
+            );
         }
         if self.midi_in.is_none() {
             return "SYNC  follows MIDI clock, but nothing is plugged in".to_owned();

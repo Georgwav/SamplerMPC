@@ -1,0 +1,239 @@
+//! Setting the tempo by number: typing a BPM, and stepping it by whole or tenth beats.
+
+use super::App;
+
+/// The slowest and fastest tempo a sequence can have.
+pub const SLOWEST: f64 = 40.0;
+pub const FASTEST: f64 = 240.0;
+
+/// A key pressed while a BPM is being typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeKey {
+    Digit(u8),
+    Point,
+    Erase,
+    Done,
+    Cancel,
+}
+
+/// A tempo as people read it: "120", or "120.5" when it has a fraction.
+pub fn bpm_words(tempo: f64) -> String {
+    if (tempo - tempo.round()).abs() < 0.05 {
+        format!("{tempo:.0}")
+    } else {
+        format!("{tempo:.1}")
+    }
+}
+
+/// Keeps a tempo in range, to a tenth of a beat.
+fn tidy(tempo: f64) -> f64 {
+    (tempo.clamp(SLOWEST, FASTEST) * 10.0).round() / 10.0
+}
+
+impl App {
+    /// Sets the tempo, kept in range and to a tenth of a beat.
+    pub fn set_tempo(&mut self, tempo: f64) {
+        let tempo = tidy(tempo);
+        if tempo != self.sequence().tempo {
+            self.edit_sequence("tempo", |one| one.tempo = tempo);
+        }
+        self.changed = true;
+    }
+
+    /// Steps the tempo up or down. Whole steps land on whole beats, so 120.4 goes to 121 or 120;
+    /// fine steps move by a tenth.
+    pub fn step_tempo(&mut self, by: i32, fine: bool) {
+        let now = self.sequence().tempo;
+        let tempo = if fine {
+            now + f64::from(by) * 0.1
+        } else if by > 0 {
+            (now + 0.05).floor() + f64::from(by)
+        } else {
+            (now - 0.05).ceil() + f64::from(by)
+        };
+        self.set_tempo(tempo);
+    }
+
+    /// What has been typed so far, while a BPM is being typed.
+    pub fn typed_tempo(&self) -> Option<&str> {
+        self.typing_tempo.as_deref()
+    }
+
+    /// Starts typing a BPM, with nothing typed yet.
+    pub fn start_typing_tempo(&mut self) {
+        self.typing_tempo = Some(String::new());
+        self.changed = true;
+    }
+
+    /// Takes one key while a BPM is being typed.
+    pub fn type_tempo(&mut self, key: TypeKey) {
+        let Some(typed) = &mut self.typing_tempo else {
+            return;
+        };
+        let (whole, tenth) = match typed.split_once('.') {
+            Some((whole, tenth)) => (whole.len(), Some(tenth.len())),
+            None => (typed.len(), None),
+        };
+        match key {
+            // Three figures before the point and one after are all a tempo needs.
+            TypeKey::Digit(digit) if tenth.map_or(whole < 3, |tenth| tenth < 1) => {
+                typed.push(char::from(b'0' + digit.min(9)));
+            }
+            TypeKey::Point if tenth.is_none() => {
+                if typed.is_empty() {
+                    typed.push('0');
+                }
+                typed.push('.');
+            }
+            TypeKey::Erase => {
+                typed.pop();
+            }
+            TypeKey::Done => self.finish_typing_tempo(),
+            TypeKey::Cancel => self.typing_tempo = None,
+            _ => {}
+        }
+        self.changed = true;
+    }
+
+    /// Sets what was typed, if it is a tempo, and stops typing.
+    pub fn finish_typing_tempo(&mut self) {
+        let Some(typed) = self.typing_tempo.take() else {
+            return;
+        };
+        self.changed = true;
+        let Ok(tempo) = typed.trim_end_matches('.').parse::<f64>() else {
+            return;
+        };
+        if !(SLOWEST..=FASTEST).contains(&tempo) {
+            self.say(format!(
+                "The tempo goes from {SLOWEST:.0} to {FASTEST:.0} BPM, so it is {} now",
+                bpm_words(tidy(tempo))
+            ));
+        }
+        self.set_tempo(tempo);
+    }
+
+    /// The line that shows what is being typed, as a hint on the screen.
+    pub fn typing_hint(&self) -> Option<String> {
+        self.typed_tempo()
+            .map(|typed| format!("Tempo: {typed}_ BPM. Enter sets it, Esc cancels"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-tempo-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let wake: crate::app::worker::Wake = std::sync::Arc::new(|| {});
+        App::new(&home, None, 48_000, &wake)
+    }
+
+    fn type_in(app: &mut App, keys: &str) {
+        app.start_typing_tempo();
+        for key in keys.chars() {
+            let key = match key {
+                '.' => TypeKey::Point,
+                '<' => TypeKey::Erase,
+                '\n' => TypeKey::Done,
+                '!' => TypeKey::Cancel,
+                digit => TypeKey::Digit(digit.to_digit(10).unwrap() as u8),
+            };
+            app.type_tempo(key);
+        }
+    }
+
+    #[test]
+    fn typing_a_bpm_sets_it() {
+        let mut app = app();
+        type_in(&mut app, "128\n");
+        assert_eq!(app.sequence().tempo, 128.0);
+        assert_eq!(app.typed_tempo(), None);
+        type_in(&mut app, "93.5\n");
+        assert_eq!(app.sequence().tempo, 93.5);
+    }
+
+    #[test]
+    fn typing_keeps_to_a_tempo_shape() {
+        let mut app = app();
+        type_in(&mut app, "12345");
+        assert_eq!(app.typed_tempo(), Some("123"));
+        type_in(&mut app, "99.25");
+        assert_eq!(app.typed_tempo(), Some("99.2"));
+        type_in(&mut app, "1<9<<");
+        assert_eq!(app.typed_tempo(), Some(""));
+        type_in(&mut app, ".5");
+        assert_eq!(app.typed_tempo(), Some("0.5"));
+    }
+
+    #[test]
+    fn escape_and_nothing_typed_leave_the_tempo_alone() {
+        let mut app = app();
+        let was = app.sequence().tempo;
+        type_in(&mut app, "150!");
+        assert_eq!(app.sequence().tempo, was);
+        assert_eq!(app.typed_tempo(), None);
+        type_in(&mut app, "\n");
+        assert_eq!(app.sequence().tempo, was);
+    }
+
+    #[test]
+    fn a_tempo_out_of_range_is_kept_in_it() {
+        let mut app = app();
+        type_in(&mut app, "300\n");
+        assert_eq!(app.sequence().tempo, FASTEST);
+        type_in(&mut app, "12\n");
+        assert_eq!(app.sequence().tempo, SLOWEST);
+    }
+
+    #[test]
+    fn steps_are_whole_beats_and_fine_steps_tenths() {
+        let mut app = app();
+        app.set_tempo(120.4);
+        app.step_tempo(1, false);
+        assert_eq!(app.sequence().tempo, 121.0);
+        app.step_tempo(1, true);
+        assert_eq!(app.sequence().tempo, 121.1);
+        app.step_tempo(-1, false);
+        assert_eq!(app.sequence().tempo, 121.0);
+        app.step_tempo(-1, false);
+        assert_eq!(app.sequence().tempo, 120.0);
+        app.step_tempo(-3, true);
+        assert_eq!(app.sequence().tempo, 119.7);
+        app.set_tempo(FASTEST);
+        app.step_tempo(1, false);
+        assert_eq!(app.sequence().tempo, FASTEST);
+    }
+
+    #[test]
+    fn select_on_the_tempo_page_and_a_click_on_the_bpm_start_typing() {
+        let mut app = app();
+        app.screen = super::super::Screen::Tempo;
+        app.push_select();
+        assert_eq!(app.typed_tempo(), Some(""));
+        app.type_tempo(TypeKey::Cancel);
+
+        app.open_os();
+        let view = app.os_view();
+        let (_, hits) = crate::screen::os::draw(&view, (1080, 800), 1.0);
+        let bpm = hits
+            .into_iter()
+            .find(|hit| hit.spot == crate::screen::os::Spot::Tempo)
+            .expect("the main page shows the BPM");
+        let [x, y, w, h] = bpm.rect;
+        app.os_press(bpm, (x + w / 2.0, y + h / 2.0));
+        app.os_release(bpm);
+        assert_eq!(app.typed_tempo(), Some(""));
+    }
+
+    #[test]
+    fn a_tempo_reads_with_a_fraction_only_when_it_has_one() {
+        assert_eq!(bpm_words(120.0), "120");
+        assert_eq!(bpm_words(92.5), "92.5");
+    }
+}

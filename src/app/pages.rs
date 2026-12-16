@@ -104,16 +104,17 @@ impl App {
             Screen::Export => self.export_page(),
             Screen::Sample => self.sample_page(),
             Screen::Master => {
-                let rows = super::rows::MASTER_ROWS
-                    .iter()
-                    .map(|(name, what)| ((*name).to_owned(), (*what).to_owned()))
-                    .collect();
                 let hint = if self.row == 0 {
-                    "Double-click a knob to turn it off"
+                    "Turn the knobs while it plays. Double-click one to turn it off"
                 } else {
                     "Turn a knob down to clear its moves. Push SELECT: clear all"
                 };
-                ("MASTER".into(), Body::List { rows, at: self.row }, hint)
+                let body = Body::Effects {
+                    filter: self.master.filter,
+                    echo: self.master.echo,
+                    crunch: self.master.crunch,
+                };
+                ("MASTER".into(), body, hint)
             }
             Screen::Notes => {
                 let summary = |knobs: [Dial; 3]| {
@@ -169,15 +170,18 @@ impl App {
             }
             Screen::Pad => {
                 let (feel, values) = super::rows::FEEL;
-                let rows = PAD_PAGES
+                let cells = PAD_PAGES
                     .iter()
                     .map(|(name, values)| ((*name).to_owned(), values.join(", ")))
                     .chain(std::iter::once((feel.to_owned(), values.to_owned())))
                     .collect();
                 (
                     "PAD".into(),
-                    Body::List { rows, at: self.row },
-                    "Click a row; its three values are below",
+                    Body::Grid {
+                        cells,
+                        at: self.row,
+                    },
+                    "Turn SELECT or click a box; its three values are on the knobs",
                 )
             }
             Screen::Steps => {
@@ -194,7 +198,11 @@ impl App {
                 (
                     "STEPS".into(),
                     body,
-                    "Click a step, or press its pad. SHIFT + pad: the sound",
+                    if self.step().is_some() {
+                        "Click a step, or press its pad. SHIFT + pad: the sound"
+                    } else {
+                        "Push SELECT or press its pad to add a hit here"
+                    },
                 )
             }
             Screen::Mix => {
@@ -289,6 +297,7 @@ impl App {
             ),
             body,
             dials: self.dials(),
+            said: self.message.is_some(),
             hint,
             rows: self.rows_shown(),
             shift: self.shift && !matches!(self.screen, Screen::Sounds),

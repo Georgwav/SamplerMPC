@@ -199,7 +199,9 @@ pub fn help(control: Control) -> &'static str {
             Key::Open(Screen::Song) => "SONG: the sequences, in the order they play",
             Key::Open(_) => "Opens a screen",
             Key::Undo => "UNDO: takes the last change back. SHIFT: redo",
-            Key::Tap => "TAP TEMPO: press it in time to set the tempo. SHIFT: match the sound's tempo",
+            Key::Tap => {
+                "TAP TEMPO: press it in time to set the tempo. SHIFT: match the sound's tempo"
+            }
             Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: the ones before",
             Key::Repeat => "REPEAT: hold a pad and it repeats in time",
             Key::Levels => "SOFT TO HARD: the 16 pads play this sound, from soft to hard",

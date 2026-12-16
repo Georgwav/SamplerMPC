@@ -267,9 +267,17 @@ def cap(c, r, w, h, material=KEY, name="static"):
     return remember(name, obj), (x0, y0, x1, y1, cx, cy)
 
 
-def led(owner, name, x, y, r=0.09):
-    """A status light that moves with its key and is lit by the app."""
-    o = cylinder(name, x, y, r, CAP_Z - 0.02, CAP_Z + 0.012, LED, edge=0.01, segments=2, verts=32)
+def led(owner, name, x, y, r=0.09, seat=None):
+    """A status light that moves with its key and is lit by the app: a flat lens set into a drilled seat in
+    `seat` (its cap), a hair below the face, so it reads as part of the cap and not a bead stuck on it."""
+    if seat is not None:
+        hole = cylinder("led_seat", x, y, r + 0.018, CAP_Z - 0.05, CAP_Z + 1, LED, edge=0, verts=48)
+        for poly in hole.data.polygons:
+            poly.use_smooth = False
+        subtract(seat, hole)
+    o = cylinder(name, x, y, r, CAP_Z - 0.06, CAP_Z - 0.01, LED, edge=0.006, segments=1, verts=48)
+    for poly in o.data.polygons:
+        poly.use_smooth = False
     remember(name, o)
     children[name] = owner
     return o
@@ -338,6 +346,9 @@ def foot(x, y):
         if abs(v.co.z - low) < 1e-9:
             v.co.x = x * M + (v.co.x - x * M) * FEET["taper"]
             v.co.y = y * M + (v.co.y - y * M) * FEET["taper"]
+    # A moulded foot's detail: a shallow round dish in the face that meets the table, so it grips by its rim.
+    dish = cylinder("foot_dish", x, y, half * 0.46, BOTTOM - FEET["height"] - 1, BOTTOM - FEET["height"] + 0.04, FOOT, edge=0, verts=48)
+    subtract(o, dish)
     return remember("frame", o)
 
 
@@ -420,10 +431,11 @@ def drill(x, y, r, depth):
 
 
 def screw(x, y, floor=COVER_LOW):
-    """A flat socket-head screw sunk flush into a countersink."""
-    under_cuts.append(cylinder("sink", x, y, 0.2, floor - 1, floor + 0.012, SATIN, edge=0, verts=48))
-    head = cylinder("screw", x, y, 0.17, floor + 0.004, floor + 0.05, SCREW, edge=0.015, segments=2, verts=48)
-    socket = cylinder("socket", x, y, 0.065, floor - 1, floor + 0.035, SCREW, edge=0, verts=6)
+    """A button-head hex screw in a shallow counterbore: a thin dark gap round a domed head that stands
+    a little proud of the cover, its socket deep enough to read from across the table."""
+    under_cuts.append(cylinder("sink", x, y, 0.31, floor - 1, floor + 0.03, SATIN, edge=0, verts=48))
+    head = cylinder("screw", x, y, 0.27, floor - 0.06, floor + 0.04, SCREW, edge=0.055, segments=4, verts=48)
+    socket = cylinder("socket", x, y, 0.095, floor - 1, floor - 0.005, SCREW, edge=0, verts=6)
     subtract(head, socket)
     remember("frame", head)
 
@@ -466,54 +478,81 @@ def extrude(name, outline, z0, z1, material, edge=0.0, edge_segments=4):
     return o
 
 
-def pocket(outline, depth):
-    """A milled pocket: its walls bare milled metal; its floor dark like the pockets the keys sit in on top, or bare too."""
-    cut = extrude("pocket", outline, COVER_LOW - 1, COVER_LOW + depth, MILLED, edge=UNDER["deep"]["fillet"], edge_segments=4)
-    under_cuts.append(cut)
-
-
 def corner_feet():
     for sx in (-1, 1):
         for sy in (-1, 1):
             foot(sx * (W / 2 - FEET["inset"]), sy * (H / 2 - FEET["inset"]))
 
 
-# A unibody chassis milled out from below: an even grid of deep filleted pockets, like the pads, between straight ribs.
-# The middle is a solid island for the name; the corners stay solid under the feet.
-dp = UNDER["deep"]
-rib, wall = dp["rib"], dp["wall"]
-cols, rows = dp["grid"]
-x0, x1, y0, y1 = CX0 + wall, CX1 - wall, CY0 + wall, CY1 - wall
-cw, ch = (x1 - x0 - (cols - 1) * rib) / cols, (y1 - y0 - (rows - 1) * rib) / rows
-boss = dp["boss"]
-for c in range(cols):
-    for r in range(rows):
-        if c in boss["cols"] and r in boss["rows"]:
-            continue
-        if c in (0, cols - 1) and r in (0, rows - 1):
-            continue
-        px, py = x0 + c * (cw + rib), y0 + r * (ch + rib)
-        pocket(rounded_outline(px, py, px + cw, py + ch, dp["corner"], 10), dp["depth"])
-        lip = dp["lip"]
-        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + cw + lip, py + ch + lip, dp["corner"] + lip, 10), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
-bx0, by0 = x0 + min(boss["cols"]) * (cw + rib), y0 + min(boss["rows"]) * (ch + rib)
-bx1, by1 = x0 + (max(boss["cols"]) + 1) * (cw + rib) - rib, y0 + (max(boss["rows"]) + 1) * (ch + rib) - rib
-mx, my = (bx0 + bx1) / 2, (by0 + by1) / 2
-lip = dp["lip"]
-# The pad grid again, small: four by four little pockets in the middle.
-n, small_rib = 4, rib * 0.7
-sw, sh = (bx1 - bx0 - (n - 1) * small_rib) / n, (by1 - by0 - (n - 1) * small_rib) / n
-for c in range(n):
-    for r in range(n):
-        px, py = bx0 + c * (sw + small_rib), by0 + r * (sh + small_rib)
-        pocket(rounded_outline(px, py, px + sw, py + sh, dp["corner"] * 0.5, 8), dp["depth"] * 0.7)
-        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + sw + lip, py + sh + lip, dp["corner"] * 0.5 + lip, 8), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
-# A screw in each solid corner, inside the foot.
+# A flat machined cover held by a few purposeful screws: one in from each foot, one at the middle of each
+# side and two under the pads; a service hatch over the battery, parted from the cover by a hairline;
+# and the maker's regulatory label. The corners stay solid under the feet.
 for sx in (-1, 1):
     for sy in (-1, 1):
         screw(sx * (W / 2 - FEET["inset"] - 1.55), sy * (H / 2 - FEET["inset"] - 1.55))
+for sx, sy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+    screw(sx * (W / 2 - FEET["inset"] - 0.6), CMID + sy * (H / 2 - FEET["inset"] - 0.6) if sy else CMID)
+for sx in (-1, 1):
+    screw(sx * 4.2, CMID - 3.2)
+# The hatch: a rounded rectangle traced by a fine parting groove, with two screws of its own.
+hx0, hx1, hy0, hy1 = -8.6, -2.6, CMID + 3.4, CMID + 8.0
+
+
+def parting(outline_out, outline_in, depth):
+    """A hairline groove between two outlines of the same count, cut up into the cover: where two parts meet."""
+    mesh = bpy.data.meshes.new("parting")
+    bm = bmesh.new()
+    loops = [[bm.verts.new((x * M, y * M, z * M)) for x, y in outline] for outline, z in ((outline_out, COVER_LOW - 1), (outline_in, COVER_LOW - 1), (outline_in, COVER_LOW + depth), (outline_out, COVER_LOW + depth))]
+    n = len(outline_out)
+    for k in range(4):
+        a, b = loops[k], loops[(k + 1) % 4]
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(mesh)
+    bm.free()
+    o = bpy.data.objects.new("parting", mesh)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(POCKET)
+    return o
+
+
+under_cuts.append(parting(rounded_outline(hx0, hy0, hx1, hy1, 0.5, 8), rounded_outline(hx0 + 0.035, hy0 + 0.035, hx1 - 0.035, hy1 - 0.035, 0.465, 8), 0.05))
+for hx in (hx0 + 0.55, hx1 - 0.55):
+    screw(hx, (hy0 + hy1) / 2)
+# A finger notch at the hatch's edge, to lift it out.
+under_cuts.append(extrude("notch", rounded_outline(hx1 - 0.08, (hy0 + hy1) / 2 - 0.6, hx1 + 0.25, (hy0 + hy1) / 2 + 0.6, 0.15, 6), COVER_LOW - 1, COVER_LOW + 0.06, MILLED))
+
+
+def label(x, y, w, h):
+    """The regulatory label: a thin printed sticker on the bare metal, a barcode and lines of fine print."""
+    low = COVER_LOW - 0.006
+    remember("frame", prism("label", x - w / 2, y - h / 2, x + w / 2, y + h / 2, low, COVER_LOW + 0.002, PRINT_ON_METAL, corner=0.12, edge=0))
+    ink = []
+    # Lines of small print, as bars: the model, the serial, the ratings.
+    for k, share in enumerate((0.62, 0.8, 0.45, 0.7, 0.55)):
+        ly = y + h / 2 - 0.35 - k * 0.24
+        ink.append(prism("print", x - w / 2 + 0.3, ly - 0.04, x - w / 2 + 0.3 + (w - 0.6) * share, ly + 0.04, low - 0.003, low + 0.001, PRINT_DARK, corner=0.01, edge=0))
+    # The barcode along the bottom.
+    bx = x - w / 2 + 0.3
+    bar_rng = random.Random(3)
+    while bx < x + w / 2 - 1.3:
+        bw = bar_rng.choice((0.025, 0.025, 0.05, 0.075))
+        ink.append(prism("bar", bx, y - h / 2 + 0.25, bx + bw, y - h / 2 + 0.85, low - 0.003, low + 0.001, PRINT_DARK, corner=0.004, edge=0))
+        bx += bw + bar_rng.choice((0.025, 0.05))
+    # The marks' boxes at the bottom right.
+    for k in range(2):
+        mx = x + w / 2 - 0.5 - k * 0.55
+        ink.append(annulus("mark", mx, y - h / 2 + 0.55, 0.16, 0.2, low - 0.003, low + 0.001, PRINT_DARK, verts=32))
+    for o in ink:
+        for poly in o.data.polygons:
+            poly.use_smooth = False
+        remember("frame", o)
+
+
 # The name, small, along the front edge.
-name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, 0.3, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
+name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + UNDER["deep"]["wall"] / 2, 0.3, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
 # Its cut is filled light, so it reads on the dark metal.
 name_cut.data.materials.clear()
 name_cut.data.materials.append(PRINT_ON_METAL)
@@ -559,6 +598,25 @@ def rim_mark(words, y, down, ink):
 # Light on the front band, which faces away from the lamps; dark on the back band, which faces them.
 rim_mark("SETTINGS", LOGO_Y, down=True, ink=PRINT_ON_METAL)
 rim_mark("PORTS", TOPY + (FRAME - SHAPE["topFillet"]) / 2, down=False, ink=PRINT)
+
+
+def top_screw(x, y):
+    """A flat-head hex screw in each corner of the rim, a hair under the face in a 45° countersink:
+    the top held down the way a real one is, a bright chamfer ringing a dark head."""
+    bpy.ops.mesh.primitive_cone_add(vertices=48, radius1=0.12 * M, radius2=0.24 * M, depth=0.12 * M, location=(x * M, y * M, (RIM_Z - 0.01) * M))
+    sink = bpy.context.object
+    for poly in sink.data.polygons:
+        poly.use_smooth = False
+    subtract(frame, sink)
+    subtract(frame, cylinder("top_hole", x, y, 0.12, RIM_Z - 0.3, RIM_Z - 0.06, ALU, edge=0, verts=48))
+    head = cylinder("top_screw", x, y, 0.135, RIM_Z - 0.1, RIM_Z - 0.02, SCREW, edge=0.01, segments=2, verts=48)
+    subtract(head, cylinder("top_socket", x, y, 0.05, RIM_Z - 0.065, RIM_Z + 1, SCREW, edge=0, verts=6))
+    remember("frame", head)
+
+
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        top_screw(sx * (W / 2 - 0.55), sy * (H / 2 - 0.55))
 
 
 def signature():
@@ -804,8 +862,10 @@ for port in BACK_SPEC["ports"]:
     r = port.get("r", 0)
     group = "port-" + port["label"].lower().replace(" ", "-")
     if port["kind"] == "jack":
-        # A metal collar round a black bushing, its socket deep and dark.
-        collar = remember(group, port_disc("collar", x, r, 0.02, 0.07, NUT, edge=0.025))
+        # A hex nut on a thin washer round a black bushing, its socket deep and dark, as a panel jack is fixed.
+        washer = remember(group, port_disc("washer", x, r * 1.08, 0.02, 0.035, NUT, edge=0.008))
+        subtract(washer, port_disc("washer_hole", x, r * 0.8, 0.5, 0.5, NUT))
+        collar = remember(group, port_disc("collar", x, r * 0.98, 0.0, 0.1, NUT, edge=0.02, verts=6))
         subtract(collar, port_disc("collar_hole", x, r * 0.8, 0.5, 0.5, NUT))
         bushing = remember(group, port_disc("bushing", x, r * 0.8, 0.02, 0.045, BLACK, edge=0.012))
         subtract(bushing, port_disc("bushing_hole", x, r * 0.48, 0.6, 0.5, BLACK))
@@ -832,10 +892,21 @@ for port in BACK_SPEC["ports"]:
         slot = back_slot("usb", x, 0.9, 0.31, 0.6, 0.2, POCKET)
         slot.location.z = PORT_Z * M
         back_cuts.append(slot)
-        for part, (w, h, inward, outward, material) in {"usb_floor": (0.92, 0.33, 0.56, -0.53, POCKET), "usb_tongue": (0.64, 0.08, 0.56, -0.12, NUT)}.items():
+        # Inside, the receptacle as a real one reads: a bright drawn-steel shell lining the opening, and a
+        # black tongue in its middle with a row of contacts on its face.
+        for part, (w, h, inward, outward, material) in {"usb_floor": (0.92, 0.33, 0.56, -0.53, POCKET), "usb_shell": (0.86, 0.27, 0.5, -0.06, MILLED), "usb_tongue": (0.6, 0.07, 0.42, -0.14, BLACK)}.items():
             o = back_slot(part, x, w, h, inward, outward, material)
             o.location.z = PORT_Z * M
+            if part == "usb_shell":
+                inner = back_slot("usb_shell_in", x, 0.8, 0.21, 0.6, 0.5, MILLED)
+                inner.location.z = PORT_Z * M
+                subtract(o, inner)
             remember("port-usb", o)
+        for k in range(12):
+            pin = prism("usb_pin", -0.011, -0.037, 0.011, 0.037, -0.4, -0.17, NUT, corner=0.004, edge=0)
+            pin.rotation_euler = (math.radians(-90), 0, 0)
+            pin.location = ((x - 0.25 + k * (0.5 / 11)) * M, BACK * M, PORT_Z * M)
+            remember("port-usb", pin)
     else:
         # The power button: a soft black cap standing in a metal ring.
         ring = remember("port-power", port_disc("power_ring", x, r, 0.02, 0.06, NUT, edge=0.02))
@@ -1129,11 +1200,21 @@ remember("screen", plane)
 
 meter_cap, meter = cap(17, 0, 5, 2, name="meter")
 mx0, my0, mx1, my1, mcx, mcy = meter
-for row, dy in enumerate((0.2, -0.2)):
+# The segments sit behind one smoked window, flush with the cap like a real meter's lens: a shallow
+# pocket with crisp walls, its floor dark glass, the flat segments a hair under the face.
+METER_FLOOR = CAP_Z - 0.045
+lens = prism("meter_window", mx0 + 0.32, mcy - 0.36, mx1 - 0.32, mcy + 0.36, METER_FLOOR, CAP_Z + 1, GLASS, corner=0.1, edge=0)
+for poly in lens.data.polygons:
+    poly.use_smooth = False
+subtract(meter_cap, lens, finish=True)
+for row, dy in enumerate((0.17, -0.17)):
     for i in range(9):
         lx = mx0 + 0.55 + i * ((mx1 - mx0 - 1.1) / 8)
         name = f"led-meter-{row}-{i}"
-        remember(name, prism(name, lx - 0.15, mcy + dy - 0.09, lx + 0.15, mcy + dy + 0.09, CAP_Z - 0.02, CAP_Z + 0.015, LED, corner=0.04, edge=0))
+        seg = prism(name, lx - 0.15, mcy + dy - 0.07, lx + 0.15, mcy + dy + 0.07, METER_FLOOR - 0.01, CAP_Z - 0.015, LED, corner=0.015, edge=0)
+        for poly in seg.data.polygons:
+            poly.use_smooth = False
+        remember(name, seg)
 engrave(meter_cap, "meter", lambda z0, z1: solid_text("OUT", mx0 + 0.3, my0 + 0.22, PLATE_SIZE, z0, z1, align="LEFT"), PRINT)
 
 knob("speed", 5, 6, 4, "SPEED")
@@ -1158,7 +1239,7 @@ subtract(fad, prism("slot_cut", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, C
 remember("fader_plate", prism("slot_floor", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, CAP_Z - 0.31, CAP_Z - 0.29, POCKET, corner=0.075, edge=0))
 engrave(fad, "fader_plate", lambda z0, z1: solid_text("PAD LEVEL", fcx, fy0 + 0.4, PLATE_SIZE, z0, z1), PRINT_ON_METAL)
 for i, dx in enumerate((-0.3, 0.0, 0.3)):
-    led("fader_plate", f"led-level-{i}", fcx + dx, fy0 + 0.95, r=0.1)
+    led("fader_plate", f"led-level-{i}", fcx + dx, fy0 + 0.95, r=0.1, seat=fad)
 # The cap sits at the bottom of its travel; the app moves it up by the pad's volume.
 travel_bottom = SLOT_BOTTOM + 0.35
 remember("fader-cap", prism("fader-cap", fcx - 0.8, travel_bottom - 0.35, fcx + 0.8, travel_bottom + 0.35, CAP_Z + 0.05, CAP_Z + 0.55, SATIN, corner=0.34, edge=0.16, edge_segments=8))
@@ -1204,10 +1285,14 @@ for ri in range(4):
             poly.use_smooth = True
         scoop.scale = (3.4 * M, 3.4 * M, 3.0 * M)
         subtract(obj, scoop)
-        led(name, f"led-pad-{pad_id}", x1 - 0.36, y1 - 0.36, r=0.13)
+        # Mirrors the key letter in the other corner, clear of the cap's rounded edge so its lens sits flat.
+        led(name, f"led-pad-{pad_id}", x1 - 0.45, y1 - 0.45, r=0.11, seat=obj)
         # The computer key that plays it, small in the other top corner.
         engrave(obj, name, lambda z0, z1, k=PAD_KEYS[pad_id], x=x0 + 0.45, y=y1 - 0.45: solid_text(k, x, y, 0.26, z0, z1), PRINT_SOFT)
 
+
+# The regulatory label on the underside, right of the battery hatch.
+label(4.6, CMID + 5.7, 6.2, 3.0)
 
 # Move it all so the feet stand on the table.
 for o in list(bpy.context.scene.objects):

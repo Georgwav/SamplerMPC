@@ -196,8 +196,8 @@ impl Echo {
         for (send, out) in sent.iter().zip(output) {
             self.delay = slide_to(self.delay, self.target as f32, self.slide);
             let old = read(&self.line, self.at, self.delay);
-            for side in 0..2 {
-                self.tone[side] += (old[side] - self.tone[side]) * 0.35;
+            for (tone, old) in self.tone.iter_mut().zip(old) {
+                *tone += (old - *tone) * 0.35;
             }
             let new = [send[0] + self.tone[1] * 0.45, send[1] + self.tone[0] * 0.45];
             self.quiet = if new[0].abs().max(new[1].abs()) > AUDIBLE {

@@ -321,7 +321,13 @@ impl Out {
                 let mut sender = Sending::new(status, rate);
                 loop {
                     let mut wrote = Vec::new();
-                    match orders.recv_timeout(Duration::from_micros(500)) {
+                    // Wakes often only while there is a clock or a note to send on time.
+                    let wait = if sender.busy() {
+                        Duration::from_micros(500)
+                    } else {
+                        Duration::from_millis(10)
+                    };
+                    match orders.recv_timeout(wait) {
                         Ok(Order::To(to)) => {
                             sender.all_off(Instant::now(), &mut |bytes| wrote.push(bytes.to_vec()));
                             for bytes in wrote.drain(..) {
@@ -334,7 +340,14 @@ impl Out {
                             wrote.push(bytes.to_vec())
                         }),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                        // The app quit: nothing is left sounding on the other end.
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            sender.all_off(Instant::now(), &mut |bytes| wrote.push(bytes.to_vec()));
+                            for bytes in wrote {
+                                write(&target, &port_to, &bytes);
+                            }
+                            return;
+                        }
                     }
                     sender.step(Instant::now(), &mut |bytes| wrote.push(bytes.to_vec()));
                     for bytes in wrote {
@@ -448,6 +461,16 @@ impl Sending {
             }
             Order::To(_) => {}
         }
+    }
+
+    /// Something must go out on time soon: the clock, or a note's end.
+    fn busy(&self) -> bool {
+        self.playing
+            || !self.sounding.is_empty()
+            || self
+                .status
+                .as_ref()
+                .is_some_and(|status| status.playing.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn all_off(&mut self, _: Instant, out: &mut impl FnMut(&[u8])) {

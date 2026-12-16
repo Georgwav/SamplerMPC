@@ -448,7 +448,7 @@ impl Desk {
             Action::Quit => events.exit(),
             Action::Press(key) => {
                 let now = self.now();
-                self.stage.press(Control::Key(key), true, now);
+                self.hold(Control::Key(key), true);
                 self.stage.press(Control::Key(key), false, now);
                 self.app.press(key);
             }
@@ -456,6 +456,19 @@ impl Desk {
         if let Some(bar) = &self.bar {
             bar.list(&self.app.projects());
         }
+    }
+
+    /// A control goes down or comes back up, and clicks as it does: a key or SELECT's push
+    /// on the way down and up, a pad as it comes back (its hit is the sound going down).
+    fn hold(&mut self, control: Control, down: bool) {
+        self.stage.press(control, down, self.now());
+        let sound = match (control, down) {
+            (Control::Key(_) | Control::Knob(SELECT), true) => Sound::KeyDown,
+            (Control::Key(_) | Control::Knob(SELECT), false) => Sound::KeyUp,
+            (Control::Pad(_), false) => Sound::PadUp,
+            _ => return,
+        };
+        self.app.touch(sound);
     }
 
     fn now(&self) -> f64 {
@@ -751,7 +764,7 @@ impl Desk {
             .is_some_and(|(last, at)| last == control && at.elapsed() < DOUBLE_CLICK);
         self.last_click = Some((control, Instant::now()));
         self.pressed = Some(control);
-        self.stage.press(control, true, self.now());
+        self.hold(control, true);
         match control {
             Control::Key(key) => self.app.press(key),
             // Higher up on the pad is harder.
@@ -972,7 +985,7 @@ impl Desk {
         let Some(control) = self.pressed.take() else {
             return;
         };
-        self.stage.press(control, false, self.now());
+        self.hold(control, false);
         if let Control::Pad(pad) = control {
             self.app.release_pad(pad);
         }
@@ -1106,7 +1119,7 @@ impl Desk {
         }
         if let Some(pad) = keys::pad(code) {
             if !event.repeat {
-                self.stage.press(Control::Pad(pad), down, self.now());
+                self.hold(Control::Pad(pad), down);
                 if down {
                     self.app
                         .press_pad(pad, keys::velocity(self.modifiers.alt_key()))
@@ -1126,7 +1139,7 @@ impl Desk {
             return self.knob_key(code, down, event.repeat);
         };
         if !event.repeat {
-            self.stage.press(Control::Key(key), down, self.now());
+            self.hold(Control::Key(key), down);
             if down {
                 self.app.press(key);
             }
@@ -1168,6 +1181,8 @@ impl Desk {
         };
         if self.app.typed_tempo().is_some() {
             return match typed {
+                // A pad held when typing began still lets go.
+                Some(TypeKey::Digit(_)) if !down => false,
                 Some(key) => {
                     if down {
                         self.app.type_tempo(key);
@@ -1177,7 +1192,7 @@ impl Desk {
                 // SHIFT and the like don't end typing; any other key sets what was typed, then works as usual.
                 None if is_modifier(code) => false,
                 None => {
-                    self.app.finish_typing_tempo();
+                    self.app.leave_typing_tempo();
                     false
                 }
             };
@@ -1185,18 +1200,11 @@ impl Desk {
         if self.app.os.is_some() || self.app.screen != Screen::Tempo {
             return false;
         }
+        // Number keys stay pads and knobs here: SELECT (Enter) starts typing the BPM.
         let by = match code {
             KeyCode::ArrowUp | KeyCode::ArrowRight => 1,
             KeyCode::ArrowDown | KeyCode::ArrowLeft => -1,
-            code => {
-                // A number on the Tempo page starts typing the BPM.
-                let Some(digit) = digit(code).filter(|_| down) else {
-                    return false;
-                };
-                self.app.start_typing_tempo();
-                self.app.type_tempo(TypeKey::Digit(digit));
-                return true;
-            }
+            _ => return false,
         };
         if down {
             self.app.step_tempo(by, self.modifiers.shift_key());
@@ -1211,7 +1219,7 @@ impl Desk {
             KeyCode::Minus if down => self.app.set_volume(self.app.volume - 0.05),
             KeyCode::Equal if down => self.app.set_volume(self.app.volume + 0.05),
             KeyCode::Enter if !again => {
-                self.stage.press(Control::Knob(SELECT), down, self.now());
+                self.hold(Control::Knob(SELECT), down);
                 if down && self.app.push_select() {
                     self.choose_file();
                 }

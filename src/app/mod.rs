@@ -663,6 +663,7 @@ impl App {
                 pick: pad.pick,
                 mode: pad.mode,
                 choke: pad.choke,
+                snap: pad.snap,
                 level: if pad.mute || self.solo.is_some_and(|solo| solo != index) {
                     0.0
                 } else {

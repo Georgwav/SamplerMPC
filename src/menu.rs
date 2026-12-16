@@ -109,6 +109,7 @@ fn keys_menu() -> muda::Result<Submenu> {
         )))?;
     }
     for line in [
+        "Soft hit: hold Option with a pad key    [Option]",
         "Shift    [Shift]",
         "Undo    [Cmd Z]",
         "Knobs 1, 2, 3 down and up    [5 6, 7 8, 9 0]",

@@ -76,6 +76,8 @@ pub struct View {
     pub pads: Vec<PadCell>,
     /// The selected pad, if it is in this bank.
     pub pad: Option<usize>,
+    /// Which of the eight banks have a sound on any pad.
+    pub banks: [bool; 8],
     pub chosen: Chosen,
     pub grid: Grid,
     pub sample: Option<Sample>,
@@ -491,6 +493,22 @@ impl Ui {
         let ink = self.face(rect, on);
         self.label(words, rect, 15.0, ink);
         self.hit(rect, spot);
+    }
+
+    /// A bank key: its letter, with a dot under it when the bank has sounds,
+    /// so you can see where your sounds are without opening every bank.
+    fn bank_key(&mut self, rect: [f32; 4], bank: usize, view: &View) {
+        let on = bank == view.bank;
+        let ink = self.face(rect, on);
+        let name = char::from(b'A' + bank as u8).to_string();
+        let [x, y, w, h] = rect;
+        let used = view.banks.get(bank).copied().unwrap_or(false);
+        let lift = if used { 3.0 } else { 0.0 };
+        self.label(&name, [x, y - lift, w, h], 15.0, ink);
+        if used {
+            self.fill([x + w / 2.0 - 2.5, y + h - 9.0, 5.0, 5.0], 2.5, ink);
+        }
+        self.hit(rect, Spot::Bank(bank));
     }
 
     /// Draws a key's face and gives back the colour for what goes on it.

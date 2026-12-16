@@ -291,8 +291,7 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
             let each = ((end - left) / 8.0 - 4.0).clamp(16.0, KEY);
             for bank in 0..8 {
                 let rect = [left + bank as f32 * (each + 4.0), top, each, KEY];
-                let name = char::from(b'A' + bank as u8).to_string();
-                ui.button(rect, &name, bank == view.bank, Spot::Bank(bank));
+                ui.bank_key(rect, bank, view);
             }
         }
     }

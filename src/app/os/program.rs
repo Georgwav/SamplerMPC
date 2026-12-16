@@ -16,6 +16,8 @@ const ARPS: [(Arp, &str); 4] = [
 ];
 const CHORD_NAMES: [&str; 4] = ["Single", "Chord", "Rich", "Power"];
 const GROUPS: [&str; 9] = ["Off", "1", "2", "3", "4", "5", "6", "7", "8"];
+/// When a pad played by hand starts while the sequence plays.
+const STARTS: [&str; 2] = ["At once", "On the beat"];
 
 fn choose(name: &str, names: &[&str], at: usize) -> Control {
     let at = at.min(names.len() - 1);
@@ -74,6 +76,11 @@ impl App {
                     .collect(),
             })
             .collect();
+        if let Some(play) = cards.first_mut() {
+            let mut start = choose("Start", &STARTS, usize::from(pad.snap));
+            start.live = live;
+            play.controls.push(start);
+        }
         let scales: Vec<&str> = std::iter::once("Off")
             .chain(SCALES.iter().map(|(name, _)| *name))
             .collect();
@@ -119,6 +126,11 @@ impl App {
         if card < PAD_PAGES.len() {
             if self.selection.layer_of(&self.project).is_none() {
                 self.say("Put a sound on this pad first, in Sounds");
+                return;
+            }
+            if (card, index) == (0, 3) {
+                let snap = share > 0.5;
+                self.edit_pad("start", |pad| pad.snap = snap);
                 return;
             }
             self.set_pad_dial_at(card, index, share);
@@ -194,8 +206,10 @@ mod tests {
         let cards = app.os_cards();
         assert_eq!(cards.len(), PAD_PAGES.len() + 2);
         assert_eq!(cards[PAD_PAGES.len()].controls.len(), 4);
+        // Play also says when a pad starts; the rest are the device's three knobs.
+        assert_eq!(cards[0].controls.len(), 4);
         assert!(
-            cards
+            cards[1..]
                 .iter()
                 .filter(|card| card.name != "Notes")
                 .all(|card| card.controls.len() == 3)

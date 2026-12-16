@@ -224,7 +224,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Copy => "COPY: press a pad to copy the selected pad to it",
             Key::Click => "METRONOME: a click while you record",
         },
-        Control::Pad(_) => "A pad. Higher up plays harder",
+        Control::Pad(_) => "A pad. Higher up plays harder. Option with its key: a soft hit",
         Control::Knob(VOLUME) => "VOLUME: how loud everything is",
         Control::Knob(SELECT) => "SELECT: turn to move, push to choose",
         Control::Knob(GAIN) => "REC GAIN: how loud the input records",

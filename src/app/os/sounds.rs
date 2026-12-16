@@ -42,6 +42,8 @@ pub(in crate::app) struct Browse {
     hear: Option<SoundId>,
     /// Which order the list is in: a row of `SORTS`.
     sort: usize,
+    /// The sound being heard, since when, how long it plays and how long it is.
+    heard: Option<(SoundId, std::time::Instant, f32, f32)>,
 }
 
 /// The orders the list can be in.
@@ -108,6 +110,27 @@ impl App {
             })
             .collect();
         self.send(Command::Preview(Arc::new(Clip(clip))));
+        let whole = audio.frames.len() as f32 / audio.rate as f32;
+        let plays = frames.len() as f32 / audio.rate as f32;
+        self.browse.heard = Some((id, std::time::Instant::now(), plays, whole));
+    }
+
+    /// Stops a sound being heard.
+    fn stop_hearing(&mut self) {
+        self.browse.heard = None;
+        self.send(Command::Preview(Arc::new(Clip(Vec::new()))));
+    }
+
+    /// How far through the sound being heard it is, while it is.
+    fn hearing(&self) -> Option<(SoundId, f32)> {
+        let (id, since, plays, whole) = self.browse.heard?;
+        let gone = since.elapsed().as_secs_f32();
+        (gone < plays).then(|| (id, gone / whole.max(0.001)))
+    }
+
+    /// A sound is being heard on the Sounds tab, so its playhead has to move.
+    pub(in crate::app) fn previewing(&self) -> bool {
+        self.os == Some(Tab::Sounds) && self.hearing().is_some()
     }
 
     /// A sound has been read: hear it if it was asked for.
@@ -199,7 +222,19 @@ impl App {
         ];
         about.extend(sound.bpm.map(|bpm| format!("{bpm:.0} BPM")));
         about.extend(sound.key.clone());
+        // Tempo and key take a moment: say so, so their absence is not a surprise.
+        if self.analysing.contains(&id) {
+            about.push("finding tempo and key".to_owned());
+        }
         browser.about = about.join("  ·  ");
+        browser.hearing = self
+            .hearing()
+            .filter(|(heard, _)| *heard == id)
+            .map(|(_, share)| share);
+        browser.cut = seconds > HEAR_SECONDS as f64;
+        if browser.cut {
+            browser.about += "  ·  Hear plays the first 20 s";
+        }
         let split = self
             .splitting
             .as_ref()
@@ -231,11 +266,11 @@ impl App {
                 let last = self.browse_ids().len().saturating_sub(1) as i32;
                 self.browse.from = (self.browse.from as i32 + by).clamp(0, last.max(0)) as usize;
             }
-            Spot::Hear if first => {
-                if let Some(id) = self.browse_chosen() {
-                    self.hear_sound(id);
-                }
-            }
+            Spot::Hear if first => match (self.browse_chosen(), self.hearing()) {
+                (Some(id), Some((heard, _))) if heard == id => self.stop_hearing(),
+                (Some(id), _) => self.hear_sound(id),
+                _ => {}
+            },
             Spot::Place if first => {
                 if let Some(id) = self.browse_chosen()
                     && self.place(id)
@@ -430,5 +465,27 @@ mod tests {
         app.undo(true);
         assert!(app.project.sounds.contains_key(&id));
         assert_eq!(on_pads(&app), before);
+    }
+
+    #[test]
+    fn hear_turns_into_stop_while_it_plays() {
+        let mut app = app();
+        app.os = Some(Tab::Sounds);
+        let id = app.browse_chosen().unwrap();
+        // Hear as soon as it is read.
+        app.hear_sound(id);
+        for _ in 0..500 {
+            if app.audio.contains_key(&id) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.tick();
+        }
+        app.hear_sound(id);
+        assert!(app.os_browser().hearing.is_some());
+        assert!(app.previewing());
+        let hear = find_on(&mut app, Tab::Sounds, |spot| *spot == Spot::Hear);
+        app.os_press(hear, middle(hear));
+        assert!(app.os_browser().hearing.is_none());
     }
 }

@@ -309,6 +309,7 @@ impl App {
         let mut id = SoundId(0);
         self.edit("add", |project, _| id = project.add_sound(sound));
         self.audio.insert(id, Arc::clone(&added.audio));
+        self.analysing.insert(id);
         self.worker.send(Job::Analyse {
             sound: id,
             audio: Arc::clone(&added.audio),
@@ -318,6 +319,7 @@ impl App {
 
     /// Tempo and key arrive a moment after the sound; they are no step of undo.
     pub(super) fn analysed(&mut self, id: SoundId, bpm: Option<f64>, key: Option<String>) {
+        self.analysing.remove(&id);
         for project in self.past.iter_mut().chain([&mut self.project]) {
             if let Some(sound) = project.sounds.get_mut(&id) {
                 (sound.bpm, sound.key) = (bpm, key.clone());

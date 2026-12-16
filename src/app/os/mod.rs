@@ -211,6 +211,8 @@ impl App {
             },
             export: self.os_export(),
             project: self.os_project(),
+            project_name: self.project.name.clone(),
+            saved: self.unsaved.is_none(),
         }
     }
 

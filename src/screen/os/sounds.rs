@@ -37,6 +37,10 @@ pub struct Browser {
     pub sort: &'static str,
     /// The chosen sound's new name, while it is typed.
     pub renaming: Option<String>,
+    /// How far through the chosen sound it is, while it is heard.
+    pub hearing: Option<f32>,
+    /// Hear plays only the start of the chosen sound.
+    pub cut: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -158,7 +162,13 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
         let detail = if row.missing {
             "Missing".to_owned()
         } else {
-            format!("{}  {:.1} s", row.kind, row.seconds)
+            let seconds = row.seconds;
+            if seconds >= 60.0 {
+                let (minutes, rest) = ((seconds / 60.0) as u32, seconds as u32 % 60);
+                format!("{}  {minutes}:{rest:02}", row.kind)
+            } else {
+                format!("{}  {seconds:.1} s", row.kind)
+            }
         };
         // A missing file reads in the accent, so it stands out in a long list.
         let dim = if row.missing && !on {
@@ -369,6 +379,15 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
             ui.inks.line,
         ),
     }
+    // The playhead, while it is heard; and where Hear stops, if it stops before the end.
+    if let (Some(share), true) = (browser.hearing, live) {
+        let at = ax + 10.0 + (about_w - 20.0) * share.clamp(0.0, 1.0);
+        ui.fill(
+            [at - 1.0, wave[1] + 8.0, 2.0, wave[3] - 16.0],
+            1.0,
+            ui.inks.accent,
+        );
+    }
     if live {
         ui.hit(wave, Spot::Hear);
     }
@@ -377,10 +396,17 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
     // Hear: a play mark and the word, like the play key.
     let hear = [ax, by, half, KEY];
     if live {
-        let ink = ui.face(hear, false);
-        play_mark(ui, ax + half / 2.0 - 26.0, by + KEY / 2.0, 6.0, ink);
+        let hearing = browser.hearing.is_some();
+        let ink = ui.face(hear, hearing);
+        let (cx, cy) = (ax + half / 2.0 - 26.0, by + KEY / 2.0);
+        if hearing {
+            // The stop key's square while it plays.
+            ui.fill([cx - 5.5, cy - 5.5, 11.0, 11.0], 2.0, ink);
+        } else {
+            play_mark(ui, cx, cy, 6.0, ink);
+        }
         ui.text(
-            "Hear",
+            if hearing { "Stop" } else { "Hear" },
             ax + half / 2.0 - 14.0,
             by + KEY / 2.0 + 5.4,
             15.0,

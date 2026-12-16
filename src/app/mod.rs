@@ -213,6 +213,8 @@ pub struct App {
     text: Option<(Field, String)>,
     /// The project sheet, while it is open: whether Move to Trash has been pressed once.
     project_sheet: Option<bool>,
+    /// Sounds whose tempo and key are still being found.
+    analysing: HashSet<SoundId>,
     /// What the Sounds tab is filtered by.
     search: String,
     /// The export sheet and what it is set to.
@@ -365,6 +367,7 @@ impl App {
             export_choice: os::ExportChoice::default(),
             text: None,
             search: String::new(),
+            analysing: HashSet::new(),
             project_sheet: None,
             clips: HashMap::new(),
             asked: HashSet::new(),
@@ -519,6 +522,7 @@ impl App {
             || !self.flashes.is_empty()
             || self.take.is_some()
             || self.exporting()
+            || self.previewing()
     }
 
     /// When to look again even if nothing happens.

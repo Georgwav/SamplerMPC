@@ -100,7 +100,11 @@ pub(super) fn sheet(ui: &mut Ui, view: &ProjectView, wide: f32, tall: f32) {
     } else {
         ui.button(
             trash,
-            "Move to Trash",
+            if cfg!(windows) {
+                "Move to Recycle Bin"
+            } else {
+                "Move to Trash"
+            },
             false,
             Spot::Project(ProjectSpot::Trash),
         );

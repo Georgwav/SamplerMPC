@@ -259,11 +259,7 @@ impl App {
 
 /// A folder as people read it: from the home folder on.
 fn short(folder: &std::path::Path) -> String {
-    let home = std::env::home_dir().unwrap_or_default();
-    match folder.strip_prefix(&home) {
-        Ok(inside) if !home.as_os_str().is_empty() => format!("~/{}", inside.to_string_lossy()),
-        _ => folder.to_string_lossy().into_owned(),
-    }
+    crate::platform::short(folder)
 }
 
 #[cfg(test)]

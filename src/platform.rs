@@ -48,7 +48,9 @@ fn xdg_user_dir(name: &str) -> Option<PathBuf> {
         .unwrap_or_else(|| home().join(".config"));
     let text = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
     let key = format!("XDG_{name}_DIR=");
-    let line = text.lines().find_map(|line| line.trim().strip_prefix(&key))?;
+    let line = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&key))?;
     let value = line.trim().trim_matches('"');
     let path = match value.strip_prefix("$HOME") {
         Some(rest) => home().join(rest.trim_start_matches('/')),
@@ -141,7 +143,11 @@ pub fn curl() -> Command {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         let curl = system.join(r"System32\curl.exe");
-        quiet(if curl.exists() { curl } else { "curl.exe".into() })
+        quiet(if curl.exists() {
+            curl
+        } else {
+            "curl.exe".into()
+        })
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -159,7 +165,11 @@ pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
 };
 
 /// What the place for thrown-away things is called.
-pub const TRASH: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+pub const TRASH: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
 
 /// The key held for menu commands such as undo: Cmd on a Mac, Ctrl elsewhere.
 pub const COMMAND: &str = if cfg!(target_os = "macos") {

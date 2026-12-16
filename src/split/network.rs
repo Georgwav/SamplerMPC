@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
 use ort::ep::coreml::{ComputeUnits, ModelFormat};
 use ort::session::Session;
 use ort::value::Tensor;
@@ -31,14 +32,15 @@ impl Network {
     pub fn open(folder: &Path) -> Result<Self, String> {
         let cache = folder.join("compiled");
         let open = || -> ort::Result<Session> {
-            Session::builder()?
-                .with_execution_providers([ort::ep::CoreML::default()
-                    .with_model_format(ModelFormat::MLProgram)
-                    .with_static_input_shapes(true)
-                    .with_compute_units(ComputeUnits::CPUAndGPU)
-                    .with_model_cache_dir(cache.display())
-                    .build()])?
-                .commit_from_file(folder.join("graph.onnx"))
+            let builder = Session::builder()?;
+            #[cfg(target_os = "macos")]
+            let builder = builder.with_execution_providers([ort::ep::CoreML::default()
+                .with_model_format(ModelFormat::MLProgram)
+                .with_static_input_shapes(true)
+                .with_compute_units(ComputeUnits::CPUAndGPU)
+                .with_model_cache_dir(cache.display())
+                .build()])?;
+            { builder }.commit_from_file(folder.join("graph.onnx"))
         };
         std::fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
         let session = open().map_err(|error| format!("The splitter can't start: {error}"))?;

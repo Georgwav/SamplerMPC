@@ -483,9 +483,10 @@ impl Wire {
             use midir::ext::VirtualOutput;
             output.create_virtual(NAME).ok()
         };
+        // Windows has no virtual ports: there, Apps sends nowhere.
         #[cfg(not(unix))]
         let apps = {
-            drop(output);
+            let _ = output;
             None
         };
         Some(Self {

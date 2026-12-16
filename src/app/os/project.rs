@@ -31,13 +31,7 @@ impl App {
             sounds: self.project.sounds.len(),
             folder: {
                 // "~/Music/SamplerMPC/Beat", as the Finder would say it.
-                let home = std::env::home_dir().unwrap_or_default();
-                match self.folder.strip_prefix(&home) {
-                    Ok(inside) if !home.as_os_str().is_empty() => {
-                        format!("~/{}", inside.to_string_lossy())
-                    }
-                    _ => self.folder.to_string_lossy().into_owned(),
-                }
+                crate::platform::short(&self.folder)
             },
         })
     }

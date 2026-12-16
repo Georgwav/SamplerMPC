@@ -725,7 +725,7 @@ impl App {
             "in-l" | "in-r" => format!("IN  {}", name(host.default_input_device())),
             "midi-in" | "midi-out" | "sync" => return self.midi_port(port),
             "usb" => {
-                let _ = std::process::Command::new("open").arg(&self.folder).spawn();
+                crate::platform::open(&self.folder);
                 "Project folder opened".to_owned()
             }
             _ => return,
@@ -1243,8 +1243,9 @@ impl App {
             });
             return self.say(match (zip, paths.first()) {
                 (Some(zip), _) => format!(
-                    "Open {} in the Finder first, then drop its folder here",
-                    name(zip)
+                    "Open {} in the {} first, then drop its folder here",
+                    name(zip),
+                    crate::platform::FILE_MANAGER
                 ),
                 (None, Some(path)) if path.is_dir() => format!("No sounds in {}", name(path)),
                 (None, Some(path)) => format!("{} is not a sound file", name(path)),

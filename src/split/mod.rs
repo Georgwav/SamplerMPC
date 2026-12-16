@@ -196,7 +196,13 @@ mod tests {
     fn a_copy_that_dies_is_reported() {
         let (send, news) = channel();
         let nowhere = Path::new("/nowhere");
-        let split = Split::start(Path::new("/usr/bin/true"), nowhere, nowhere, move |one| {
+        // A program that ends at once without a word.
+        let quick = if cfg!(windows) {
+            r"C:\Windows\System32\whoami.exe"
+        } else {
+            "/usr/bin/true"
+        };
+        let split = Split::start(Path::new(quick), nowhere, nowhere, move |one| {
             let _ = send.send(one);
         });
         assert!(matches!(news.recv().unwrap(), News::Failed(_)));

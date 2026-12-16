@@ -49,6 +49,7 @@ impl App {
                 self.edit_pad("mode", |pad| pad.mode = mode);
             }
             Spot::Mute => self.edit_pad("mute", |pad| pad.mute = !pad.mute),
+            Spot::ClearPad => self.clear_pad(self.selection.pad),
             _ => return false,
         }
         true

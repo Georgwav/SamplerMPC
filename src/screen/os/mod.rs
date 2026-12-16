@@ -183,6 +183,8 @@ pub struct PadCell {
     pub plays: Option<String>,
     /// With 16 Levels on, how hard it plays, 0 to 1.
     pub level: Option<f32>,
+    /// While COPY, MUTE, SOLO, ERASE or CLEAR PAD has the pads: what a press on this one does.
+    pub does: Option<String>,
 }
 
 /// The selected pad's main values.
@@ -259,6 +261,8 @@ pub enum Spot {
     /// How the selected pad plays: once, while held, or looped.
     Mode(usize),
     Mute,
+    /// Takes the selected pad's sound off, as CLEAR PAD does.
+    ClearPad,
     /// A pad's name in the grid: plays and picks it.
     Row(usize),
     Value(Value),
@@ -1168,6 +1172,7 @@ mod tests {
                 lit: if index == 6 { 1.0 } else { 0.0 },
                 plays: None,
                 level: None,
+                does: None,
             })
             .collect();
         View {

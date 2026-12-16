@@ -171,6 +171,17 @@ impl App {
             Spot::Cells { .. } => {
                 if let Some((row, step)) = hit.cell(x, y) {
                     let (pad, tune) = self.cell_at(row);
+                    // ERASE on: a cell with a hit loses it, as a lit step does on the device,
+                    // and a drag goes on erasing. Nothing is added.
+                    if self.erase && !self.clearing {
+                        self.select(pad);
+                        if self.has_hit(pad, step, tune) {
+                            self.set_hit(pad, step, tune, false);
+                            self.say("Hit erased. ERASE again: off");
+                        }
+                        self.os_paint = Some(false);
+                        return true;
+                    }
                     // In the piano roll a note is drawn by dragging right, and pressing
                     // where it runs on drags its end.
                     if let Some(tune) = tune

@@ -19,7 +19,7 @@ pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
 
-use super::{App, Key, Recording, Screen};
+use super::{App, Key, PadRole, Recording, Screen};
 use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
 use crate::screen::os::{
@@ -89,17 +89,20 @@ impl App {
         let pads = self.pads().to_vec();
         let chosen_pad = self.pad().cloned().unwrap_or_default();
         let chosen_name = self.name();
+        let role = self.pad_role();
         let cells = (first..first + PADS_PER_BANK)
             .map(|index| {
                 let key = index - first;
                 // Notes and 16 Levels: every pad plays the selected sound, its own way.
-                let plays = match self.scale {
-                    Some(scale) => Some((crate::app::note_name(self.pad_note(scale, key)), None)),
-                    None if self.levels => {
+                let plays = match role {
+                    PadRole::Notes(scale) => {
+                        Some((crate::app::note_name(self.pad_note(scale, key)), None))
+                    }
+                    PadRole::Levels => {
                         let (_, name, fill) = self.levels_of.play(key, 100);
                         Some((name, Some(fill)))
                     }
-                    None => None,
+                    _ => None,
                 };
                 if let Some((plays, level)) = plays {
                     return PadCell {
@@ -114,6 +117,7 @@ impl App {
                         },
                         plays: Some(plays),
                         level,
+                        does: None,
                     };
                 }
                 let pad = pads.get(index).cloned().unwrap_or_default();
@@ -133,6 +137,7 @@ impl App {
                     lit,
                     plays: None,
                     level: None,
+                    does: self.pad_does(role, index),
                 }
             })
             .collect();
@@ -353,9 +358,7 @@ impl App {
                 }
             }),
             // The selected pad moves along, as with the BANK key.
-            Spot::Bank(bank) => {
-                self.select(bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK)
-            }
+            Spot::Bank(bank) => self.to_bank(bank),
             // Higher up on a pad is harder, as on the device.
             Spot::Pad(pad) | Spot::Row(pad) => {
                 let velocity = crate::screen::os::pad_velocity(hit.up(y));

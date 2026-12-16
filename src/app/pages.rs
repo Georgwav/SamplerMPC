@@ -332,14 +332,8 @@ impl App {
                 .record_progress()
                 .map(|(_, words)| format!("{words}. It stops by itself"))
                 .unwrap_or_default(),
-            _ if self.copy => format!("Press a pad to copy {} to it", self.name()),
-            _ if self.soloing => "Press pads to hear only those".into(),
-            _ if self.mute => "Press the pads to mute".into(),
-            _ if self.erase && self.shift => "Press a pad to clear its sound".into(),
-            _ if self.erase && self.screen == Screen::Sounds => {
-                "Push SELECT on a sound to remove it, or press a pad to erase its hits".into()
-            }
-            _ if self.erase => "Press a pad to erase its hits".into(),
+            // A key that took the pads over: the hint says what a press does, as the banner.
+            _ if let Some(words) = self.pad_hint() => words,
             _ => hint.into(),
         };
         let bank = bank_letter(self.selection.pad / PADS_PER_BANK);

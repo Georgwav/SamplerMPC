@@ -244,36 +244,41 @@ impl App {
         match (notes, index) {
             (true, 0) => {
                 let at = choice(share, SCALES.len() + 1);
+                if let Some(scale) = at.checked_sub(1) {
+                    self.kept_scale = scale;
+                    self.notes_on();
+                }
                 self.scale = at.checked_sub(1);
-                self.levels = false;
             }
             (true, 1) => {
                 self.root = choice(share, ROOTS.len());
-                self.scale = self.scale.or(Some(0));
-                self.levels = false;
+                self.notes_on();
             }
             (true, 2) => {
                 self.chords = choice(share, CHORDS.len());
                 if self.chords > 0 {
-                    self.scale = self.scale.or(Some(0));
-                    self.levels = false;
+                    self.notes_on();
                 }
             }
             (true, 3) => self.arp = ARPS[choice(share, ARPS.len())].0,
             (true, 4) => {
                 self.octave = choice(share, OCTAVES.len()) as i8 - 2;
-                self.scale = self.scale.or(Some(0));
-                self.levels = false;
+                self.notes_on();
             }
             // Choosing what the levels change turns them on, so it is heard at once.
             (true, _) => {
                 self.levels_of = LevelsOf::ALL[choice(share, LevelsOf::ALL.len())];
-                self.levels = true;
-                self.scale = None;
-                self.full = false;
+                let off = self.levels_on();
+                if !off.is_empty() {
+                    self.say(format!("16 Levels are on{off}"));
+                }
             }
             (false, 0) => {
                 self.repeat = choice(share, REPEATS.len() + 1).checked_sub(1);
+                // Rate Off is REPEAT off: what the latch kept going stops too.
+                if self.repeat.is_none() {
+                    self.set_latch(false);
+                }
                 self.send_pattern();
             }
             (false, 1) => self.grid = TIMINGS[choice(share, TIMINGS.len())].1,

@@ -4,7 +4,7 @@ use super::*;
 use crate::app::TIMINGS;
 use crate::project::model::PPQ;
 use crate::project::model::{Event, Sequence};
-use crate::screen::os::{Grid, GridTool, Keys};
+use crate::screen::os::{Grid, GridTool, Keys, lane_level};
 
 /// Keys of the piano roll the grid shows at once.
 pub(super) const KEYS: i8 = 16;
@@ -203,7 +203,9 @@ impl App {
             }
             Spot::Octave(by) => {
                 self.os_notes = self.os_notes.map(|low| {
-                    (i32::from(low) + by * 12).clamp(LOWEST, HIGHEST - i32::from(KEYS)) as i8
+                    // Whole octaves only, so the keys always start on a C.
+                    let top = (HIGHEST - i32::from(KEYS)).div_euclid(12) * 12;
+                    (i32::from(low) + by * 12).clamp(LOWEST, top) as i8
                 });
             }
             Spot::Key(row) => {
@@ -343,7 +345,7 @@ impl App {
     /// The lane under the pointer: how hard, how likely or how many times the selected pad
     /// plays on that step.
     fn set_lane(&mut self, hit: Hit, x: f32, y: f32) {
-        let up = hit.up(y);
+        let up = lane_level(hit.rect, y);
         match self.os_lane {
             1 => {
                 let chance = (up * 100.0).round().clamp(1.0, 100.0) as u8;
@@ -387,7 +389,7 @@ impl App {
         let Some((_, step)) = hit.cell(x, y) else {
             return;
         };
-        let velocity = (hit.up(y) * 126.0).round() as u8 + 1;
+        let velocity = (lane_level(hit.rect, y) * 126.0).round() as u8 + 1;
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
         // In the piano roll, only the notes shown.
         let notes = self.os_notes;

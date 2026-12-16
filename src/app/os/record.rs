@@ -70,7 +70,8 @@ impl App {
 
     /// The Starts slider: from at once, at the left, to only a loud sound.
     pub(super) fn set_threshold(&mut self, share: f64) {
-        self.threshold = (QUIETEST * (1.0 - share as f32)).round();
+        // Plus zero, so the top reads "0 dB", not "-0 dB".
+        self.threshold = (QUIETEST * (1.0 - share as f32)).round() + 0.0;
         self.changed = true;
     }
 }

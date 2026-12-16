@@ -24,7 +24,7 @@ mod song;
 mod sounds;
 
 pub use export::{ExportSpot, ExportView};
-pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_words};
+pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_level, lane_words};
 pub use main::pad_velocity;
 pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
@@ -131,7 +131,7 @@ pub struct View {
     pub project: Option<ProjectView>,
     /// The open project's name, and whether all of it is saved.
     pub project_name: String,
-    pub saved: bool,
+    pub saved: &'static str,
 }
 
 /// One value on a card, set by dragging along it.
@@ -870,8 +870,7 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
     );
     // The project, and that it is saved: everything saves by itself, and this says so.
     if !view.project_name.is_empty() {
-        let state = if view.saved { "Saved" } else { "Saving" };
-        let words = format!("{}  ·  {state}", view.project_name);
+        let words = format!("{}  ·  {}", view.project_name, view.saved);
         let x = wide - EDGE - pad_w - 28.0;
         ui.text(&words, x, base, 13.0, ui.inks.dim, 1.0, wide * 0.18);
     }

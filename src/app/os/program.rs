@@ -117,6 +117,11 @@ impl App {
                 choose("Repeat", &repeats, self.repeat.map_or(0, |at| at + 1)),
                 choose("Snap", &snaps, snap),
                 choose("Metronome", &["Off", "On"], usize::from(self.click)),
+                choose(
+                    "Let go",
+                    &["Repeat stops", "Keeps going"],
+                    usize::from(self.latch),
+                ),
             ],
         });
         cards
@@ -161,10 +166,11 @@ impl App {
                 self.send_pattern();
             }
             (false, 1) => self.grid = TIMINGS[choice(share, TIMINGS.len())].1,
-            (false, _) => {
+            (false, 2) => {
                 self.click = share > 0.5;
                 self.send_pattern();
             }
+            (false, _) => self.set_latch(share > 0.5),
         }
         self.send(Command::Arp(self.arpeggio()));
         self.changed = true;
@@ -211,7 +217,7 @@ mod tests {
         assert!(
             cards[1..]
                 .iter()
-                .filter(|card| card.name != "Notes")
+                .filter(|card| card.name != "Notes" && card.name != "Timing")
                 .all(|card| card.controls.len() == 3)
         );
         assert!(cards[..PAD_PAGES.len()].iter().all(|card| !card.shared));

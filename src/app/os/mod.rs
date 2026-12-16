@@ -350,6 +350,28 @@ mod tests {
     }
 
     #[test]
+    fn shift_repeat_keeps_a_pad_going_until_it_is_pressed_again() {
+        use crate::app::Key;
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Repeat);
+        assert!(app.latch && app.repeat.is_some());
+        app.press_pad(2, 100);
+        app.release_pad(2);
+        assert_eq!(app.latched.len(), 1);
+        app.press_pad(2, 100);
+        app.release_pad(2);
+        assert!(app.latched.is_empty());
+        app.press_pad(3, 100);
+        app.release_pad(3);
+        // Repeat off lets go of everything.
+        while app.repeat.is_some() {
+            app.press(Key::Repeat);
+        }
+        assert!(!app.latch && app.latched.is_empty());
+    }
+
+    #[test]
     fn the_bank_keys_show_which_banks_have_sounds() {
         use crate::project::model::{Layer, Origin, Sound, SoundId};
         let mut app = app();

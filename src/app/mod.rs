@@ -110,12 +110,18 @@ const SCALES: [(&str, &[i8]); 12] = [
 const ROOTS: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
-const REPEATS: [(&str, u32); 4] = [
-    ("1/16", PPQ / 4),
+/// How often a held pad repeats, slowest first.
+const REPEATS: [(&str, u32); 7] = [
+    ("1/4", PPQ),
     ("1/8", PPQ / 2),
-    ("1/32", PPQ / 8),
+    ("1/8 triplet", PPQ / 3),
+    ("1/16", PPQ / 4),
     ("1/16 triplet", PPQ / 6),
+    ("1/32", PPQ / 8),
+    ("1/32 triplet", PPQ / 12),
 ];
+/// The REPEAT key steps through the most played, in this order, then off.
+const KEY_REPEATS: [usize; 4] = [3, 1, 5, 4];
 /// What recorded hits snap to; the first one means as played.
 const TIMINGS: [(&str, u32); 5] = [
     ("as played", 0),
@@ -237,6 +243,10 @@ pub struct App {
     click: bool,
     bank: usize,
     repeat: Option<usize>,
+    /// Pads let go keep repeating, until pressed again or Repeat is turned off.
+    latch: bool,
+    /// The notes kept repeating that way: which of the 128 pads, at which tuning.
+    latched: Vec<(usize, i8)>,
     scale: Option<usize>,
     /// The key of the scale, an index into ROOTS.
     root: usize,
@@ -361,6 +371,8 @@ impl App {
             click: false,
             bank: 0,
             repeat: None,
+            latch: false,
+            latched: Vec::new(),
             scale: None,
             root: 0,
             arp: Arp::Up,
@@ -717,10 +729,15 @@ impl App {
             )
         });
         self.send(Command::Pattern(Arc::new(pattern)));
-        let repeat = self.repeat.map_or(0.0, |repeat| {
-            f64::from(REPEATS[repeat].1) * pattern::frames_per_tick(self.sequence(), self.rate)
-        });
-        self.send(Command::Repeat(repeat.round() as u64));
+        let per_tick = pattern::frames_per_tick(self.sequence(), self.rate);
+        let every = self
+            .repeat
+            .map_or(0.0, |repeat| f64::from(REPEATS[repeat].1) * per_tick);
+        self.send(Command::Repeat(crate::audio::engine::Repeat {
+            every,
+            pair: f64::from(PPQ / 2) * per_tick,
+            swing: self.sequence().swing,
+        }));
         self.send(Command::Arp(self.arpeggio()));
         // A dotted eighth, the echo that sits best in a groove.
         let beat = 60.0 / self.sequence().tempo * f64::from(self.rate);
@@ -1040,6 +1057,17 @@ impl App {
                 .iter()
                 .map(|step| note(self.scale.unwrap_or(0), self.root, pad + step)),
         );
+        // Pressed again while it keeps repeating: it stops.
+        if self.latch && self.latched.contains(&(index, tune)) {
+            for tune in tunes {
+                self.latched.retain(|one| *one != (index, tune));
+                self.send(Command::Release {
+                    pad: index as u8,
+                    tune,
+                });
+            }
+            return;
+        }
         for &tune in &tunes {
             self.send(Command::Hit {
                 pad: index as u8,
@@ -1087,12 +1115,36 @@ impl App {
         }
         if let Some((index, tunes)) = self.held.remove(&pad) {
             for tune in tunes {
+                if self.latch && self.repeat.is_some() {
+                    if !self.latched.contains(&(index, tune)) {
+                        self.latched.push((index, tune));
+                    }
+                    continue;
+                }
                 self.send(Command::Release {
                     pad: index as u8,
                     tune,
                 });
             }
         }
+    }
+
+    /// Turns the latch on or off; off, every note it kept repeating stops.
+    fn set_latch(&mut self, on: bool) {
+        if on && self.repeat.is_none() {
+            self.repeat = Some(KEY_REPEATS[0]);
+            self.send_pattern();
+        }
+        self.latch = on;
+        if !on {
+            for (index, tune) in std::mem::take(&mut self.latched) {
+                self.send(Command::Release {
+                    pad: index as u8,
+                    tune,
+                });
+            }
+        }
+        self.changed = true;
     }
 
     /// A pad held as an XY pad: across sets the filter, from dark to thin; up sets the echo.
@@ -1338,8 +1390,24 @@ impl App {
                     "The pads play again"
                 });
             }
-            (Key::Repeat, _) => {
-                self.repeat = next(self.repeat, REPEATS.len());
+            (Key::Repeat, true) => {
+                self.set_latch(!self.latch);
+                self.say(if self.latch {
+                    "Pads keep repeating once let go. Press one again to stop it"
+                } else {
+                    "Pads repeat only while held"
+                });
+            }
+            (Key::Repeat, false) => {
+                let at = KEY_REPEATS.iter().position(|one| Some(*one) == self.repeat);
+                self.repeat = match at {
+                    None if self.repeat.is_some() => None,
+                    None => Some(KEY_REPEATS[0]),
+                    Some(at) => KEY_REPEATS.get(at + 1).copied(),
+                };
+                if self.repeat.is_none() {
+                    self.set_latch(false);
+                }
                 self.say(match self.repeat {
                     Some(repeat) if self.scale.is_some() => {
                         format!("Hold notes: they play in turn every {}", REPEATS[repeat].0)
@@ -1523,6 +1591,15 @@ impl App {
         self.overdub = false;
         self.song = false;
         self.send(if was { Command::Stop } else { Command::Silence });
+        // Stop twice: whatever the latch kept repeating stops too.
+        if !was {
+            for (index, tune) in std::mem::take(&mut self.latched) {
+                self.send(Command::Release {
+                    pad: index as u8,
+                    tune,
+                });
+            }
+        }
         self.send_pattern();
     }
 

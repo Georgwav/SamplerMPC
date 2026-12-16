@@ -5,6 +5,8 @@ use std::sync::{Arc, LazyLock};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, VariableFont};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
+use crate::design;
+
 pub mod os;
 
 pub const WIDTH: f32 = 1270.0;
@@ -96,22 +98,23 @@ fn rgb(hex: u32) -> Color {
 }
 
 fn inks(light: bool) -> Inks {
-    let [back, ink, dim, line, accent] = if light {
-        [0xEFEFEC, 0x111111, 0x6E6E6A, 0xD0D0CC, 0xF0561D]
-    } else {
-        [0x000000, 0xF2F2F2, 0x9A9DA2, 0x2E2F34, 0xFF6A2B]
-    };
+    let theme = if light { "light" } else { "dark" };
+    let ink = |name: &str| rgb(design::color(&format!("os.{theme}.{name}")));
     Inks {
-        back: rgb(back),
-        ink: rgb(ink),
-        dim: rgb(dim),
-        line: rgb(line),
-        accent: rgb(accent),
+        back: ink("background"),
+        ink: ink("ink"),
+        dim: ink("dim"),
+        line: ink("line"),
+        accent: ink("accent"),
     }
 }
 
-/// The dials' own colours, the same as the rings round the knobs.
-const DIALS: [u32; 3] = [0x6F90DC, 0x4FB582, 0xFF7A42];
+/// The dials' own colours, the same lights as the rings round the knobs.
+fn dial_color(index: usize) -> Color {
+    rgb(design::color(
+        ["color.light.navy", "color.light.green", "color.light.red"][index % 3],
+    ))
+}
 
 static TEXT: LazyLock<FontVec> = LazyLock::new(|| {
     font(
@@ -351,7 +354,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
             canvas.rounded(
                 [x, bar, room * share, thick],
                 thick / 2.0,
-                rgb(DIALS[index]),
+                dial_color(index),
                 None,
             );
         }
@@ -365,7 +368,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
                 knob * 2.0,
             ],
             knob,
-            rgb(DIALS[index]),
+            dial_color(index),
             None,
         );
         canvas.text(dial.name, (x, 552.0), 36.0, inks.dim, 0.0, room * 0.5);

@@ -199,10 +199,16 @@ impl App {
             Spot::TempoBy(by) => self.step_tempo(by, self.shift),
             Spot::Tap => self.press(Key::Tap),
             Spot::Bars(by) => self.edit_sequence("bars", |one| {
-                one.length = match one.length {
-                    Length::Bars(bars) => Length::Bars((bars as i32 + by).clamp(1, 64) as u32),
-                    Length::Free(_) => Length::Bars(1),
+                let bars = match one.length {
+                    Length::Bars(bars) => bars as i32 + by,
+                    // A free take goes to the whole bars nearest it, so nothing played is cut.
+                    Length::Free(_) => {
+                        let bar =
+                            f64::from(one.meter.0) * 4.0 / f64::from(one.meter.1) * f64::from(PPQ);
+                        (f64::from(one.ticks()) / bar).ceil().max(1.0) as i32
+                    }
                 };
+                one.length = Length::Bars(bars.clamp(1, 64) as u32);
             }),
             Spot::TrackMute(track) => self.edit_sequence("track mute", |one| {
                 if let Some(track) = one.tracks.get_mut(track) {
@@ -521,5 +527,62 @@ mod tests {
         app.type_tempo(crate::app::tempo::TypeKey::Digit(9));
         assert_eq!(app.os_view().typing.as_deref(), Some("9"));
         assert_eq!(app.os_view().hint, "");
+    }
+
+    fn hit(app: &mut App, pad: u8, position: u64) {
+        app.played(crate::audio::engine::Report::Hit {
+            pad,
+            velocity: 100,
+            tune: 0,
+            live: true,
+            position,
+            clock: 0,
+        });
+    }
+
+    #[test]
+    fn recording_again_keeps_the_pads_not_played() {
+        let mut app = app();
+        let pads = |app: &App| -> Vec<(u8, u32)> {
+            let mut all: Vec<_> = app.sequence().tracks[0]
+                .events
+                .iter()
+                .map(|event| (event.pad, event.tick))
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        app.sequence_mut_for_test().tracks[0].events.clear();
+        app.recording = Recording::On;
+        app.start_pass();
+        hit(&mut app, 0, 0);
+        hit(&mut app, 1, 6000);
+        // A second take plays only pad 1: pad 0 stays, pad 1 starts over.
+        app.start_pass();
+        hit(&mut app, 1, 12_000);
+        assert_eq!(pads(&app), [(0, 0), (1, 480)]);
+        // Overdub adds to what is there.
+        app.recording = Recording::Off;
+        app.overdub = true;
+        hit(&mut app, 1, 24_000);
+        assert_eq!(pads(&app), [(0, 0), (1, 480), (1, 960)]);
+    }
+
+    #[test]
+    fn a_six_eight_bar_is_two_beats_of_six() {
+        let mut app = app();
+        app.sequence_mut_for_test().meter = (6, 8);
+        assert_eq!((app.bar_steps(), app.beat_steps()), (12, 6));
+        app.sequence_mut_for_test().meter = (3, 4);
+        assert_eq!((app.bar_steps(), app.beat_steps()), (12, 4));
+    }
+
+    #[test]
+    fn a_free_take_becomes_whole_bars_without_losing_any() {
+        let mut app = app();
+        app.sequence_mut_for_test().length = Length::Free(4.5);
+        let less = find_on(&mut app, Tab::Grid, |spot| *spot == Spot::Bars(-1));
+        app.os_press(less, middle(less));
+        assert_eq!(app.sequence().length, Length::Bars(3));
     }
 }

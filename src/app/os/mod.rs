@@ -507,6 +507,50 @@ mod tests {
     }
 
     #[test]
+    fn layers_split_soft_to_hard_without_gaps() {
+        use crate::app::pages::PAD_PAGES;
+        use crate::project::model::{Layer, Origin, Sound, SoundId};
+        let mut app = app();
+        let sound = Sound {
+            name: String::new(),
+            file: String::new(),
+            frames: 100,
+            rate: 48_000,
+            bpm: None,
+            key: None,
+            origin: Origin::File,
+        };
+        app.select(40);
+        app.edit_pad("test", |pad| {
+            pad.layers = vec![Layer::whole(SoundId(99), &sound); 3];
+        });
+        // All play together until split.
+        let card = &app.os_cards()[5];
+        assert_eq!(card.ranges, [(1, 127); 3]);
+        app.os = Some(Tab::Program);
+        app.set_card(5, 3, 1.0);
+        let ranges = app.os_cards()[5].ranges.clone();
+        assert_eq!(ranges, [(1, 42), (43, 84), (85, 127)]);
+        // Moving where the second starts moves where the first ends.
+        app.selection.layer = 1;
+        app.set_pad_dial_at(PAD_PAGES.len() - 1, 1, 60.0 / 126.0);
+        let ranges = app.os_cards()[5].ranges.clone();
+        assert_eq!(ranges[0], (1, 60));
+        assert_eq!(ranges[1], (61, 84));
+        // Clicking a band picks its layer.
+        let band = find_on(&mut app, Tab::Program, |spot| {
+            *spot
+                == Spot::Choose {
+                    card: 5,
+                    index: 0,
+                    pick: 2,
+                }
+        });
+        app.os_press(band, middle(band));
+        assert_eq!(app.selection.layer, 2);
+    }
+
+    #[test]
     fn the_bank_keys_show_which_banks_have_sounds() {
         use crate::project::model::{Layer, Origin, Sound, SoundId};
         let mut app = app();

@@ -1157,6 +1157,8 @@ mod tests {
             shown.cards = (0..8)
                 .map(|number| Card {
                     note: String::new(),
+                    ranges: Vec::new(),
+                    range_at: 0,
                     name: "Tone".into(),
                     shared: number >= 6,
                     controls: ["Filter", "Tilt", "Pan"]

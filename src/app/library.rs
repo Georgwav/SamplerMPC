@@ -388,7 +388,14 @@ impl App {
             self.say("A pad holds eight layers");
             return;
         }
-        self.edit_pad("layer", |pad| pad.layers.push(layer));
+        // Layers split soft to hard stay split, with room made for the new one at the top.
+        self.edit_pad("layer", |pad| {
+            let was_split = super::pages::split(pad);
+            pad.layers.push(layer);
+            if was_split {
+                super::pages::split_evenly(pad);
+            }
+        });
         self.selection.layer = self.pad().map_or(0, |pad| pad.layers.len() - 1);
         self.say(format!(
             "Layer {} of pad {}",

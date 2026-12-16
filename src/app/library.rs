@@ -359,7 +359,7 @@ impl App {
 
     pub(super) fn follow_take(&mut self) {
         let Some(take) = &mut self.take else { return };
-        let mut new = match &take.input {
+        let mut new = match &mut take.input {
             Some(input) => {
                 // REC GAIN on the back: from -24 to +24 dB.
                 let gain = 10f32.powf((self.gain - 0.5) * 48.0 / 20.0);

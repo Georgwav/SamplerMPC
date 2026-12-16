@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -245,7 +246,7 @@ fn play(export: &Export, hits: Vec<Hit>) -> Vec<Frame> {
     remote.send(Command::Kit(Arc::clone(&export.kit)));
     remote.send(Command::Pattern(Arc::new(pattern)));
     remote.send(Command::Play);
-    let mut audio = vec![[0.0; 2]; (length + rate * 8).next_multiple_of(512)];
+    let mut audio = vec![[0.0; 2]; (length + rate * 12).next_multiple_of(512)];
     let mut end = audio.len();
     for (block, part) in audio.chunks_mut(512).enumerate() {
         if block * 512 >= length {
@@ -253,12 +254,10 @@ fn play(export: &Export, hits: Vec<Hit>) -> Vec<Frame> {
                 // Lets loops go; everything else rings out.
                 remote.send(Command::Stop);
             }
+            let status = &remote.status;
+            // Done once nothing plays and the echo has rung out too.
             if part.len() < 512
-                || remote
-                    .status
-                    .voices
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    == 0
+                || (status.voices.load(Relaxed) == 0 && !status.ringing.load(Relaxed))
             {
                 end = block * 512;
                 break;

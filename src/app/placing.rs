@@ -64,6 +64,15 @@ impl App {
         self.screen = Screen::Home;
     }
 
+    /// On SOUNDS, the sound SELECT is turned to, if it is one of the project's own: pressing an
+    /// empty pad puts it there, no push needed.
+    pub(super) fn sound_turned_to(&self) -> Option<SoundId> {
+        if self.screen != Screen::Sounds || self.row == 0 || self.erase {
+            return None;
+        }
+        self.project.sounds.keys().rev().nth(self.row - 1).copied()
+    }
+
     /// While a mode changes what the pads do: what is on, and how to leave it. Both screens
     /// show it as a strip that stays until it is left.
     pub(crate) fn banner(&self) -> Option<(String, String)> {

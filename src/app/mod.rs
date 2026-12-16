@@ -1447,6 +1447,14 @@ impl App {
         self.changed = true;
         if let Some(placing) = self.placing.take() {
             self.put(placing, index);
+        } else if let Some(id) = self.sound_turned_to().filter(|_| {
+            !self.shift
+                && self
+                    .pads()
+                    .get(index)
+                    .is_some_and(|pad| pad.layers.is_empty())
+        }) {
+            self.put(placing::Placing::Sound(id), index);
         } else if self.copy {
             self.copy_to(index);
         } else if self.soloing {
@@ -2324,6 +2332,9 @@ impl App {
             } else {
                 (found.color, 0.1)
             };
+        } else if self.sound_turned_to().is_some() && empty {
+            // On SOUNDS the empty pads glow: a press puts the sound turned to there.
+            return (3, 0.25);
         } else if self.copy {
             // The pad being copied blinks, waiting for the pad to copy it to.
             if selected {

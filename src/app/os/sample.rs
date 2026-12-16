@@ -863,6 +863,13 @@ mod tests {
         app.press_pad(6, 100);
         assert!(app.pads()[at].layers.iter().any(|one| one.sound == id));
         assert_eq!(app.selection.pad, at);
+        // Turned to on SOUNDS, a press on an empty pad puts it there: no push needed.
+        app.press(Key::Open(Screen::Sounds));
+        app.row = 1;
+        assert_eq!(app.pad_light(10).0, 3, "empty pads glow on SOUNDS");
+        app.press_pad(10, 100);
+        let ten = app.bank * PADS_PER_BANK + 10;
+        assert!(app.pads()[ten].layers.iter().any(|one| one.sound == id));
         // From a list on the touch screen: it goes to the first pad it is on.
         app.select(at + 3);
         app.pick_sound(id);

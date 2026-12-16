@@ -116,7 +116,7 @@ impl App {
                     rows: self.sound_rows(),
                     at: self.row,
                 },
-                "Turn SELECT to hear each sound. Push, then press a pad: it goes there. SHIFT + push: as a layer",
+                "Turn SELECT to hear a sound, then press an empty pad: it goes there. SHIFT + push: as a layer",
             ),
             Screen::Export => self.export_page(),
             Screen::Sample => self.sample_page(),

@@ -42,6 +42,86 @@
       "warm": "#FFD9A8"
     }
   },
+  "system": {
+    "$comment": "The device's visual language: what a cap, a light colour, a legend and a place on the face mean. One meaning each, so a person learns the device by looking. device.py builds from it and the app lights from it.",
+    "caps": {
+      "$comment": "What a control is made of says what kind of control it is.",
+      "pad": "white pad: plays a sound",
+      "key": "grey key: a function",
+      "accent": "orange key: RECORD only, the one key that writes",
+      "metal": "metal plate: a continuous level (fader, meter)",
+      "knob": "white round knob: shapes the sound, or picks (SELECT, with a push dish)",
+      "setting": "orange ridge knob on the front wall: a setting of the device itself",
+      "trim": "black knob on the back: input trim",
+      "orange": "on the top face orange means only RECORD and the SHIFT layer; the walls keep it as the brand edge"
+    },
+    "light": {
+      "$comment": "A key's light colour says what it is doing; every key light is the same slim bar above its name. Round dots are only pads (in the pad's own colour) and level scales. Values name a color.glow colour.",
+      "roles": {
+        "here": "white",
+        "time": "green",
+        "pads": "navy",
+        "write": "red"
+      },
+      "meaning": {
+        "here": "where you are or what you hold: the screen showing, SHIFT, COPY waiting for a pad",
+        "time": "time runs: PLAY, METRONOME, SNAP, REPEAT",
+        "pads": "the pads play differently: BANK, NOTES, FX PADS, ALWAYS HARD, SOFT TO HARD, MUTE",
+        "write": "recording or removing: RECORD, OVERDUB, KNOB REC, ERASE"
+      },
+      "ring": "warm",
+      "keys": {
+        "led-sounds": "here",
+        "led-sample": "here",
+        "led-chop": "here",
+        "led-pad": "here",
+        "led-steps": "here",
+        "led-mix": "here",
+        "led-song": "here",
+        "led-shift": "here",
+        "led-copy": "here",
+        "led-play": "time",
+        "led-click": "time",
+        "led-tc": "time",
+        "led-repeat": "time",
+        "led-bank": "pads",
+        "led-notes": "pads",
+        "led-fx": "pads",
+        "led-full": "pads",
+        "led-levels": "pads",
+        "led-mute": "pads",
+        "led-record": "write",
+        "led-overdub": "write",
+        "led-auto": "write",
+        "led-erase": "write"
+      }
+    },
+    "legend": {
+      "$comment": "One face, upper case, three sizes (cm). The name sits in the same place on every key of a size; what SHIFT does sits right under it in SHIFT's orange. A long name wraps to two lines and never shrinks below name.",
+      "font": "Inter",
+      "name": 0.28,
+      "second": 0.21,
+      "plate": 0.2,
+      "lineGap": 1.15
+    },
+    "icons": {
+      "$comment": "Glyphs only where they are universal: the transport. Everything else is a word.",
+      "record": "ring",
+      "overdub": "ring and plus",
+      "stop": "square",
+      "play": "triangle"
+    },
+    "groups": {
+      "$comment": "Left column, top to bottom: each job in one place.",
+      "left": [
+        "volume",
+        "undo / redo",
+        "screens: sounds sample chop pad steps mix song + next seq",
+        "this pad: pad level, copy, mute, erase",
+        "shift"
+      ]
+    }
+  },
   "os": {
     "$comment": "The screen's own small OS: monochrome, dot-matrix headings, one red accent, in light and dark. The screen takes the pads' and values' colours from its own theme (accent for red, then navy, green, white), so each reads on its background: text at least 4.5:1, marks at least 3:1.",
     "light": {
@@ -97,8 +177,7 @@
       "dishInset": 0.16,
       "lightWidth": 0.56,
       "lightHeight": 0.085,
-      "lightFromTop": 0.32,
-      "secondSize": 0.21
+      "lightFromTop": 0.32
     },
     "frameCorner": 0.9,
     "frameHeight": 1.9,

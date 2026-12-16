@@ -124,6 +124,7 @@ pub fn label(control: Control) -> Option<&'static str> {
     match control {
         Control::Key(Key::Shift) => Some("Shift"),
         Control::Key(Key::Undo) => Some("Cmd Z"),
+        Control::Key(Key::Redo) => Some("Shift Cmd Z"),
         Control::Key(key) => all().find(|one| one.key == key).map(|one| one.label),
         Control::Pad(pad) => PADS.get(pad).map(|(_, label)| *label),
         Control::Knob(0) => Some("5 / 6"),
@@ -184,6 +185,7 @@ mod tests {
             Key::Open(Screen::Mix),
             Key::Open(Screen::Song),
             Key::Undo,
+            Key::Redo,
             Key::Tap,
             Key::Bank,
             Key::Repeat,

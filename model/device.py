@@ -189,6 +189,9 @@ FONTS: dict = {}
 
 
 FALLBACK_FONT = os.path.join(HERE, "../assets/fonts/SpaceGrotesk.ttf")
+# The one face of the device's print (design.json system.legend.font), bundled so every build looks the same.
+LEGEND = DESIGN["system"]["legend"]
+PRINT_FONT = os.path.join(HERE, "../assets/fonts", LEGEND["font"].replace(" ", "") + ".ttf")
 
 
 def font(path):
@@ -200,8 +203,7 @@ def font(path):
 
 def text(body, x, y, size, z, material=PRINT, align="CENTER", typeface=None):
     cu = bpy.data.curves.new("t", "FONT")
-    if typeface:
-        cu.font = font(typeface)
+    cu.font = font(typeface or PRINT_FONT)
     cu.body = body
     cu.size = size * M
     cu.align_x = align
@@ -904,22 +906,39 @@ subtract(frame, bpy.context.object, finish=True)
 # SHIFT's own name and every SHIFT function share one colour, so the link reads at a glance.
 PRINT_SHIFT = mat("print_shift", RED, rough=0.55)
 KEY_SHAPE = SHAPE["key"]
-# What a key does with SHIFT: big enough to read at a glance from the playing view.
-SECOND_SIZE = KEY_SHAPE["secondSize"]
+# Three sizes of print, from design.json system.legend: a key's name, what it does with SHIFT, a plate's label.
+NAME_SIZE, SECOND_SIZE, PLATE_SIZE, LINE_GAP = LEGEND["name"], LEGEND["second"], LEGEND["plate"], LEGEND["lineGap"]
+
+
+def wide(words, size):
+    """How wide `words` print at `size`, in cm."""
+    probe = text(words, 0, 0, size, 0)
+    bpy.context.view_layer.update()
+    across = probe.dimensions.x / M
+    bpy.data.objects.remove(probe, do_unlink=True)
+    return across
 
 
 def fit(words, size, width):
-    """The type size at which `words` fit across `width`, never larger than `size`: long names shrink, short ones keep the house size."""
-    probe = text(words, 0, 0, size, 0)
-    bpy.context.view_layer.update()
-    wide = probe.dimensions.x / M
-    bpy.data.objects.remove(probe, do_unlink=True)
-    return size if wide <= width else size * width / wide
+    """The type size at which `words` fit across `width`, never larger than `size`."""
+    across = wide(words, size)
+    return size if across <= width else size * width / across
 
 
-def key(ident, c, r, w, h, words, dot=None, light=False, glyph=None, accent=False, second=None, ink=None):
-    """A key: a moulded cap with a shallow dish, legends carved in and filled with paint,
-    and a light window above the name. `second` is what it does with SHIFT, printed in SHIFT's orange."""
+def lines(words, size, width):
+    """A name as the lines it prints on: one if it fits at `size`, else broken at the space nearest
+    its middle, so a long name wraps instead of shrinking below the house size."""
+    if wide(words, size) <= width or " " not in words:
+        return [words]
+    middle = len(words) / 2
+    cut = min((i for i, ch in enumerate(words) if ch == " "), key=lambda i: abs(i - middle))
+    return [words[:cut], words[cut + 1 :]]
+
+
+def key(ident, c, r, w, h, words, light=False, glyph=None, accent=False, second=None, ink=None):
+    """A key: a moulded cap with a shallow dish, legends carved in and filled with paint.
+    Every key follows one layout (design.json system.legend): its light is a slim bar at the top,
+    a transport key's glyph below that, then its name, then what SHIFT makes it, in SHIFT's orange."""
     name = f"key-{ident}"
     obj, info = cap(c, r, w, h, material=KEY_ACCENT if accent else KEY, name=name)
     x0, y0, x1, y1, cx, cy = info
@@ -954,37 +973,40 @@ def key(ident, c, r, w, h, words, dot=None, light=False, glyph=None, accent=Fals
 
     ink = ink or (PRINT_ON_ACCENT if accent else PRINT)
     shift_ink = PRINT_ON_ACCENT if accent else PRINT_SHIFT
-    if glyph:
-        gy = cy + (0.26 if second else 0.15) - (0.1 if light else 0)
-        glyph(lambda shape, fill: carve(shape, fill, cx, gy), cx, gy, ink)
-        legend(words, cx, y0 + (0.56 if second else 0.4), 0.22, ink)
-    elif h == 1:
-        # A slim key reads left to right: its light, its name, then what SHIFT makes it.
-        start = x0 + (0.5 if light else 0.2)
+    if h == 1:
+        # A slim key: its light a short bar at the left, its name in the middle of the rest.
+        start = x0 + (0.62 if light else 0.2)
         if light:
-            led(name, f"led-{ident}", x0 + 0.3, cy, r=0.08)
-        if second:
-            split = start + (x1 - 0.2 - start) * 0.55
-            legend(words, (start + split) / 2, cy, 0.27, ink, split - start)
-            legend(second, (split + x1 - 0.2) / 2, cy, SECOND_SIZE, shift_ink, x1 - 0.2 - split)
-        else:
-            legend(words, (start + x1 - 0.2) / 2, cy, 0.27, ink, x1 - 0.2 - start)
-    else:
-        legend(words, cx, cy - (0.15 if dot or light else 0), 0.3 if h > 1 else 0.27, ink)
-    if second and h > 1:
-        # What it does with Shift held.
-        legend(second, cx, y0 + (0.3 if glyph else 0.42), SECOND_SIZE, shift_ink)
-    if dot:
-        carve(lambda z0, z1: cylinder("dot", cx, cy + 0.3, 0.1, z0, z1, PRINT, edge=0, verts=48), mat("dot" + dot, dot, rough=0.55), cx, cy + 0.3)
+            window(obj, name, f"led-{ident}", x0 + 0.38, cy, surface, width=0.3)
+        legend(words, (start + x1 - 0.2) / 2, cy, NAME_SIZE, ink, x1 - 0.2 - start)
+        return info
     if light:
-        if h > 1:
-            window(obj, name, f"led-{ident}", cx, y1 - KEY_SHAPE["lightFromTop"], surface)
+        window(obj, name, f"led-{ident}", cx, y1 - KEY_SHAPE["lightFromTop"], surface)
+    # The print as one block of lines: the name (wrapped if long), then the SHIFT function.
+    block = [(line, NAME_SIZE, ink) for line in lines(words, NAME_SIZE, room)]
+    if second:
+        block.append((second, SECOND_SIZE, shift_ink))
+    steps = [size * LINE_GAP for _, size, _ in block]
+    if glyph:
+        # Transport: the glyph in the upper part, the words in a block under it.
+        gy = y1 - KEY_SHAPE["lightFromTop"] - 0.62
+        glyph(lambda shape, fill: carve(shape, fill, cx, gy), cx, gy, ink)
+        top = gy - 0.48
+    else:
+        # The block sits in the middle of the face under the light, the same on every key.
+        under = y1 - KEY_SHAPE["lightFromTop"] - 0.12
+        top = (under + y0 + 0.1) / 2 + sum(steps) / 2
+    y = top
+    for (words_line, size, fill), step in zip(block, steps):
+        y -= step / 2
+        legend(words_line, cx, y, size, fill)
+        y -= step / 2
     return info
 
 
-def window(obj, owner, light, x, y, surface):
-    """A slim frosted light set into the cap, a hair below its face."""
-    lw, lh = KEY_SHAPE["lightWidth"], KEY_SHAPE["lightHeight"]
+def window(obj, owner, light, x, y, surface, width=None):
+    """A slim frosted light set into the cap, a hair below its face: the one shape of a key's light."""
+    lw, lh = width or KEY_SHAPE["lightWidth"], KEY_SHAPE["lightHeight"]
     top = surface(x, y)
     slot = prism("slot", x - lw / 2 - 0.02, y - lh / 2 - 0.02, x + lw / 2 + 0.02, y + lh / 2 + 0.02, top - 0.05, top + 1, KEY, corner=lh / 2 + 0.02, edge=0)
     for poly in slot.data.polygons:
@@ -1000,8 +1022,10 @@ def rec_glyph(carve, cx, cy, ink):
 
 
 def dub_glyph(carve, cx, cy, ink):
-    for k, dy in enumerate((0.16, 0.0, -0.16)):
-        carve(lambda z0, z1, dy=dy: prism("l", cx - 0.32, cy + dy - 0.04, cx + 0.32, cy + dy + 0.04, z0, z1, PRINT, corner=0.035, edge=0), mat("dub", RED) if k == 0 else ink)
+    """RECORD's ring, smaller, with a plus: record more on top."""
+    carve(lambda z0, z1: annulus("ring", cx - 0.2, cy, 0.13, 0.26, z0, z1, PRINT, verts=96), ink)
+    for w, hh in ((0.34, 0.08), (0.08, 0.34)):
+        carve(lambda z0, z1, w=w, hh=hh: prism("plus", cx + 0.32 - w / 2, cy - hh / 2, cx + 0.32 + w / 2, cy + hh / 2, z0, z1, PRINT, corner=0.035, edge=0), ink)
 
 
 def play_glyph(carve, cx, cy, ink):
@@ -1084,14 +1108,14 @@ def knob(ident, c, r, size, words, small=False, push=False):
         reach = well_r + 0.15
         engrave(plate, f"plate-{ident}", lambda z0, z1: cylinder("default", cx + math.sin(a) * reach, kcy + math.cos(a) * reach, 0.07, z0, z1, PRINT, edge=0, verts=32), PRINT)
     if words:
-        engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(words, cx, y0 + 0.36, 0.27, z0, z1), PRINT)
+        engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(words, cx, y0 + 0.36, NAME_SIZE, z0, z1), PRINT)
 
 
 # ---------- layout (grid columns 0-21, rows 0-21) ----------
 knob("volume", 0, 0, 5, "VOLUME", small=True)
-# Under the volume, the two edits that work anywhere: take back, and copy a pad onto another.
-key("undo", 0, 5, 2.5, 1, "UNDO", second="REDO")
-key("copy", 2.5, 5, 2.5, 1, "COPY", light=True)
+# Under the volume, the edit that works anywhere: take back, and bring back.
+key("undo", 0, 5, 2.5, 1, "UNDO")
+key("redo", 2.5, 5, 2.5, 1, "REDO")
 
 _, scr = cap(5, 0, 12, 6, material=GLASS, name="screen_cap")
 sx0, sy0, sx1, sy1, scx, scy = scr
@@ -1110,35 +1134,36 @@ for row, dy in enumerate((0.2, -0.2)):
         lx = mx0 + 0.55 + i * ((mx1 - mx0 - 1.1) / 8)
         name = f"led-meter-{row}-{i}"
         remember(name, prism(name, lx - 0.15, mcy + dy - 0.09, lx + 0.15, mcy + dy + 0.09, CAP_Z - 0.02, CAP_Z + 0.015, LED, corner=0.04, edge=0))
-engrave(meter_cap, "meter", lambda z0, z1: solid_text("OUT", mx0 + 0.3, my0 + 0.22, 0.2, z0, z1, align="LEFT"), PRINT)
+engrave(meter_cap, "meter", lambda z0, z1: solid_text("OUT", mx0 + 0.3, my0 + 0.22, PLATE_SIZE, z0, z1, align="LEFT"), PRINT)
 
 knob("speed", 5, 6, 4, "SPEED")
 knob("pitch", 9, 6, 4, "PITCH")
 knob("space", 13, 6, 4, "SPACE")
 
-key("sounds", 0, 6, 2.5, 2, "SOUNDS", dot=NAVY)
-key("sample", 2.5, 6, 2.5, 2, "SAMPLE", dot=RED)
-key("chop", 0, 8, 2.5, 2, "CHOP", dot=GREEN)
+# The screens, all in one block; each key lights while its screen shows. Then the song's sequences.
+key("sounds", 0, 6, 2.5, 2, "SOUNDS", light=True)
+key("sample", 2.5, 6, 2.5, 2, "SAMPLE", light=True)
+key("chop", 0, 8, 2.5, 2, "CHOP", light=True)
 key("pad", 2.5, 8, 2.5, 2, "PAD", light=True, second="LOOP")
-key("steps", 0, 10, 2.5, 2, "STEPS")
-key("mix", 2.5, 10, 2.5, 2, "MIX", second="MASTER")
+key("steps", 0, 10, 2.5, 2, "STEPS", light=True)
+key("mix", 2.5, 10, 2.5, 2, "MIX", light=True, second="MASTER")
+key("song", 0, 12, 2.5, 2, "SONG", light=True)
+key("seq", 2.5, 12, 2.5, 2, "NEXT SEQ", second="NEW")
 
-# A slim metal module: a thin slot, a metal cap, three lights that show the level.
-fad, fad_info = cap(0, 12, 2.5, 8, material=SATIN, name="fader_plate")
+# This pad: a slim metal module for its level (a thin slot, a metal cap, three lights) beside what a press does to it.
+fad, fad_info = cap(0, 14, 2.5, 6, material=SATIN, name="fader_plate")
 fx0, fy0, fx1, fy1, fcx, fcy = fad_info
 SLOT_BOTTOM, SLOT_TOP = fy0 + 1.4, fy1 - 0.6
 subtract(fad, prism("slot_cut", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, CAP_Z - 0.3, CAP_Z + 1, CAP, corner=0.075, edge=0))
 remember("fader_plate", prism("slot_floor", fcx - 0.08, SLOT_BOTTOM, fcx + 0.08, SLOT_TOP, CAP_Z - 0.31, CAP_Z - 0.29, POCKET, corner=0.075, edge=0))
-engrave(fad, "fader_plate", lambda z0, z1: solid_text("PAD LEVEL", fcx, fy0 + 0.4, 0.2, z0, z1), PRINT_ON_METAL)
+engrave(fad, "fader_plate", lambda z0, z1: solid_text("PAD LEVEL", fcx, fy0 + 0.4, PLATE_SIZE, z0, z1), PRINT_ON_METAL)
 for i, dx in enumerate((-0.3, 0.0, 0.3)):
     led("fader_plate", f"led-level-{i}", fcx + dx, fy0 + 0.95, r=0.1)
 # The cap sits at the bottom of its travel; the app moves it up by the pad's volume.
 travel_bottom = SLOT_BOTTOM + 0.35
 remember("fader-cap", prism("fader-cap", fcx - 0.8, travel_bottom - 0.35, fcx + 0.8, travel_bottom + 0.35, CAP_Z + 0.05, CAP_Z + 0.55, SATIN, corner=0.34, edge=0.16, edge_segments=8))
 
-# Beside the fader: the song and its sequences, then what a press on a pad does to that pad.
-key("song", 2.5, 12, 2.5, 2, "SONG")
-key("seq", 2.5, 14, 2.5, 2, "NEXT SEQ", second="NEW")
+key("copy", 2.5, 14, 2.5, 2, "COPY", light=True, second="DOUBLE")
 key("mute", 2.5, 16, 2.5, 2, "MUTE", light=True, second="SOLO")
 key("erase", 2.5, 18, 2.5, 2, "ERASE", light=True, second="CLEAR PAD")
 # SHIFT's name is printed in the same orange as every SHIFT function, so the two read as one.
@@ -1147,7 +1172,7 @@ key("shift", 0, 20, 5, 2, "SHIFT", light=True, ink=PRINT_SHIFT)
 # Right block, a row per job. The top three rows all change what the pads do (while held, how hard,
 # what they play); the fourth is about recording: knob moves and timing.
 key("fx", 17, 2, 2.5, 2, "FX PADS", light=True)
-key("repeat", 19.5, 2, 2.5, 2, "REPEAT", light=True)
+key("repeat", 19.5, 2, 2.5, 2, "REPEAT", light=True, second="LATCH")
 key("full", 17, 4, 2.5, 2, "ALWAYS HARD", light=True)
 key("levels", 19.5, 4, 2.5, 2, "SOFT TO HARD", light=True)
 key("bank", 17, 6, 2.5, 2, "BANK", light=True, second="PREV")

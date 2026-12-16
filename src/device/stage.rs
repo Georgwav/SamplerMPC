@@ -59,7 +59,7 @@ const DOT_GLOW: f32 = 1.7;
 /// A tap shorter than this still goes all the way down.
 const TAP: f64 = 0.045;
 /// How far the fader slides, in metres.
-const SLIDE: f32 = 0.0541;
+const SLIDE: f32 = 0.0336;
 /// How deep the rims are that lead down to the front wall and round to the back (m).
 const FRONT_RIM: f32 = 0.016;
 const BACK_RIM: f32 = 0.01;
@@ -169,6 +169,7 @@ pub struct Stage {
 fn key(name: &str) -> Option<Key> {
     Some(match name {
         "undo" => Key::Undo,
+        "redo" => Key::Redo,
         "tap" => Key::Tap,
         "sounds" => Key::Open(Screen::Sounds),
         "sample" => Key::Open(Screen::Sample),
@@ -211,7 +212,8 @@ pub fn help(control: Control) -> &'static str {
             Key::Open(Screen::Mix) => "MIX: level, pan and echo per pad. SHIFT: master effects",
             Key::Open(Screen::Song) => "SONG: the sequences, in the order they play",
             Key::Open(_) => "Opens a screen",
-            Key::Undo => "UNDO: takes the last change back. SHIFT: redo",
+            Key::Undo => "UNDO: takes the last change back",
+            Key::Redo => "REDO: brings back what UNDO took",
             Key::Tap => {
                 "TAP TEMPO: press it in time to set the tempo. SHIFT: match the sound's tempo"
             }
@@ -597,8 +599,8 @@ impl Stage {
             twist.target = if app.setting(which) { 1.0 } else { 0.0 };
         }
         self.slide.target = app.level().into();
-        for (name, color, level) in app.lights() {
-            self.light(name, COLORS[usize::from(color) % 4], level);
+        for (name, level) in app.lights() {
+            self.light(name, Vec3::from(design::linear(&design::key_light(name))), level);
         }
         for pad in 0..16 {
             let (color, level) = app.pad_light(pad);
@@ -736,7 +738,7 @@ impl Stage {
                     .rest
                     .inverse()
                     .transform_point3((part.min + part.max) / 2.0);
-                let color = [COLORS[2], COLORS[1], COLORS[0], *WARM][knob];
+                let color = Vec3::from(design::linear(&design::ring_light()));
                 let strength = if self.bright { 1.1 } else { 0.5 };
                 state.glow = color.extend((share * 40.0).clamp(0.0, 1.0) * strength);
                 state.ring = Vec4::new(centre.x, centre.z, share, SWEEP);

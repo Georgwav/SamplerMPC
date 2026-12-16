@@ -61,6 +61,7 @@ pub enum Screen {
 pub enum Key {
     Open(Screen),
     Undo,
+    Redo,
     Tap,
     Bank,
     Repeat,
@@ -1532,6 +1533,7 @@ impl App {
             }
             (Key::Back, _) => self.back(),
             (Key::Undo, shift) => self.undo(!shift),
+            (Key::Redo, _) => self.undo(false),
             (Key::Tap, false) => {
                 // Tapping shows the tempo, unless the touch screen already does.
                 if self.os.is_none() {
@@ -1888,36 +1890,43 @@ impl App {
         self.edit_pad("level", |pad| pad.level = level.clamp(0.0, 1.0));
     }
 
-    /// Every light on the keys: its name, its colour (0 red, 1 green, 2 blue, 3 white), how bright.
-    pub fn lights(&self) -> Vec<(&'static str, u8, f32)> {
+    /// Every light on the keys: its name and how bright. Its colour is its meaning, set in
+    /// design.json (`system.light.keys`), so the same colour always says the same thing.
+    pub fn lights(&self) -> Vec<(&'static str, f32)> {
         let on = |lit: bool| if lit { 1.0 } else { 0.0 };
         let record = match self.recording {
             Recording::Off => 0.0,
             Recording::Armed => 0.45,
             Recording::On => 1.0,
         };
+        // Each screen key lights while its screen shows, so the device says where you are.
+        let showing = |screen: Screen| {
+            on(self.screen == screen || (screen == Screen::Mix && self.screen == Screen::Master))
+        };
         vec![
-            ("led-shift", 3, on(self.shift)),
-            (
-                "led-pad",
-                1,
-                on(self.pad().is_some_and(|pad| pad.mode == PadMode::Loop)),
-            ),
-            ("led-bank", 2, on(self.bank > 0)),
-            ("led-repeat", 1, on(self.repeat.is_some())),
-            ("led-levels", 1, on(self.levels)),
-            ("led-notes", 2, on(self.scale.is_some())),
-            ("led-mute", 0, on(self.mute || self.soloing)),
-            ("led-erase", 0, on(self.erase)),
-            ("led-copy", 0, on(self.copy)),
-            ("led-click", 3, on(self.click)),
-            ("led-full", 3, on(self.full)),
-            ("led-tc", 1, on(self.grid > 0)),
-            ("led-fx", 2, on(self.xy)),
-            ("led-auto", 0, on(self.auto)),
-            ("led-record", 3, record),
-            ("led-overdub", 0, on(self.overdub)),
-            ("led-play", 1, on(self.playing())),
+            ("led-sounds", showing(Screen::Sounds)),
+            ("led-sample", showing(Screen::Sample)),
+            ("led-chop", showing(Screen::Chop)),
+            ("led-pad", showing(Screen::Pad)),
+            ("led-steps", showing(Screen::Steps)),
+            ("led-mix", showing(Screen::Mix)),
+            ("led-song", showing(Screen::Song)),
+            ("led-shift", on(self.shift)),
+            ("led-bank", on(self.bank > 0)),
+            ("led-repeat", on(self.repeat.is_some())),
+            ("led-levels", on(self.levels)),
+            ("led-notes", on(self.scale.is_some())),
+            ("led-mute", on(self.mute || self.soloing)),
+            ("led-erase", on(self.erase)),
+            ("led-copy", on(self.copy)),
+            ("led-click", on(self.click)),
+            ("led-full", on(self.full)),
+            ("led-tc", on(self.grid > 0)),
+            ("led-fx", on(self.xy)),
+            ("led-auto", on(self.auto)),
+            ("led-record", record),
+            ("led-overdub", on(self.overdub)),
+            ("led-play", on(self.playing())),
         ]
     }
 

@@ -614,4 +614,65 @@ mod tests {
         app.os_press(less, middle(less));
         assert_eq!(app.sequence().length, Length::Bars(3));
     }
+
+    fn ticks_of(app: &App, pad: u8) -> Vec<u32> {
+        let mut ticks: Vec<_> = app.sequence().tracks[0]
+            .events
+            .iter()
+            .filter(|event| event.pad == pad)
+            .map(|event| event.tick)
+            .collect();
+        ticks.sort_unstable();
+        ticks
+    }
+
+    fn press_tool(app: &mut App, tool: crate::screen::os::GridTool) {
+        let key = find_on(app, Tab::Grid, |spot| *spot == Spot::Tool(tool));
+        app.os_press(key, middle(key));
+    }
+
+    #[test]
+    fn the_edit_row_moves_fixes_and_doubles_the_pads_hits() {
+        use crate::screen::os::GridTool;
+        let mut app = app();
+        app.sequence_mut_for_test().tracks[0].events.clear();
+        app.sequence_mut_for_test().swing = 0.5;
+        app.recording = Recording::On;
+        app.start_pass();
+        app.grid = 0;
+        hit(&mut app, 0, 300);
+        hit(&mut app, 0, 12_100);
+        app.recording = Recording::Off;
+        app.select(0);
+        assert_eq!(ticks_of(&app, 0), [12, 484]);
+        // Back to 1/16, then onto it.
+        let snap = find_on(&mut app, Tab::Grid, |spot| *spot == Spot::Snap(1));
+        app.os_press(snap, middle(snap));
+        press_tool(&mut app, GridTool::FixTiming);
+        assert_eq!(ticks_of(&app, 0), [0, 480]);
+        press_tool(&mut app, GridTool::Later);
+        assert_eq!(ticks_of(&app, 0), [240, 720]);
+        press_tool(&mut app, GridTool::Earlier);
+        press_tool(&mut app, GridTool::Earlier);
+        assert_eq!(ticks_of(&app, 0), [240, 7440]);
+        press_tool(&mut app, GridTool::Double);
+        assert_eq!(app.sequence().length, Length::Bars(4));
+        assert_eq!(ticks_of(&app, 0), [240, 7440, 7920, 15_120]);
+        press_tool(&mut app, GridTool::Clear);
+        assert!(ticks_of(&app, 0).is_empty());
+    }
+
+    #[test]
+    fn a_finer_snap_shows_more_cells() {
+        let mut app = app();
+        app.open_os();
+        app.os = Some(Tab::Grid);
+        let sequence = app.sequence().clone();
+        assert_eq!(app.os_grid(&sequence).total, 32);
+        app.grid = PPQ / 8;
+        assert_eq!(app.os_grid(&sequence).total, 64);
+        app.grid = PPQ / 6;
+        let grid = app.os_grid(&sequence);
+        assert_eq!((grid.total, grid.bar, grid.beat), (48, 24, 6));
+    }
 }

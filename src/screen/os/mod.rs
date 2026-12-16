@@ -18,7 +18,7 @@ mod program;
 mod sample;
 mod sounds;
 
-pub use grid::{Grid, Keys};
+pub use grid::{Grid, GridTool, Keys, SNAP_NAMES};
 pub use main::pad_velocity;
 pub use mixer::MixStrip;
 pub use program::{Card, Control};
@@ -212,6 +212,10 @@ pub enum Spot {
     Notes,
     /// The notes an octave lower or higher.
     Octave(i32),
+    /// What the grid's cells and recorded hits snap to, by its place in SNAP_NAMES.
+    Snap(usize),
+    /// A key of the grid's edit row.
+    Tool(GridTool),
     /// A row of the piano roll: plays that note.
     Key(usize),
     /// The pad before or after the selected one.
@@ -866,6 +870,10 @@ mod tests {
                 now: Some(5),
                 lane: vec![0.5; 32],
                 keys: None,
+                snap: 1,
+                pad_hits: 8,
+                can_double: true,
+                ..Grid::default()
             },
             sample: Some(Sample {
                 name: "Break".into(),

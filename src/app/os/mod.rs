@@ -200,6 +200,7 @@ impl App {
                     .any(|one| usize::from(one.knob) == knob)
             }),
             echo_time: self.project.mix.echo_time,
+            xy: self.xy.then_some([self.master.filter, self.master.echo]),
             browser: if tab == Tab::Sounds {
                 self.os_browser()
             } else {

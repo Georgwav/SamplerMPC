@@ -103,11 +103,12 @@ impl App {
             Screen::Sample => self.sample_page(),
             Screen::Master => (
                 "MASTER".into(),
-                Body::Words {
-                    big: "Live effects".into(),
-                    small: "Turn the three knobs while it plays".into(),
+                Body::Effects {
+                    filter: self.master.filter,
+                    echo: self.master.echo,
+                    crunch: self.master.crunch,
                 },
-                "Double-click a knob to turn it off",
+                "Turn the knobs while it plays. Double-click one to turn it off",
             ),
             Screen::Chop => {
                 let (cuts, _) = self.cuts_shown();
@@ -126,14 +127,17 @@ impl App {
                 )
             }
             Screen::Pad => {
-                let rows = PAD_PAGES
+                let cells = PAD_PAGES
                     .iter()
                     .map(|(name, values)| ((*name).to_owned(), values.join(", ")))
                     .collect();
                 (
                     "PAD".into(),
-                    Body::List { rows, at: self.row },
-                    "Click a row; its three values are below",
+                    Body::Grid {
+                        cells,
+                        at: self.row,
+                    },
+                    "Turn SELECT or click a box; its three values are on the knobs",
                 )
             }
             Screen::Steps => {
@@ -150,7 +154,11 @@ impl App {
                 (
                     "STEPS".into(),
                     body,
-                    "Click a step, or press its pad. SHIFT + pad: the sound",
+                    if self.step().is_some() {
+                        "Click a step, or press its pad. SHIFT + pad: the sound"
+                    } else {
+                        "Push SELECT or press its pad to add a hit here"
+                    },
                 )
             }
             Screen::Mix => {
@@ -241,6 +249,7 @@ impl App {
             ),
             body,
             dials: self.dials(),
+            said: self.message.is_some(),
             hint,
             rows: None,
             shift: self.shift && !matches!(self.screen, Screen::Sounds),

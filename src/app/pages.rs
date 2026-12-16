@@ -210,10 +210,27 @@ impl App {
                 rows.push(("New sequence".into(), String::new()));
                 rows.push(("Copy this sequence".into(), String::new()));
                 rows.push(("Export".into(), "as a sound file".into()));
+                rows.push(("Beats".into(), "new, or open another".into()));
                 (
                     "SONG".into(),
                     Body::List { rows, at: self.row },
-                    "PLAY plays the song. Export is the last row",
+                    "PLAY plays the song. Export and Beats are the last rows",
+                )
+            }
+            Screen::Beats => {
+                let rows = self
+                    .projects()
+                    .into_iter()
+                    .map(|(name, note, _)| match note.as_str() {
+                        "" if name == "New project" => ("New beat".to_owned(), String::new()),
+                        "open" => (name, "open now".to_owned()),
+                        _ => (name, note),
+                    })
+                    .collect();
+                (
+                    "BEATS".into(),
+                    Body::List { rows, at: self.row },
+                    "Turn SELECT to a beat, push to open it. It is saved as you go",
                 )
             }
         };
@@ -270,7 +287,7 @@ impl App {
             },
             Screen::Steps => format!("{}, bar {}", self.name(), self.row / self.bar_steps() + 1),
             Screen::Sounds => self.sounds_subject(),
-            Screen::Export => String::new(),
+            Screen::Export | Screen::Beats => String::new(),
             Screen::Pad | Screen::Mix => self.name(),
         }
     }
@@ -806,7 +823,7 @@ impl App {
                     times,
                 ]
             }
-            Screen::Home | Screen::Sounds => {
+            Screen::Home | Screen::Sounds | Screen::Beats => {
                 let space = amount(&pad, EffectKind::Space);
                 let Some(layer) = layer else {
                     return ["Speed", "Pitch", "Space"].map(|name| dial(name, "-", 0.0));
@@ -1105,17 +1122,17 @@ impl App {
                 self.export_choice.loops = choice(share, 8) as u32 + 1;
                 self.changed = true;
             }
-            (Screen::Home | Screen::Sounds, 0) => {
+            (Screen::Home | Screen::Sounds | Screen::Beats, 0) => {
                 // Catches on normal speed, so it is easy to get back to.
                 let turn = share * 4.0 - 2.0;
                 let speed = if turn.abs() < 0.04 { 1.0 } else { turn.exp2() };
                 self.edit_layer("speed", |layer| layer.speed = speed);
             }
-            (Screen::Home | Screen::Sounds, 1) => {
+            (Screen::Home | Screen::Sounds | Screen::Beats, 1) => {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
                 self.edit_layer("pitch", |layer| layer.semitones = semitones);
             }
-            (Screen::Home | Screen::Sounds, _) => {
+            (Screen::Home | Screen::Sounds | Screen::Beats, _) => {
                 self.set_effect(EffectKind::Space, share);
             }
             (Screen::Chop, 0 | 1) => self.trim(index == 1, share),
@@ -1362,7 +1379,8 @@ impl App {
         match self.screen {
             Screen::Pad => PAD_PAGES.len(),
             Screen::Steps => self.step_levels().len(),
-            Screen::Song => self.project.sequences.len() + 3,
+            Screen::Song => self.project.sequences.len() + 4,
+            Screen::Beats => self.projects().len(),
             Screen::Sounds => self.project.sounds.len() + 1 + self.shelf.sounds.len(),
             _ => 0,
         }
@@ -1418,6 +1436,7 @@ impl App {
             },
             Screen::Pad => self.preview(),
             Screen::Master => {}
+            Screen::Beats => self.choose_project(self.row),
             Screen::Export if !self.exporting() => self.export(),
             Screen::Export => {}
             Screen::Tempo => self.start_typing_tempo(),
@@ -1432,11 +1451,7 @@ impl App {
                     self.add_layer(id);
                 } else if let Some(id) = id {
                     self.place(id);
-                    self.say(format!(
-                        "{} is on pad {}",
-                        self.name(),
-                        self.selection.pad % PADS_PER_BANK + 1
-                    ));
+                    self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
                 }
             }
             Screen::Chop => self.send_parts(),
@@ -1444,7 +1459,14 @@ impl App {
             Screen::Mix => self.edit_pad("mute", |pad| pad.mute = !pad.mute),
             Screen::Song => {
                 let count = self.project.sequences.len();
-                if self.row == count + 2 {
+                if self.row == count + 3 {
+                    self.screen = Screen::Beats;
+                    self.row = self
+                        .projects()
+                        .iter()
+                        .position(|row| row.1 == "open")
+                        .unwrap_or(0);
+                } else if self.row == count + 2 {
                     self.open_device_export();
                 } else if self.row >= count {
                     self.new_sequence(self.row > count);

@@ -184,7 +184,12 @@ fn add_a_loop_and_chop_it_onto_pads() {
     player.app.press(Key::Open(Screen::Chop));
     assert_eq!(player.app.page().title, "CHOP");
     assert_eq!(player.app.page().subject, "4 parts");
+    // Push puts them on the next pad pressed: here the first of bank C, empty.
     player.app.push_select();
+    assert!(player.app.page().banner.is_some());
+    player.app.press(Key::Bank);
+    player.app.press_pad(0, 100);
+    assert!(player.app.page().banner.is_none());
     assert_eq!(player.app.selection.pad, 32);
     player.until(|player| player.tap(3) > 0.1);
     player.app.press(Key::Undo);
@@ -649,5 +654,88 @@ fn chop_cut_by_hand_and_save_an_edit_from_the_device() {
         player.run(0.01);
         player.app.project.sounds.len() > sounds
     });
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// Goat's first real try (Dec 2026): two samples chopped, laid next to each other on empty pads
+/// of your choosing, pitched down with NOTES, crunched, looped, and an 808 under it.
+#[test]
+fn two_chops_on_pads_you_choose_pitched_crunched_and_looped_with_an_808() {
+    let mut player = Player::new("goat");
+    for (name, pitch) in [("Vocal", 600.0), ("Keys", 300.0)] {
+        let file = player.home.join(format!("{name}.wav"));
+        let audio: Vec<[f32; 2]> = (0..RATE as usize * 2)
+            .map(|frame| {
+                let t = (frame % 24_000) as f32 / RATE as f32;
+                [(t * pitch).sin() * (-t * 20.0).exp(); 2]
+            })
+            .collect();
+        files::write(&file, &audio, RATE).unwrap();
+        player.app.add_file(file);
+        player.until(|player| {
+            player.run(0.01);
+            player.app.page().title == name
+        });
+    }
+    // Bank A holds the kit; the two files went on B1 and B2.
+    for (from, to) in [(16, 32), (17, 36)] {
+        player.app.select(from);
+        player.app.press(Key::Open(Screen::Chop));
+        player.app.push_select();
+        let page = player.app.page();
+        let (what, _) = page.banner.expect("it asks for a pad");
+        assert!(what.starts_with("Press a pad"), "{what}");
+        // Bank C is empty: the pad pressed gets the first part, the empty ones after it the rest.
+        player.app.press(Key::Bank);
+        player.app.press_pad(to - 32, 100);
+        assert_eq!(player.app.selection.pad, to);
+        assert!(player.app.page().banner.is_none());
+        player.app.press(Key::Stop);
+    }
+    // NOTES: pad 9 plays it as it is, the pads under it go down.
+    player.app.select(32);
+    // A chop is prepared in the background, so the first presses may be silent.
+    player.until(|player| player.tap(0) > 0.05);
+    player.app.press(Key::Notes);
+    let (what, _) = player.app.page().banner.expect("NOTES is named while on");
+    assert!(what.starts_with("Notes"), "{what}");
+    player.until(|player| player.tap(8) > 0.05);
+    player.until(|player| player.tap(0) > 0.05);
+    player.run(0.6);
+    player.app.press(Key::Notes);
+    assert!(player.app.page().banner.is_none());
+    // Crunch on the PAD page's Drive row.
+    player.app.press(Key::Open(Screen::Pad));
+    player.app.turn_select(3);
+    player.app.set_dial(0, 0.7);
+    assert_eq!(player.app.page().dials[0].name, "Crunch");
+    assert_ne!(player.app.page().dials[0].value, "0%");
+    player.app.press(Key::Back);
+    // A loop of the two chops, then an 808 from bank A under it.
+    player.app.press(Key::Stop);
+    player.run(2.5);
+    player.app.press(Key::Record);
+    player.tap(0);
+    player.run(0.45);
+    player.tap(4);
+    player.run(0.45);
+    player.app.press(Key::Record);
+    let pads: Vec<u8> = player.events().iter().map(|one| one.1).collect();
+    assert!(pads.contains(&32) && pads.contains(&36), "{pads:?}");
+    player.app.press(Key::Stop);
+    player.app.select(8);
+    player.run(0.3);
+    // OVERDUB plays and records over what is there.
+    player.app.press(Key::Overdub);
+    player.run(0.3);
+    let heard = player.tap(8);
+    player.run(0.3);
+    assert!(heard > 0.05, "the 808 sounds");
+    player.app.press(Key::Stop);
+    let pads: Vec<u8> = player.events().iter().map(|one| one.1).collect();
+    assert!(
+        pads.contains(&8) && pads.contains(&32) && pads.contains(&36),
+        "{pads:?}"
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }

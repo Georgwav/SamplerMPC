@@ -845,12 +845,66 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_goes_on_the_pad_you_press_and_back_cancels() {
+        use crate::app::Key;
+        let mut app = with_tone();
+        let id = app.selection.layer_of(&app.project).unwrap().sound;
+        let home = app.selection.pad;
+        let at = app.bank * PADS_PER_BANK + 6;
+        // On the device: SOUNDS, turn to it, push, then the pad.
+        app.press(Key::Open(Screen::Sounds));
+        app.row = 1;
+        app.push_select();
+        assert!(app.banner().unwrap().0.starts_with("Press a pad"));
+        assert_eq!(app.pad_light(6).0, 3, "empty pads blink while waiting");
+        app.press(Key::Back);
+        assert!(app.banner().is_none());
+        app.push_select();
+        app.press_pad(6, 100);
+        assert!(app.pads()[at].layers.iter().any(|one| one.sound == id));
+        assert_eq!(app.selection.pad, at);
+        // From a list on the touch screen: it goes to the first pad it is on.
+        app.select(at + 3);
+        app.pick_sound(id);
+        assert_eq!(app.selection.pad, home.min(at));
+    }
+
+    #[test]
+    fn modes_that_change_the_pads_are_named_and_left_in_one_press() {
+        use crate::app::Key;
+        let mut app = with_tone();
+        assert!(app.banner().is_none());
+        app.press(Key::Levels);
+        assert!(app.banner().unwrap().0.starts_with("16 Levels"));
+        app.leave_mode();
+        assert!(!app.levels && app.banner().is_none());
+        app.press(Key::Notes);
+        assert!(app.banner().unwrap().0.starts_with("Notes"));
+        app.leave_mode();
+        assert!(app.scale.is_none() && app.banner().is_none());
+    }
+
+    #[test]
     fn parts_on_pads_come_with_a_sequence_that_plays_them_in_order() {
         let mut app = with_tone();
         app.edit_sequence("tempo", |one| one.tempo = 120.0);
         let before = app.project.sequences.len();
         app.parts = 4; // four parts of a quarter second: half a beat each
         app.send_parts();
+        assert_eq!(
+            app.project.sequences.len(),
+            before,
+            "waits for the pad to put them on"
+        );
+        assert!(app.banner().is_some());
+        app.press_pad(5, 100);
+        let at = app.bank * PADS_PER_BANK + 5;
+        assert!(app.banner().is_none());
+        assert_eq!(
+            app.selection.pad, at,
+            "the first part is on the pad pressed"
+        );
+        assert!((at..at + 4).all(|pad| !app.pads()[pad].layers.is_empty()));
         assert_eq!(app.project.sequences.len(), before + 1);
         let sequence = app.sequence();
         assert!(sequence.name.starts_with("Chop of"));
@@ -861,6 +915,7 @@ mod tests {
         assert_eq!(ticks, [0, half, half * 2, half * 3]);
         assert_eq!(sequence.length, Length::Bars(1));
         // One undo takes the pads and the sequence back.
+        assert!(app.pads()[at + 4].layers.is_empty());
         app.undo(true);
         assert_eq!(app.project.sequences.len(), before);
     }

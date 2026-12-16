@@ -105,7 +105,7 @@ impl App {
                     rows: self.sound_rows(),
                     at: self.row,
                 },
-                "Turn SELECT to hear each sound. Push: onto the pad. SHIFT + push: as a layer",
+                "Turn SELECT to hear each sound. Push, then press a pad: it goes there. SHIFT + push: as a layer",
             ),
             Screen::Export => self.export_page(),
             Screen::Sample => self.sample_page(),
@@ -781,22 +781,29 @@ impl App {
         (lines, cuts.len())
     }
 
-    /// Puts every part on its own pad, in an empty bank if there is one.
+    /// Puts every part on its own pad: the next pad pressed takes the first, and the empty
+    /// pads after it the rest. Until then the empty pads blink and both screens say so.
     pub(super) fn send_parts(&mut self) {
         let Some(layer) = self.selection.layer_of(&self.project).cloned() else {
             return;
         };
         let parts = self.cuts();
-        let pads = self.pads();
-        let empty = |pad: &usize| pads[*pad].layers.is_empty();
-        let mut free: Vec<usize> = (0..PADS).filter(empty).collect();
-        let banks = parts.len().div_ceil(PADS_PER_BANK);
-        if let Some(bank) = (0..=8usize.saturating_sub(banks)).find(|bank| {
-            (bank * PADS_PER_BANK..(bank + banks) * PADS_PER_BANK)
-                .all(|pad| pads.get(pad).is_some_and(|pad| pad.layers.is_empty()))
-        }) {
-            free.retain(|pad| *pad >= bank * PADS_PER_BANK);
+        if parts.is_empty() {
+            return;
         }
+        self.start_placing(super::placing::Placing::Parts { layer, parts });
+    }
+
+    /// The parts of a sound, the first on pad `at` and the rest on the empty pads after it.
+    pub(super) fn put_parts(&mut self, layer: Layer, parts: &[(usize, usize)], at: usize) {
+        let pads = self.pads();
+        let free: Vec<usize> = std::iter::once(at)
+            .chain(
+                (1..PADS)
+                    .map(|step| (at + step) % PADS)
+                    .filter(|pad| pads[*pad].layers.is_empty()),
+            )
+            .collect();
         let placed = parts.len().min(free.len());
         let color = self.pad().map_or(0, |pad| pad.color);
         // A new sequence that plays the parts where they fell, so PLAY gives the sound back.
@@ -810,7 +817,7 @@ impl App {
             .get(&layer.sound)
             .map_or_else(String::new, |sound| sound.name.clone());
         let sequence = (placed > 1)
-            .then(|| chop_sequence(self.sequence(), &parts, &free[..placed], rate, &name));
+            .then(|| chop_sequence(self.sequence(), parts, &free[..placed], rate, &name));
         let made = sequence.is_some();
         self.edit("chop", |project, selection| {
             if let Some(mut sequence) = sequence {
@@ -848,8 +855,10 @@ impl App {
         } else {
             ""
         };
+        let pad = self.pad_name();
         self.say(match placed {
             0 => "No empty pads left".to_owned(),
+            1 => format!("It is on pad {pad}. Play it, or press REC to record it"),
             _ if placed < parts.len() => {
                 format!("{placed} of {} parts fit on the pads{and}", parts.len())
             }
@@ -1564,8 +1573,16 @@ impl App {
                 } else if let Some(id) = id.filter(|_| self.shift) {
                     self.add_layer(id);
                 } else if let Some(id) = id {
-                    self.place(id);
-                    self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
+                    // Push, then the pad it should go on. A second push: where it already is,
+                    // or the next empty pad.
+                    if matches!(self.placing, Some(super::placing::Placing::Sound(one)) if one == id)
+                    {
+                        self.placing = None;
+                        self.place(id);
+                        self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
+                    } else {
+                        self.start_placing(super::placing::Placing::Sound(id));
+                    }
                 }
             }
             Screen::Chop => self.push_chop(),

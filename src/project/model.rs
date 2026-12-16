@@ -433,6 +433,32 @@ pub struct Track {
     pub mute: bool,
 }
 
+/// How one hit is shaped beyond how hard it is: what 16 Levels set besides loudness.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shape {
+    /// How open a low-pass is, 0 to 1; 1 lets everything through.
+    pub filter: f32,
+    /// How much of the sound plays before it is let go, 0 to 1; 1 plays it whole.
+    pub length: f32,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            filter: 1.0,
+            length: 1.0,
+        }
+    }
+}
+
+impl Shape {
+    /// Plays the sound as it is.
+    pub fn is_plain(&self) -> bool {
+        self.filter >= 1.0 && self.length >= 1.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub tick: u32,
@@ -446,6 +472,9 @@ pub struct Event {
     pub chance: u8,
     /// Hits played within the step.
     pub ratchet: u8,
+    /// Filter and length, as 16 Levels played them.
+    #[serde(default, skip_serializing_if = "Shape::is_plain")]
+    pub shape: Shape,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

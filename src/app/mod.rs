@@ -281,6 +281,8 @@ pub struct App {
     os_lane: usize,
     /// The sequence's new name typed so far, while it is being renamed.
     naming: Option<String>,
+    /// The part of the song the Song tab's keys change.
+    song_at: usize,
     /// The grid as a piano roll of the selected pad, from this pitch up; None shows the pads.
     os_notes: Option<i8>,
     /// The parts last found, for which sound, stretch and way of chopping.
@@ -397,6 +399,7 @@ impl App {
             os_stretch: None,
             os_lane: 0,
             naming: None,
+            song_at: 0,
             os_notes: None,
             chopped: std::cell::RefCell::new(None),
             record_pass: None,
@@ -1488,7 +1491,9 @@ impl App {
             (Key::Play, false) if self.playing() => self.stop(),
             (Key::Play, false) if self.recording == Recording::Armed => self.count_in(),
             (Key::Play, false) => {
-                self.song = self.screen == Screen::Song && !self.project.song.is_empty();
+                let song_shown =
+                    self.screen == Screen::Song || self.os == Some(crate::screen::os::Tab::Song);
+                self.song = song_shown && !self.project.song.is_empty();
                 self.send_pattern();
                 self.send(Command::Play);
             }

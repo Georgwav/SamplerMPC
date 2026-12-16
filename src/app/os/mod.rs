@@ -6,6 +6,7 @@ mod main;
 mod mixer;
 mod program;
 mod sample;
+mod song;
 mod sounds;
 
 pub(super) use sounds::Browse;
@@ -191,6 +192,11 @@ impl App {
             } else {
                 Default::default()
             },
+            song: if tab == Tab::Song {
+                self.os_song()
+            } else {
+                Default::default()
+            },
         }
     }
 
@@ -259,6 +265,7 @@ impl App {
             // Each tab answers its own.
             _ => {
                 let _ = self.main_press(hit)
+                    || self.song_press(hit)
                     || self.grid_press(hit, (x, y))
                     || self.sample_press(hit, x);
             }
@@ -585,6 +592,7 @@ mod tests {
         for tab in [
             Tab::Main,
             Tab::Grid,
+            Tab::Song,
             Tab::Sample,
             Tab::Program,
             Tab::Mixer,

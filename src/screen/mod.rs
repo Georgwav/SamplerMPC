@@ -286,11 +286,11 @@ impl Canvas {
             }
             let middle = &mut line[(from - first) * 4..(to - first) * 4];
             if down >= 1.0 && ink[3] == 255 {
-                for pixel in middle.chunks_exact_mut(4) {
+                for pixel in middle.as_chunks_mut::<4>().0 {
                     pixel.copy_from_slice(&ink);
                 }
             } else {
-                for pixel in middle.chunks_exact_mut(4) {
+                for pixel in middle.as_chunks_mut::<4>().0 {
                     blend(pixel, ink, down);
                 }
             }

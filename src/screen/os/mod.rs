@@ -707,7 +707,11 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
             ),
             Spot::Stop => ui.fill([cx - 6.5, cy - 6.5, 13.0, 13.0], 2.0, ink),
             _ => {
-                let dot = if on { ui.inks.on_accent } else { ui.inks.accent };
+                let dot = if on {
+                    ui.inks.on_accent
+                } else {
+                    ui.inks.accent
+                };
                 ui.fill([cx - 7.5, cy - 7.5, 15.0, 15.0], 7.5, dot);
             }
         }

@@ -161,7 +161,11 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             _ => ui.inks.dim,
         };
         let dot = (row * 0.18).min(4.5);
-        let lit = mix(color, rgb(design::color("color.light.white")), pad.lit * 0.7);
+        let lit = mix(
+            color,
+            rgb(design::color("color.light.white")),
+            pad.lit * 0.7,
+        );
         ui.fill(
             [x + 8.0, ry + row / 2.0 - dot, dot * 2.0, dot * 2.0],
             dot,

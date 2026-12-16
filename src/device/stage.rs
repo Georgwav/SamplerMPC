@@ -216,7 +216,9 @@ pub fn help(control: Control) -> &'static str {
                 "TAP TEMPO: press it in time to set the tempo. SHIFT: match the sound's tempo"
             }
             Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: the ones before",
-            Key::Repeat => "REPEAT: hold a pad and it repeats in time",
+            Key::Repeat => {
+                "REPEAT: hold a pad and it repeats in time. SHIFT: it keeps going once let go"
+            }
             Key::Levels => "SOFT TO HARD: the 16 pads play this sound, from soft to hard",
             Key::Notes => "NOTES: the pads play this sound as a scale. SHIFT: chords",
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",

@@ -4,13 +4,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::{App, Screen};
+use super::{App, PADS_PER_BANK, Recording, Screen};
 use crate::audio::engine::{Command, Report};
-use crate::audio::midi::{self, Message, Order, Out, Target, Tempo};
+use crate::audio::midi::{self, Message, Order, Out, Target, Tempo, route};
 use crate::project::model::PPQ;
 use crate::project::store;
 
@@ -122,9 +123,12 @@ impl App {
             .as_ref()
             .map(|midi| midi.heard().collect())
             .unwrap_or_default();
-        for (at, message) in heard {
+        for (at, message, played) in heard {
+            self.already_played = played;
             self.heard(at, message);
+            self.already_played = false;
         }
+        self.route.store(self.route(), Relaxed);
         if self.link.saved.follow {
             self.follow_clock();
         }
@@ -135,6 +139,24 @@ impl App {
             out.send(Order::Tempo(tempo));
             self.link.told = tempo;
         }
+    }
+
+    /// Whether a MIDI note may play its pad straight from the MIDI thread: only when
+    /// pressing a pad would do nothing else that changes what is heard.
+    fn route(&self) -> u32 {
+        let special = self.copy
+            || self.soloing
+            || self.erase
+            || self.mute
+            || self.xy
+            || self.levels
+            || self.scale.is_some()
+            || self.screen == Screen::Steps && !self.shift
+            // The first hit starts the recording, so it must come after Play.
+            || self.recording == Recording::Armed;
+        let bank = (self.bank * PADS_PER_BANK) as u32 & route::BANK;
+        let full = if self.full { route::FULL } else { 0 };
+        bank | full | if special { 0 } else { route::PLAIN }
     }
 
     /// One message from MIDI IN, which arrived `at`.

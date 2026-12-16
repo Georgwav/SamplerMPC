@@ -260,6 +260,8 @@ pub struct Pad {
     pub mode: PadMode,
     /// Waits for the next beat instead of playing at once.
     pub snap: bool,
+    /// Hit again, it rings on under the new hit instead of being cut.
+    pub ring: bool,
     pub mute: bool,
     pub choke: Option<u8>,
     pub color: u8,
@@ -279,6 +281,7 @@ impl Default for Pad {
             pick: LayerPick::default(),
             mode: PadMode::default(),
             snap: false,
+            ring: false,
             mute: false,
             choke: None,
             color: 0,

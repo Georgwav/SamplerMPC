@@ -47,5 +47,5 @@ fn make(rate: u32, hertz: f32, fall: f32, contact: f32, level: f32) -> Arc<Clip>
         let x = body * (-t * fall).exp() * 0.6 + smooth * contact * (-t * fall * 5.0).exp() * 2.0;
         [x * rise * level; 2]
     });
-    Arc::new(Clip(sound.collect()))
+    Arc::new(Clip::new(sound.collect()))
 }

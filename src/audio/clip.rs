@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use signalsmith_stretch::Stretch as Stretcher;
 
 use super::effects;
-use super::engine::{Clip, Frame};
+use super::engine::{Clip, Frame, HIGHER};
 use crate::project::model::{Effect, Layer, Stretch};
 
 /// How far a quiet sound is lifted, and to where.
@@ -18,7 +18,7 @@ pub fn render(sound: &[Frame], source: u32, layer: &Layer, inserts: &[Effect], r
     let start = (layer.start as usize).min(end);
     let mut audio = sound[start..end].to_vec();
     if audio.is_empty() {
-        return Clip(audio);
+        return Clip::new(audio);
     }
     if layer.reverse {
         audio.reverse();
@@ -29,7 +29,27 @@ pub fn render(sound: &[Frame], source: u32, layer: &Layer, inserts: &[Effect], r
         Stretch::Vinyl => resample(&audio, turn * layer.speed * (semitones / 12.0).exp2()),
         Stretch::Warp => warp(resample(&audio, turn), rate, layer.speed, semitones),
     };
-    Clip(finish(audio, layer, inserts, rate))
+    with_higher(finish(audio, layer, inserts, rate), rate)
+}
+
+/// Longest sound, in seconds, that gets softer copies for playing higher: melodic
+/// sounds are short, and the copies take three times the memory again.
+const MOST_HIGHER: u32 = 6;
+/// Copies made, half an octave apart: enough for three octaves up.
+const COPIES: i32 = 6;
+
+/// The audio as a clip, with copies to play higher from that never fold back down:
+/// each is slower by half an octave more and keeps only what half an octave up
+/// would still leave below the highest note there is.
+pub fn with_higher(audio: Vec<Frame>, rate: u32) -> Clip {
+    if audio.len() > (rate * MOST_HIGHER) as usize {
+        return Clip::new(audio);
+    }
+    let top = 0.97 / HIGHER;
+    let copies = (0..COPIES)
+        .map(|copy| resample_below(&audio, HIGHER.powi(copy), top))
+        .collect();
+    Clip(audio, copies)
 }
 
 fn finish(mut audio: Vec<Frame>, layer: &Layer, inserts: &[Effect], rate: u32) -> Vec<Frame> {
@@ -71,12 +91,18 @@ fn warp(audio: Vec<Frame>, rate: u32, speed: f64, semitones: f64) -> Vec<Frame> 
 
 /// Reads the audio `step` frames at a time through a windowed sinc.
 pub fn resample(audio: &[Frame], step: f64) -> Vec<Frame> {
-    const REACH: f64 = 16.0;
     if (step - 1.0).abs() < 1e-9 {
         return audio.to_vec();
     }
     // Playing faster would fold the top back down, so it is taken off first.
-    let cutoff = (1.0 / step).min(1.0) * 0.97;
+    resample_below(audio, step, 0.97)
+}
+
+/// Like `resample`, keeping only what lies below `top` of the new rate's highest note,
+/// where 1 is everything up to it.
+pub fn resample_below(audio: &[Frame], step: f64, top: f64) -> Vec<Frame> {
+    const REACH: f64 = 16.0;
+    let cutoff = (1.0 / step).min(1.0) * top;
     let reach = REACH / cutoff;
     let kernel = Kernel::new(cutoff, reach);
     let length = (audio.len() as f64 / step).round() as usize;
@@ -255,5 +281,14 @@ mod tests {
         assert!((peak - PEAK).abs() < 0.01);
         let silent = render(&[[0.0; 2]; 100], 48_000, &layer(100, 48_000), &[], 48_000);
         assert!(silent.0.iter().flatten().all(|x| *x == 0.0));
+    }
+
+    #[test]
+    #[ignore = "a timing, run by hand"]
+    fn resampling_a_minute_is_quick() {
+        let audio = tone(440.0, 44_100, 60.0);
+        let start = std::time::Instant::now();
+        let out = resample(&audio, 44_100.0 / 48_000.0);
+        println!("{} frames in {:?}", out.len(), start.elapsed());
     }
 }

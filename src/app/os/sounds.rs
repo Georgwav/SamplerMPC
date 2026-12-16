@@ -121,7 +121,7 @@ impl App {
                 [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
             })
             .collect();
-        self.send(Command::Preview(Arc::new(Clip(clip))));
+        self.send(Command::Preview(Arc::new(Clip::new(clip))));
         frames.len() as f32 / audio.rate as f32
     }
 
@@ -132,7 +132,7 @@ impl App {
     /// Stops a sound being heard.
     fn stop_hearing(&mut self) {
         self.browse.heard = None;
-        self.send(Command::Preview(Arc::new(Clip(Vec::new()))));
+        self.send(Command::Preview(Arc::new(Clip::new(Vec::new()))));
     }
 
     /// How far through the sound being heard it is, while it is.

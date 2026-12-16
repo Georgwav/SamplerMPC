@@ -184,7 +184,14 @@ struct Desk {
     last_detent: Instant,
     /// Sound lives as long as this does.
     output: Output,
+    /// When the screen last said the sound broke up, so it says so once, not on and on.
+    broke_up: Option<Instant>,
 }
+
+/// Said on the screen when the computer could not keep up and the sound broke up.
+const BROKE_UP: &str = "The sound broke up: the computer is busy";
+/// Said at most this often.
+const BROKE_UP_AGAIN: Duration = Duration::from_secs(20);
 
 /// Said on the screen while nothing can be heard.
 const NO_SPEAKERS: &str = "No speakers: plug some in";
@@ -261,6 +268,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         turning: None,
         last_detent: Instant::now(),
         output,
+        broke_up: None,
     };
     events.run_app(&mut desk)?;
     Ok(())
@@ -494,6 +502,12 @@ impl Desk {
             Some(Speakers::Lost) => self.app.say(NO_SPEAKERS),
             Some(Speakers::Back) => self.app.say("Speakers found"),
             None => {}
+        }
+        if self.output.take_dropouts() > 0
+            && self.broke_up.is_none_or(|at| at.elapsed() > BROKE_UP_AGAIN)
+        {
+            self.broke_up = Some(Instant::now());
+            self.app.say(BROKE_UP);
         }
         self.app.tick();
         if self.painting {

@@ -368,7 +368,7 @@ mod tests {
             .collect();
         let pad = KitPad {
             layers: vec![KitLayer {
-                clip: Arc::new(Clip(noise)),
+                clip: Arc::new(Clip::new(noise)),
                 velocity: (0, 127),
                 gain: 1.0,
             }],

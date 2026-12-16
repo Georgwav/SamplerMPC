@@ -21,6 +21,8 @@ const GIVING_WAY: usize = 16;
 /// Seconds a cut-off voice takes to fade, so it never clicks.
 const RELEASE: f32 = 0.008;
 const COMMANDS: usize = 1024;
+/// Hits waiting in the fast lane.
+const FAST: usize = 256;
 /// Notes held at once that the arpeggio walks through.
 const NOTES: usize = 32;
 const TOUCHES: usize = 12;
@@ -33,8 +35,20 @@ const KIT: usize = PADS + 2;
 /// What a preview plays on, apart from every pad.
 const PREVIEW: u8 = u8::MAX;
 
-/// A finished piece of audio, already stretched, faded and at the output's rate.
-pub struct Clip(pub Vec<Frame>);
+/// A finished piece of audio, already stretched, faded and at the output's rate, and,
+/// for a sound that may be played higher, softer copies of it to play higher from.
+pub struct Clip(pub Vec<Frame>, pub Vec<Vec<Frame>>);
+
+impl Clip {
+    /// A clip that is only ever played at its own pitch, or is fine to sound harsh higher up.
+    pub fn new(frames: Vec<Frame>) -> Self {
+        Self(frames, Vec::new())
+    }
+}
+
+/// How much faster each copy in a clip's second list is than the one before:
+/// half an octave, so no copy is ever played more than that faster.
+pub const HIGHER: f64 = std::f64::consts::SQRT_2;
 
 #[derive(Clone)]
 pub struct KitLayer {
@@ -51,6 +65,8 @@ pub struct KitPad {
     pub choke: Option<u8>,
     /// Played by hand while the sequence runs, it waits for the next beat.
     pub snap: bool,
+    /// Hit again, it rings on under the new hit instead of making way for it.
+    pub ring: bool,
     /// How much softer a soft hit is, 0 to 1.
     pub dynamics: f32,
     pub level: f32,
@@ -66,6 +82,7 @@ impl Default for KitPad {
             mode: PadMode::default(),
             choke: None,
             snap: false,
+            ring: false,
             dynamics: 1.0,
             level: 1.0,
             pan: 0.0,
@@ -246,6 +263,8 @@ pub struct Status {
     pub voices: AtomicU32,
     /// The shared echo still has something to say.
     pub ringing: AtomicBool,
+    /// Frames between the engine playing something and the speakers sounding it.
+    pub latency: AtomicU32,
     /// For the device's lights.
     peaks: [AtomicU32; 2],
     /// For the screen's meters, which read on their own clock.
@@ -262,6 +281,7 @@ impl Default for Status {
             clock: AtomicU64::new(0),
             voices: AtomicU32::new(0),
             ringing: AtomicBool::new(false),
+            latency: AtomicU32::new(0),
             peaks: Default::default(),
             out_peaks: Default::default(),
             pad_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -305,6 +325,8 @@ struct Voice {
     position: f64,
     /// Frames of the clip per frame of output.
     step: f64,
+    /// Which copy it plays: 0 the clip itself, 1 on the softer ones from the second list.
+    level: usize,
     gain: Frame,
     send: f32,
     looped: bool,
@@ -321,6 +343,8 @@ struct Voice {
 pub struct Engine {
     rate: f32,
     commands: Consumer<Command>,
+    /// Hits sent straight from MIDI, never waiting on the window.
+    fast: Consumer<Command>,
     trash: Producer<Trash>,
     reports: Producer<Report>,
     status: Arc<Status>,
@@ -377,6 +401,7 @@ pub enum Arp {
 /// The app's end of the engine.
 pub struct Remote {
     commands: Producer<Command>,
+    fast: Option<Producer<Command>>,
     trash: Consumer<Trash>,
     reports: Consumer<Report>,
     heard: Consumer<Frame>,
@@ -388,6 +413,12 @@ impl Remote {
     pub fn send(&mut self, command: Command) -> bool {
         self.clean();
         self.commands.push(command).is_ok()
+    }
+
+    /// A second way in, for one other thread to send hits by: MIDI notes go straight in
+    /// this way, instead of waiting for the window to finish drawing. Given out once.
+    pub fn fast_lane(&mut self) -> Option<Producer<Command>> {
+        self.fast.take()
     }
 
     /// The next thing that was played.
@@ -408,6 +439,7 @@ impl Remote {
 
 pub fn engine(rate: u32) -> (Remote, Engine) {
     let (commands, incoming) = RingBuffer::new(COMMANDS);
+    let (fast_in, fast) = RingBuffer::new(FAST);
     let (outgoing, trash) = RingBuffer::new(COMMANDS * 4);
     let (played, reports) = RingBuffer::new(COMMANDS * 4);
     let (heard, ears) = RingBuffer::new(rate as usize * 2);
@@ -415,6 +447,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
     let engine = Engine {
         rate: rate as f32,
         commands: incoming,
+        fast,
         trash: outgoing,
         reports: played,
         status: Arc::clone(&status),
@@ -453,6 +486,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
     (
         Remote {
             commands,
+            fast: Some(fast_in),
             trash,
             reports,
             heard: ears,
@@ -468,6 +502,12 @@ impl Engine {
         // Leaves commands waiting rather than risk freeing memory here.
         while self.trash.slots() > VOICES + GIVING_WAY {
             let Ok(command) = self.commands.pop() else {
+                break;
+            };
+            self.apply(command);
+        }
+        while self.trash.slots() > VOICES + GIVING_WAY {
+            let Ok(command) = self.fast.pop() else {
                 break;
             };
             self.apply(command);
@@ -528,6 +568,14 @@ impl Engine {
         self.status.ringing.store(self.echo.ringing(), Relaxed);
     }
 
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
     /// Lets every sound go at once, while nothing can be heard anyway.
     pub fn quiet(&mut self) {
         while let Some(voice) = self.voices.pop() {
@@ -541,6 +589,7 @@ impl Engine {
 
     /// Takes in everything sent while nothing could be heard, without playing any of it.
     pub fn catch_up(&mut self) {
+        while self.fast.pop().is_ok() {}
         while self.trash.slots() > VOICES + GIVING_WAY {
             let Ok(command) = self.commands.pop() else {
                 break;
@@ -783,6 +832,7 @@ impl Engine {
                     tune: 0,
                     position: 0.0,
                     step: 1.0,
+                    level: 0,
                     gain: [0.9; 2],
                     send: 0.0,
                     looped: false,
@@ -834,7 +884,8 @@ impl Engine {
         for voice in &mut self.voices {
             if voice.pad == pad {
                 // Different notes of one pad sound together, as a chord.
-                if voice.tune == tune {
+                // A loop always makes way, so a second press can stop it.
+                if voice.tune == tune && (voice.looped || !sound.ring) {
                     was_looping |= voice.looped && !voice.fading;
                     voice.fading = true;
                 }
@@ -867,15 +918,18 @@ impl Engine {
             let soft = 1.0 - f32::from(velocity) / 127.0;
             let level = sound.level * track_level * layer.gain * (1.0 - sound.dynamics * soft);
             let side = |share: f32| level * share * std::f32::consts::SQRT_2;
+            let looped = sound.mode == PadMode::Loop;
+            let (copy, step) = higher(&layer.clip, (f64::from(tune) / 12.0).exp2(), looped);
             self.voices.push(Voice {
                 clip: Arc::clone(&layer.clip),
                 pad,
                 tune,
                 position: 0.0,
-                step: (f64::from(tune) / 12.0).exp2(),
+                step,
+                level: copy,
                 gain: [side(angle.cos()), side(angle.sin())],
                 send: sound.send,
-                looped: sound.mode == PadMode::Loop,
+                looped,
                 held: sound.mode == PadMode::Hold,
                 release_in: length.filter(|_| sound.mode == PadMode::Hold),
                 fade: 1.0,
@@ -973,11 +1027,29 @@ impl Engine {
     }
 }
 
+/// Which copy of the clip to play `step` times faster, and how much faster to play it:
+/// above its own pitch, the copy that leaves nothing too high to be played back.
+/// A loop always plays the clip itself, so it keeps its exact length.
+fn higher(clip: &Clip, step: f64, looped: bool) -> (usize, f64) {
+    if step <= 1.0 + 1e-6 || looped || clip.1.is_empty() {
+        return (0, step);
+    }
+    let copy = ((step.log2() * 2.0).floor() as usize + 1).min(clip.1.len());
+    (copy, step / HIGHER.powi(copy as i32 - 1))
+}
+
 impl Voice {
+    fn frames(&self) -> &[Frame] {
+        match self.level {
+            0 => &self.clip.0,
+            copy => &self.clip.1[copy - 1],
+        }
+    }
+
     /// False once it has nothing left to play.
     fn render(&mut self, output: &mut [Frame], bus: &mut [Frame], fall: f32) -> bool {
         for (frame, send) in output.iter_mut().zip(bus) {
-            let length = self.clip.0.len() as f64;
+            let length = self.frames().len() as f64;
             if self.position >= length {
                 if !self.looped || length == 0.0 {
                     return false;
@@ -1009,7 +1081,7 @@ impl Voice {
 
     /// The clip where the voice is, smoothly between frames when it plays at another pitch.
     fn source(&self) -> Frame {
-        let clip = &self.clip.0;
+        let clip = self.frames();
         let at = self.position as usize;
         let between = self.position.fract() as f32;
         if between == 0.0 {
@@ -1055,7 +1127,7 @@ mod tests {
     fn pad(length: usize, mode: PadMode, choke: Option<u8>) -> Option<KitPad> {
         Some(KitPad {
             layers: vec![KitLayer {
-                clip: Arc::new(Clip(vec![[0.5; 2]; length])),
+                clip: Arc::new(Clip::new(vec![[0.5; 2]; length])),
                 velocity: (1, 127),
                 gain: 1.0,
             }],
@@ -1063,6 +1135,7 @@ mod tests {
             mode,
             choke,
             snap: false,
+            ring: false,
             dynamics: 1.0,
             level: 1.0,
             pan: 0.0,
@@ -1267,7 +1340,7 @@ mod tests {
         let mut two = pad(10, PadMode::OneShot, None).unwrap();
         two.layers[0].velocity = (1, 63);
         two.layers.push(KitLayer {
-            clip: Arc::new(Clip(vec![[-0.5; 2]; 10])),
+            clip: Arc::new(Clip::new(vec![[-0.5; 2]; 10])),
             velocity: (64, 127),
             gain: 1.0,
         });
@@ -1609,5 +1682,87 @@ mod tests {
         assert!(sound[0] > 0.3 && sound[0] < 0.49, "{}", sound[0]);
         engine.quiet();
         assert_eq!(remote.status.voices.load(Relaxed), 0);
+    }
+
+    fn tone_pad(hertz: f32) -> Option<KitPad> {
+        let tone = (0..RATE as usize)
+            .map(|i| [(i as f32 / RATE as f32 * hertz * std::f32::consts::TAU).sin() * 0.5; 2])
+            .collect();
+        pad(1, PadMode::OneShot, None).map(|mut pad| {
+            pad.layers[0].clip = Arc::new(crate::audio::clip::with_higher(tone, RATE));
+            pad
+        })
+    }
+
+    fn played(hertz: f32, tune: i8) -> Vec<f32> {
+        let (mut remote, mut engine) = with(vec![tone_pad(hertz)]);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune,
+        });
+        run(&mut engine, RATE as usize, 128)
+    }
+
+    #[test]
+    fn played_higher_nothing_folds_back_down() {
+        let peak = |sound: &[f32]| sound.iter().fold(0.0f32, |p, x| p.max(x.abs()));
+        // An octave up, 15 kHz would be 30 kHz: too high to play, so it must be gone,
+        // not heard as 18 kHz.
+        for tune in [7, 12, 19, 30] {
+            let high = played(15_000.0, tune);
+            assert!(
+                peak(&high[2000..10_000]) < 0.02,
+                "{tune}: {}",
+                peak(&high[2000..10_000])
+            );
+        }
+        // What can still be played stays as loud, and an octave up is twice as fast.
+        for tune in [1, 5, 12, 24] {
+            let low = played(1_000.0, tune);
+            assert!(
+                peak(&low[2000..10_000]) > 0.45,
+                "{tune}: {}",
+                peak(&low[2000..10_000])
+            );
+        }
+        let octave = played(1_000.0, 12);
+        assert!(octave[23_000].abs() > 0.0 && octave[24_500] == 0.0);
+    }
+
+    #[test]
+    fn hits_sent_down_the_fast_lane_play_too() {
+        let (mut remote, mut engine) = with(vec![pad(100, PadMode::OneShot, None)]);
+        let mut lane = remote.fast_lane().unwrap();
+        assert!(remote.fast_lane().is_none());
+        run(&mut engine, 1, 1);
+        assert!(
+            lane.push(Command::Hit {
+                pad: 0,
+                velocity: 127,
+                tune: 0,
+            })
+            .is_ok()
+        );
+        assert!((run(&mut engine, 128, 128)[0] - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_pad_set_to_ring_on_is_not_cut_by_its_next_hit() {
+        for (ring, rings_on) in [(false, false), (true, true)] {
+            let sound = pad(48_000, PadMode::OneShot, None).map(|pad| KitPad { ring, ..pad });
+            let (mut remote, mut engine) = with(vec![sound]);
+            let hit = || Command::Hit {
+                pad: 0,
+                velocity: 127,
+                tune: 0,
+            };
+            remote.send(hit());
+            run(&mut engine, 1000, 128);
+            remote.send(hit());
+            run(&mut engine, 1000, 128);
+            let both = remote.status.voices.load(Relaxed) == 2;
+            assert_eq!(both, rings_on, "ring {ring}");
+        }
     }
 }

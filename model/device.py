@@ -1182,7 +1182,7 @@ key("tc", 19.5, 8, 2.5, 2, "SNAP", light=True, second="SWING")
 knob("select", 17, 10, 5, "SELECT · PUSH", small=True, push=True)
 # Tempo sits right above the transport: tap it in, hear it while you record.
 key("tap", 17, 15, 2.5, 2, "TAP TEMPO", second="MATCH")
-key("click", 19.5, 15, 2.5, 2, "METRONOME", light=True)
+key("click", 19.5, 15, 2.5, 2, "METRONOME", second="TEMPO", light=True)
 key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True)
 key("overdub", 19.5, 17, 2.5, 2.5, "OVERDUB", light=True, glyph=dub_glyph)
 key("stop", 17, 19.5, 2.5, 2.5, "STOP", glyph=stop_glyph)

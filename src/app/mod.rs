@@ -4,6 +4,7 @@ mod library;
 mod midi;
 mod os;
 mod pages;
+mod rows;
 mod tempo;
 mod text;
 pub mod worker;
@@ -55,6 +56,12 @@ pub enum Screen {
     Master,
     /// The tempo, swing and length, with TAP to tap it in.
     Tempo,
+    /// What the pads play with NOTES on: scale, key, octave, chords, arpeggio.
+    Notes,
+    /// How a held pad repeats with REPEAT on.
+    Repeat,
+    /// Writing the beat out as a file, from the last row of SONG.
+    Export,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,8 +128,8 @@ pub(crate) const REPEATS: [(&str, u32); 7] = [
     ("1/32", PPQ / 8),
     ("1/32 triplet", PPQ / 12),
 ];
-/// The REPEAT key steps through the most played, in this order, then off.
-const KEY_REPEATS: [usize; 4] = [3, 1, 5, 4];
+/// REPEAT comes on at 1/16 the first time.
+const KEY_REPEAT: usize = 3;
 /// What the grid's cells and recorded hits snap to, coarse to fine, as the Grid tab
 /// shows them; the last one leaves hits as played.
 pub(crate) const TIMINGS: [(&str, u32); 5] = [
@@ -221,6 +228,9 @@ pub struct App {
     master: Master,
     /// Per master knob: the tick it last wrote and when it was last turned by hand.
     turned: [Option<(u32, Instant)>; 3],
+    /// The knob last turned by hand and when, shown big on the screen for a moment: 0 to 2,
+    /// or 3 for Volume.
+    pub popup: Option<(usize, Instant)>,
     /// The pads soloed: while any are, only they are heard.
     solo: std::collections::BTreeSet<usize>,
     soloing: bool,
@@ -352,6 +362,13 @@ pub struct App {
     browse: os::Browse,
     /// The BPM typed so far, while one is being typed.
     typing_tempo: Option<String>,
+    /// The scale and repeat speed NOTES and REPEAT come back on with.
+    kept_scale: usize,
+    kept_repeat: usize,
+    /// The part of the chopped sound the CHOP page's Part knob last played.
+    part_at: usize,
+    /// Where a cut by hand goes on the CHOP page: roughly, and a little either side of that.
+    cut_at: (f32, f32),
 }
 
 type Chopped = (
@@ -403,6 +420,7 @@ impl App {
             take_bars: 0,
             master: Master::default(),
             turned: [None; 3],
+            popup: None,
             solo: Default::default(),
             soloing: false,
             copy: false,
@@ -487,6 +505,10 @@ impl App {
             record_pass: None,
             browse: os::Browse::default(),
             typing_tempo: None,
+            kept_scale: 0,
+            kept_repeat: KEY_REPEAT,
+            part_at: 0,
+            cut_at: (0.5, 0.5),
         };
         app.sync();
         app.mix_from_project();
@@ -591,10 +613,12 @@ impl App {
     pub fn next_wake(&self) -> Option<Instant> {
         let message = self.message.as_ref().map(|(_, since)| *since + MESSAGE);
         let pass = self.record_pass.map(|(_, end)| end);
+        let popup = self.popup.map(|(_, since)| since + pages::POPUP);
         self.unsaved
             .map(|since| since + SAVE_AFTER)
             .into_iter()
             .chain(message)
+            .chain(popup)
             .chain(pass)
             .min()
     }
@@ -972,6 +996,13 @@ impl App {
         if recorded {
             self.send_pattern();
             self.unsaved = Some(Instant::now());
+            self.changed = true;
+        }
+        if self
+            .popup
+            .is_some_and(|(_, since)| since.elapsed() >= pages::POPUP)
+        {
+            self.popup = None;
             self.changed = true;
         }
         if self
@@ -1357,7 +1388,7 @@ impl App {
     /// Turns the latch on or off; off, every note it kept repeating stops.
     fn set_latch(&mut self, on: bool) {
         if on && self.repeat.is_none() {
-            self.repeat = Some(KEY_REPEATS[0]);
+            self.repeat = Some(self.kept_repeat);
             self.send_pattern();
         }
         self.latch = on;
@@ -1533,6 +1564,10 @@ impl App {
                     Screen::Song => self.selection.sequence,
                     _ => 0,
                 };
+                // The Library is looked through again each time Sounds opens.
+                if self.screen == Screen::Sounds {
+                    self.fill_shelf();
+                }
             }
             (Key::Back, _) => self.back(),
             (Key::Undo, shift) => self.undo(!shift),
@@ -1574,11 +1609,19 @@ impl App {
                 self.new_sequence(true);
                 self.pick_sequence(self.project.sequences.len() - 1);
             }
-            (Key::Copy, _) => {
+            (Key::Copy, true) => self.double(),
+            (Key::Copy, false) => {
                 self.copy = !self.copy;
                 (self.erase, self.mute) = (false, false);
             }
-            (Key::Click, _) => {
+            (Key::Click, true) => {
+                self.screen = if self.screen == Screen::Tempo {
+                    Screen::Home
+                } else {
+                    Screen::Tempo
+                };
+            }
+            (Key::Click, false) => {
                 self.click = !self.click;
                 self.say(if self.click {
                     "The click is on while you record"
@@ -1626,22 +1669,27 @@ impl App {
                 });
             }
             (Key::Repeat, false) => {
-                let at = KEY_REPEATS.iter().position(|one| Some(*one) == self.repeat);
-                self.repeat = match at {
-                    None if self.repeat.is_some() => None,
-                    None => Some(KEY_REPEATS[0]),
-                    Some(at) => KEY_REPEATS.get(at + 1).copied(),
-                };
-                if self.repeat.is_none() {
+                // On, it opens its page so its speed is a knob; off, it goes back.
+                if let Some(repeat) = self.repeat {
+                    self.kept_repeat = repeat;
+                    self.repeat = None;
                     self.set_latch(false);
+                    self.leave(Screen::Repeat);
+                    self.say("Repeat is off");
+                } else {
+                    self.repeat = Some(self.kept_repeat);
+                    self.open_own(Screen::Repeat);
+                    self.say(match self.scale {
+                        Some(_) => format!(
+                            "Hold notes: they play in turn every {}",
+                            REPEATS[self.kept_repeat].0
+                        ),
+                        None => format!(
+                            "Hold a pad: it repeats every {}",
+                            REPEATS[self.kept_repeat].0
+                        ),
+                    });
                 }
-                self.say(match self.repeat {
-                    Some(repeat) if self.scale.is_some() => {
-                        format!("Hold notes: they play in turn every {}", REPEATS[repeat].0)
-                    }
-                    Some(repeat) => format!("Hold a pad: it repeats every {}", REPEATS[repeat].0),
-                    None => "Repeat is off".into(),
-                });
                 self.send_pattern();
             }
             (Key::Levels, _) => {
@@ -1666,15 +1714,21 @@ impl App {
                 });
             }
             (Key::Notes, false) => {
-                self.levels = false;
-                self.scale = next(self.scale, SCALES.len());
-                self.say(match self.scale {
-                    Some(scale) => format!(
+                // On, it opens its page so scale, key and octave are knobs; off, it goes back.
+                if let Some(scale) = self.scale {
+                    self.kept_scale = scale;
+                    self.scale = None;
+                    self.leave(Screen::Notes);
+                    self.say("Notes are off");
+                } else {
+                    self.levels = false;
+                    self.scale = Some(self.kept_scale);
+                    self.open_own(Screen::Notes);
+                    self.say(format!(
                         "The pads play this sound in {} {}",
-                        ROOTS[self.root], SCALES[scale].0
-                    ),
-                    None => "Notes are off".into(),
-                });
+                        ROOTS[self.root], SCALES[self.kept_scale].0
+                    ));
+                }
                 self.send(Command::Arp(self.arpeggio()));
             }
             (Key::Mute, true) => {
@@ -1806,7 +1860,11 @@ impl App {
             self.solo.clear();
             self.sync();
         } else if self.screen != Screen::Home {
-            self.screen = Screen::Home;
+            self.screen = if self.screen == Screen::Export {
+                Screen::Song
+            } else {
+                Screen::Home
+            };
         } else {
             self.stop();
             self.send(Command::Silence);
@@ -1882,6 +1940,8 @@ impl App {
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
+        self.popup = Some((3, Instant::now()));
+        self.changed = true;
         self.send(Command::Volume(self.volume * self.volume * 0.9));
     }
 
@@ -2049,12 +2109,6 @@ impl App {
 fn blink() -> bool {
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
     START.elapsed().as_millis() % 1000 < 500
-}
-
-/// Off, then each choice in turn, then off again.
-fn next(now: Option<usize>, count: usize) -> Option<usize> {
-    let next = now.map_or(0, |now| now + 1);
-    (next < count).then_some(next)
 }
 
 /// A new project with the starter kit on its first sixteen pads.

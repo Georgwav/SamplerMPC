@@ -776,6 +776,10 @@ impl App {
             self.send_midi(&report);
             recorded |= self.played(report);
         }
+        // Frees what the engine handed back, even while nothing is sent to it.
+        if let Some(remote) = &mut self.remote {
+            remote.clean();
+        }
         if recorded {
             self.send_pattern();
             self.unsaved = Some(Instant::now());

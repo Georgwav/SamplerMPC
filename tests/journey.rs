@@ -342,6 +342,50 @@ fn a_dropped_folder_goes_into_sounds_not_onto_pads() {
 }
 
 #[test]
+fn a_missing_file_is_noticed_and_found_again() {
+    let mut player = Player::new("missing");
+    let tone: Vec<_> = (0..9600)
+        .map(|i| [(i as f32 * 0.05).sin() * 0.5; 2])
+        .collect();
+    let file = player.home.join("Bell.wav");
+    files::write(&file, &tone, RATE).unwrap();
+    player.app.add_file(file.clone());
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().hint.contains("is on pad")
+    });
+    player.app.save();
+    let home = player.home.clone();
+    drop(player);
+    std::fs::remove_file(home.join("Beat/audio/Bell.wav")).unwrap();
+    let mut player = Player::open(home);
+    assert_eq!(
+        player.app.page().hint,
+        "1 sound is missing. Find it in SOUNDS"
+    );
+    let (&id, _) = player
+        .app
+        .project
+        .sounds
+        .iter()
+        .find(|(_, sound)| sound.name == "Bell")
+        .unwrap();
+    player.app.find_file(id, file);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().hint == "Bell is back"
+    });
+    assert!(
+        player
+            .home
+            .join("Beat")
+            .join(&player.app.project.sounds[&id].file)
+            .is_file()
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn export_writes_the_mix_and_every_pad() {
     let mut player = Player::new("export");
     player.tap(0);

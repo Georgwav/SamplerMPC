@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
-use super::worker::{Added, Export, Job, Worker};
+use super::worker::{Added, Export, Goes, Job, Worker};
 use super::{App, Recording, Screen, fresh};
 use crate::audio::engine::{Command, Frame};
 use crate::audio::input::Input;
@@ -67,22 +67,108 @@ impl Take {
 impl App {
     // ---------- sounds ----------
 
-    pub(super) fn added(&mut self, batch: bool, result: Result<Added, String>) {
-        let added = match result {
-            Ok(added) => added,
-            Err(message) if !batch => return self.say(message),
-            Err(_) => {
+    pub(super) fn added(&mut self, to: Goes, result: Result<Added, String>) {
+        let added = match (to, result) {
+            (_, Ok(added)) => added,
+            (Goes::Sounds, Err(_)) => {
                 self.adding_failed += 1;
                 return self.added_one_of_many();
             }
+            (_, Err(message)) => return self.say(message),
         };
-        let id = self.keep_sound(&added);
-        if batch {
-            self.added_one_of_many();
-        } else if added.place && self.place(id) {
-            self.screen = Screen::Home;
-            self.say(format!("{} is on pad {}", added.name, self.pad_name()));
+        match to {
+            Goes::Sounds => {
+                self.keep_sound(&added);
+                self.added_one_of_many();
+            }
+            Goes::Pad => {
+                let id = self.keep_sound(&added);
+                if self.place(id) {
+                    self.screen = Screen::Home;
+                    self.say(format!("{} is on pad {}", added.name, self.pad_name()));
+                }
+            }
+            Goes::Replace(id) => self.replaced(id, &added),
         }
+    }
+
+    // ---------- missing files ----------
+
+    /// Notes which sounds have no file where the project says, so they can be found again.
+    pub(super) fn look_for_missing(&mut self) {
+        let folder = &self.folder;
+        self.missing = self
+            .project
+            .sounds
+            .iter()
+            .filter(|(_, sound)| !folder.join(&sound.file).is_file())
+            .map(|(id, _)| *id)
+            .collect();
+        if !self.missing.is_empty() {
+            let count = self.missing.len();
+            let (sounds, them) = if count == 1 {
+                ("sound is", "it")
+            } else {
+                ("sounds are", "them")
+            };
+            self.say(format!("{count} {sounds} missing. Find {them} in SOUNDS"));
+        }
+    }
+
+    /// A file chosen for a missing sound: brought in, and any other missing ones beside it too.
+    pub fn find_file(&mut self, id: SoundId, path: PathBuf) {
+        let mut found = vec![(id, path.clone())];
+        if let Some(beside) = path.parent() {
+            for other in self.missing.iter().filter(|one| **one != id) {
+                let Some(sound) = self.project.sounds.get(other) else {
+                    continue;
+                };
+                let name = std::path::Path::new(&sound.file)
+                    .file_name()
+                    .unwrap_or_default();
+                let there = beside.join(name);
+                if there.is_file() {
+                    found.push((*other, there));
+                }
+            }
+        }
+        self.say("Bringing it back");
+        for (id, path) in found {
+            self.worker.send(Job::Add {
+                path,
+                folder: self.folder.clone(),
+                to: Goes::Replace(id),
+            });
+        }
+    }
+
+    /// A missing sound has its file again; every pad that used it plays it.
+    fn replaced(&mut self, id: SoundId, added: &Added) {
+        let frames = added.audio.frames.len() as u64;
+        let (file, rate) = (added.file.clone(), added.audio.rate);
+        self.edit("find file", |project, _| {
+            if let Some(sound) = project.sounds.get_mut(&id) {
+                (sound.file, sound.frames, sound.rate) = (file, frames, rate);
+            }
+        });
+        self.missing.remove(&id);
+        self.audio.insert(id, Arc::clone(&added.audio));
+        self.reading.remove(&id);
+        self.outline = None;
+        let used = format!("\"sound\":{},", id.0);
+        self.clips.retain(|key, _| !key.contains(&used));
+        self.asked.retain(|key| !key.contains(&used));
+        self.sync();
+        let name = self
+            .project
+            .sounds
+            .get(&id)
+            .map_or("It", |sound| &sound.name);
+        let words = match self.missing.len() {
+            0 => format!("{name} is back"),
+            left => format!("{name} is back. {left} still missing"),
+        };
+        self.say(words);
     }
 
     /// Counts a file of a drop of many in, and says so when the last one is.
@@ -473,6 +559,7 @@ impl App {
         // Opened last is what opens next time.
         self.save();
         self.say(format!("{} is open", self.project.name));
+        self.look_for_missing();
     }
 
     /// A new one, the ones you have, and old ones that can be brought over: name, note, folder.

@@ -22,8 +22,7 @@ pub enum Job {
     Add {
         path: PathBuf,
         folder: PathBuf,
-        /// One file on its own goes onto a pad; many only into Sounds.
-        place: bool,
+        to: Goes,
     },
     /// Keeps a recording as a file of the project.
     Keep {
@@ -66,9 +65,19 @@ pub struct Export {
     pub echo: usize,
 }
 
+/// Where a file brought in goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    /// Onto the next empty pad: one file on its own.
+    Pad,
+    /// Only into Sounds: one of many.
+    Sounds,
+    /// In place of a sound whose file went missing.
+    Replace(SoundId),
+}
+
 pub struct Added {
-    /// Put it on a pad as soon as it is in.
-    pub place: bool,
+    pub to: Goes,
     pub origin: Origin,
     pub name: String,
     pub file: String,
@@ -76,8 +85,8 @@ pub struct Added {
 }
 
 pub enum Done {
-    /// Whether it was one of many being added, and how it went.
-    Added(bool, Result<Added, String>),
+    /// Where it was going, and how it went.
+    Added(Goes, Result<Added, String>),
     Analysed(SoundId, Option<f64>, Option<String>),
     Imported(Result<(PathBuf, Vec<String>), String>),
     Exported(Result<PathBuf, String>),
@@ -141,16 +150,12 @@ impl Worker {
 
 fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
     Some(match job {
-        Job::Add {
-            path,
-            folder,
-            place,
-        } => Done::Added(!place, add(&path, &folder, place)),
+        Job::Add { path, folder, to } => Done::Added(to, add(&path, &folder, to)),
         Job::Keep {
             frames,
             rate,
             folder,
-        } => Done::Added(false, keep(frames, rate, &folder)),
+        } => Done::Added(Goes::Pad, keep(frames, rate, &folder)),
         Job::Analyse { sound, audio } => {
             let mono = audio.mono();
             Done::Analysed(
@@ -182,7 +187,7 @@ fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
     })
 }
 
-fn add(path: &Path, folder: &Path, place: bool) -> Result<Added, String> {
+fn add(path: &Path, folder: &Path, to: Goes) -> Result<Added, String> {
     let audio = Arc::new(files::read(path)?);
     let name = path
         .file_stem()
@@ -200,7 +205,7 @@ fn add(path: &Path, folder: &Path, place: bool) -> Result<Added, String> {
         copy.file_name().unwrap_or_default().to_string_lossy()
     );
     Ok(Added {
-        place,
+        to,
         origin: Origin::File,
         name,
         file,
@@ -214,7 +219,7 @@ fn keep(frames: Vec<Frame>, rate: u32, folder: &Path) -> Result<Added, String> {
         .map_err(|error| format!("The take can't be saved: {error}"))?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     Ok(Added {
-        place: true,
+        to: Goes::Pad,
         origin: Origin::Take,
         name: path
             .file_stem()

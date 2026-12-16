@@ -53,7 +53,7 @@ impl App {
     }
 
     /// The chosen sound: the one clicked, if it is in the open folder, or else the folder's first.
-    fn browse_chosen(&self) -> Option<SoundId> {
+    pub(super) fn browse_chosen(&self) -> Option<SoundId> {
         let ids = self.browse_ids();
         self.browse
             .chosen
@@ -122,6 +122,7 @@ impl App {
                     kind: kind(sound.origin),
                     seconds: sound.seconds(),
                     pad: pad_of(*id),
+                    missing: self.missing.contains(id),
                 }
             })
             .collect();

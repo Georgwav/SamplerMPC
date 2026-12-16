@@ -17,7 +17,7 @@ pub use os::Ask;
 pub use tempo::{TypeKey, bpm_words};
 
 use library::{Splitting, Take};
-use worker::{Done, Job, Wake, Worker};
+use worker::{Done, Goes, Job, Wake, Worker};
 
 use crate::audio::engine::{Arp, Clip, Command, Kit, KitLayer, KitPad, Remote, Report};
 use crate::audio::master::Master;
@@ -203,6 +203,8 @@ pub struct App {
     worker: Worker,
     audio: HashMap<SoundId, Arc<Audio>>,
     reading: HashSet<SoundId>,
+    /// Sounds whose file is not where the project says.
+    missing: HashSet<SoundId>,
     clips: HashMap<String, Arc<Clip>>,
     asked: HashSet<String>,
     /// What each layer plays until its new version is ready.
@@ -341,6 +343,7 @@ impl App {
             worker: Worker::new(wake),
             audio: HashMap::new(),
             reading: HashSet::new(),
+            missing: HashSet::new(),
             clips: HashMap::new(),
             asked: HashSet::new(),
             last: HashMap::new(),
@@ -399,6 +402,7 @@ impl App {
             typing_tempo: None,
         };
         app.sync();
+        app.look_for_missing();
         app
     }
 
@@ -778,8 +782,13 @@ impl App {
                 Done::Analysed(sound, bpm, key) => self.analysed(sound, bpm, key),
                 Done::Imported(result) => self.imported(result),
                 Done::Exported(result) => self.exported(result),
-                Done::Read(_, Err(message)) => self.say(message),
-                Done::Added(batch, result) => self.added(batch, result),
+                Done::Read(sound, Err(message)) => {
+                    // Not there, or not readable: either way it has to be found again.
+                    if self.missing.insert(sound) {
+                        self.say(format!("{message}. Find it in SOUNDS"));
+                    }
+                }
+                Done::Added(to, result) => self.added(to, result),
             }
             self.sync();
         }
@@ -1014,8 +1023,12 @@ impl App {
                 (None, None) => return,
             });
         }
-        let place = found.len() == 1 && self.adding.1 == 0;
-        if place {
+        let to = if found.len() == 1 && self.adding.1 == 0 {
+            Goes::Pad
+        } else {
+            Goes::Sounds
+        };
+        if to == Goes::Pad {
             self.say(format!("Adding {}", name(&found[0])));
         } else {
             self.adding.1 += found.len();
@@ -1025,7 +1038,7 @@ impl App {
             self.worker.send(Job::Add {
                 path,
                 folder: self.folder.clone(),
-                place,
+                to,
             });
         }
     }

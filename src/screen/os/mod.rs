@@ -244,6 +244,8 @@ pub enum Spot {
     Place,
     AddLayer,
     Split,
+    /// Choose where the chosen sound's missing file is now.
+    FindFile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

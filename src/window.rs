@@ -667,8 +667,10 @@ impl Desk {
                 Some(point) => {
                     if let Some(hit) = os::hit_at(&self.os_hits, point) {
                         self.os_held = Some((hit, self.pointer));
-                        if self.app.os_press(hit, point) == Ask::ChooseFile {
-                            self.choose_file();
+                        match self.app.os_press(hit, point) {
+                            Ask::ChooseFile => self.choose_file(),
+                            Ask::FindFile(sound) => self.find_file(sound),
+                            Ask::Nothing => {}
                         }
                     }
                     return;
@@ -962,6 +964,20 @@ impl Desk {
                 }
             }
             None => {}
+        }
+    }
+
+    /// Asks where a missing sound's file is now.
+    fn find_file(&mut self, sound: crate::project::model::SoundId) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Find the missing sound")
+            .add_filter("Sound", &crate::media::files::EXTENSIONS);
+        if let Some(shown) = &self.shown {
+            dialog = dialog.set_parent(&*shown.window);
+        }
+        self.mouse_up();
+        if let Some(path) = dialog.pick_file() {
+            self.app.find_file(sound, path);
         }
     }
 

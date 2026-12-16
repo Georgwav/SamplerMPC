@@ -17,6 +17,8 @@ pub enum Action {
     Save,
     Export,
     ShowFolder,
+    /// The project sheet: rename, copy, throw away.
+    ProjectSheet,
     Undo,
     Redo,
     Quit,
@@ -54,6 +56,7 @@ impl Action {
             Self::Save,
             Self::Export,
             Self::ShowFolder,
+            Self::ProjectSheet,
             Self::Undo,
             Self::Redo,
             Self::Quit,
@@ -162,6 +165,11 @@ impl Bar {
                 &item("Save", Action::Save, Some((command, Code::KeyS))),
                 &item("Export…", Action::Export, Some((command, Code::KeyE))),
                 &PredefinedMenuItem::separator(),
+                &item(
+                    "Rename, Copy or Delete Project…",
+                    Action::ProjectSheet,
+                    None,
+                ),
                 &item("Show Project in Finder", Action::ShowFolder, None),
             ])?;
             edit.append_items(&[
@@ -217,6 +225,7 @@ mod tests {
             Action::Save,
             Action::Export,
             Action::ShowFolder,
+            Action::ProjectSheet,
             Action::Undo,
             Action::Redo,
             Action::Quit,

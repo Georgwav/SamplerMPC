@@ -64,6 +64,29 @@ pub fn all(home: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, path)| path).collect()
 }
 
+/// Copies a folder and everything in it.
+pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let there = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy(&entry.path(), &there)?;
+        } else {
+            fs::copy(entry.path(), there)?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves a folder to the Trash, where it can still be taken back from.
+pub fn trash(folder: &Path) -> io::Result<()> {
+    let bin = std::env::home_dir().unwrap_or_default().join(".Trash");
+    fs::create_dir_all(&bin)?;
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    fs::rename(folder, free_name(&bin, &name, ""))
+}
+
 /// The project changed last.
 pub fn latest(home: &Path) -> Option<PathBuf> {
     all(home).into_iter().next()

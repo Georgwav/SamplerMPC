@@ -5,6 +5,7 @@ mod midi;
 mod os;
 mod pages;
 mod tempo;
+mod text;
 pub mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 pub use os::Ask;
 pub use tempo::{TypeKey, bpm_words};
+pub use text::{Field, TextKey};
 
 use library::{Splitting, Take};
 use worker::{Done, Goes, Job, Wake, Worker};
@@ -207,6 +209,12 @@ pub struct App {
     reading: HashSet<SoundId>,
     /// Sounds whose file is not where the project says.
     missing: HashSet<SoundId>,
+    /// Words being typed, and what they go into.
+    text: Option<(Field, String)>,
+    /// The project sheet, while it is open: whether Move to Trash has been pressed once.
+    project_sheet: Option<bool>,
+    /// What the Sounds tab is filtered by.
+    search: String,
     /// The export sheet and what it is set to.
     pub export_choice: os::ExportChoice,
     clips: HashMap<String, Arc<Clip>>,
@@ -355,6 +363,9 @@ impl App {
             reading: HashSet::new(),
             missing: HashSet::new(),
             export_choice: os::ExportChoice::default(),
+            text: None,
+            search: String::new(),
+            project_sheet: None,
             clips: HashMap::new(),
             asked: HashSet::new(),
             last: HashMap::new(),

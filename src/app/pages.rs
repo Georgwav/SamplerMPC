@@ -32,6 +32,22 @@ pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
     ("Layers", ["Layer", "From", "Pick"]),
 ];
 
+/// Whether a pad's layers take different hits, rather than all playing together.
+pub(super) fn split(pad: &Pad) -> bool {
+    pad.layers.iter().any(|layer| layer.velocity != (1, 127))
+}
+
+/// Shares soft to hard out between the layers in order: the first takes the softest hits.
+pub(super) fn split_evenly(pad: &mut Pad) {
+    let count = pad.layers.len().max(1) as u32;
+    for (index, layer) in pad.layers.iter_mut().enumerate() {
+        let index = index as u32;
+        let from = 1 + index * 127 / count;
+        let to = (index + 1) * 127 / count;
+        layer.velocity = (from as u8, to as u8);
+    }
+}
+
 fn dial(name: &'static str, value: impl Into<String>, share: f64) -> Dial {
     Dial {
         name,
@@ -1084,11 +1100,22 @@ impl App {
                 self.selection.layer = choice(share, count);
                 self.changed = true;
             }
-            // Layers below take the softer hits.
+            // Layers below take the softer hits. Split, the layer under this one ends
+            // where this one starts, so no hit falls in a gap or plays two.
             (_, 1) => {
                 let from = (share * 126.0).round() as u8 + 1;
-                self.edit_layer("from", |layer| {
-                    layer.velocity.0 = from.min(layer.velocity.1)
+                let at = self.selection.layer;
+                self.edit_pad("from", |pad| {
+                    if !split(pad) || at == 0 {
+                        if let Some(layer) = pad.layers.get_mut(at) {
+                            layer.velocity.0 = from.min(layer.velocity.1);
+                        }
+                        return;
+                    }
+                    let lowest = pad.layers[at - 1].velocity.0 + 1;
+                    let from = from.clamp(lowest, pad.layers[at].velocity.1);
+                    pad.layers[at].velocity.0 = from;
+                    pad.layers[at - 1].velocity.1 = from - 1;
                 });
             }
             _ => {

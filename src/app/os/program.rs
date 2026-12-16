@@ -1,7 +1,7 @@
 //! The Program tab: every value of the selected pad, on cards, and what clicking and dragging them does.
 
 use super::*;
-use crate::app::pages::{PAD_PAGES, choice, share_of};
+use crate::app::pages::{PAD_PAGES, choice, share_of, split, split_evenly};
 use crate::app::{CHORDS, REPEATS, ROOTS, SCALES, TIMINGS};
 use crate::audio::engine::{Arp, Command};
 use crate::project::model::{EffectKind, MAX_INSERTS, PADS};
@@ -15,6 +15,8 @@ const ARPS: [(Arp, &str); 4] = [
     (Arp::Random, "Random"),
 ];
 const CHORD_NAMES: [&str; 4] = ["Single", "Chord", "Rich", "Power"];
+/// How far up or down the pads play with Notes on.
+const OCTAVES: [&str; 5] = ["-2", "-1", "0", "+1", "+2"];
 const GROUPS: [&str; 9] = ["Off", "1", "2", "3", "4", "5", "6", "7", "8"];
 /// When a pad played by hand starts while the sequence plays.
 const STARTS: [&str; 2] = ["At once", "On the beat"];
@@ -80,6 +82,8 @@ impl App {
             .iter()
             .enumerate()
             .map(|(row, (name, _))| Card {
+                ranges: Vec::new(),
+                range_at: 0,
                 name: (*name).to_owned(),
                 shared: false,
                 controls: self
@@ -102,6 +106,32 @@ impl App {
                 },
             })
             .collect();
+        if let Some(shape) = cards.get_mut(1) {
+            let dynamics = pad.dynamics.clamp(0.0, 1.0);
+            shape.controls.push(Control {
+                name: "Dynamics".into(),
+                value: if dynamics < 0.005 {
+                    "Off".into()
+                } else {
+                    format!("{:.0}%", dynamics * 100.0)
+                },
+                share: dynamics,
+                options: Vec::new(),
+                middle: false,
+                live,
+            });
+        }
+        if let Some(layers) = cards.get_mut(5) {
+            let mut how = choose(
+                "Hits",
+                &["All play", "Soft to hard"],
+                usize::from(split(&pad)),
+            );
+            how.live = live && pad.layers.len() > 1;
+            layers.controls.push(how);
+            layers.ranges = pad.layers.iter().map(|layer| layer.velocity).collect();
+            layers.range_at = self.selection.layer;
+        }
         if let Some(play) = cards.first_mut() {
             let mut start = choose("Start", &STARTS, usize::from(pad.snap));
             start.live = live;
@@ -117,6 +147,8 @@ impl App {
             .unwrap_or(0);
         cards.push(Card {
             note: String::new(),
+            ranges: Vec::new(),
+            range_at: 0,
             name: "Notes".into(),
             shared: true,
             controls: vec![
@@ -124,6 +156,7 @@ impl App {
                 choose("Key", &ROOTS, self.root),
                 choose("Chords", &CHORD_NAMES, self.chords),
                 choose("Arpeggio", &arps, arp),
+                choose("Octave", &OCTAVES, (self.octave + 2).clamp(0, 4) as usize),
             ],
         });
         let repeats: Vec<&str> = std::iter::once("Off")
@@ -139,6 +172,8 @@ impl App {
             .unwrap_or(0);
         cards.push(Card {
             note: String::new(),
+            ranges: Vec::new(),
+            range_at: 0,
             name: "Timing".into(),
             shared: true,
             controls: vec![
@@ -155,10 +190,28 @@ impl App {
         cards
     }
 
-    fn set_card(&mut self, card: usize, index: usize, share: f64) {
+    pub(super) fn set_card(&mut self, card: usize, index: usize, share: f64) {
         if card < PAD_PAGES.len() {
             if self.selection.layer_of(&self.project).is_none() {
                 self.say("Put a sound on this pad first, in Sounds");
+                return;
+            }
+            if (card, index) == (1, 3) {
+                let dynamics = ((share * 20.0).round() / 20.0) as f32;
+                self.edit_pad("dynamics", |pad| pad.dynamics = dynamics);
+                return;
+            }
+            if (card, index) == (5, 3) {
+                let soft_to_hard = share > 0.5;
+                self.edit_pad("hits", |pad| {
+                    if soft_to_hard {
+                        split_evenly(pad);
+                    } else {
+                        pad.layers
+                            .iter_mut()
+                            .for_each(|layer| layer.velocity = (1, 127));
+                    }
+                });
                 return;
             }
             if (card, index) == (0, 3) {
@@ -188,7 +241,12 @@ impl App {
                     self.levels = false;
                 }
             }
-            (true, _) => self.arp = ARPS[choice(share, ARPS.len())].0,
+            (true, 3) => self.arp = ARPS[choice(share, ARPS.len())].0,
+            (true, _) => {
+                self.octave = choice(share, OCTAVES.len()) as i8 - 2;
+                self.scale = self.scale.or(Some(0));
+                self.levels = false;
+            }
             (false, 0) => {
                 self.repeat = choice(share, REPEATS.len() + 1).checked_sub(1);
                 self.send_pattern();
@@ -239,13 +297,15 @@ mod tests {
         let mut app = app();
         let cards = app.os_cards();
         assert_eq!(cards.len(), PAD_PAGES.len() + 2);
-        assert_eq!(cards[PAD_PAGES.len()].controls.len(), 4);
+        assert_eq!(cards[PAD_PAGES.len()].controls.len(), 5);
         // Play also says when a pad starts; the rest are the device's three knobs.
         assert_eq!(cards[0].controls.len(), 4);
         assert!(
             cards[1..]
                 .iter()
-                .filter(|card| card.name != "Notes" && card.name != "Timing")
+                .filter(|card| {
+                    !["Notes", "Timing", "Layers", "Shape"].contains(&card.name.as_str())
+                })
                 .all(|card| card.controls.len() == 3)
         );
         assert!(cards[..PAD_PAGES.len()].iter().all(|card| !card.shared));

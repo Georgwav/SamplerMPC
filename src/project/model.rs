@@ -206,6 +206,8 @@ pub struct Pad {
     pub mute: bool,
     pub choke: Option<u8>,
     pub color: u8,
+    /// How much softer a soft hit is: 1 follows how hard you hit, 0 plays every hit the same.
+    pub dynamics: f32,
     pub level: f32,
     pub pan: f32,
     /// How much goes on to the echo every pad shares.
@@ -223,6 +225,7 @@ impl Default for Pad {
             mute: false,
             choke: None,
             color: 0,
+            dynamics: 1.0,
             level: 0.9,
             pan: 0.0,
             send: 0.0,

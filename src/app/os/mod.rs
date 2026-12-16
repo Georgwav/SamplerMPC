@@ -193,6 +193,13 @@ impl App {
             } else {
                 Default::default()
             },
+            recorded: std::array::from_fn(|knob| {
+                self.sequence()
+                    .moves
+                    .iter()
+                    .any(|one| usize::from(one.knob) == knob)
+            }),
+            echo_time: self.project.mix.echo_time,
             browser: if tab == Tab::Sounds {
                 self.os_browser()
             } else {

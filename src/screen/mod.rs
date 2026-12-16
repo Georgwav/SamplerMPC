@@ -40,6 +40,8 @@ pub struct Page {
     pub dials: [Dial; 3],
     /// What to do next, always.
     pub hint: String,
+    /// The hint line is answering a key just pressed, so it stands out for a moment.
+    pub said: bool,
     /// The page's rows, when it has several, and the one SELECT is on: named on the hint line.
     pub rows: Option<(Vec<String>, usize)>,
     /// SHIFT is held: the knob names turn SHIFT's orange, as on the device's keys.
@@ -115,6 +117,17 @@ pub enum Body {
     Strips {
         strips: Vec<Strip>,
         at: usize,
+    },
+    /// Every choice at once, in up to four columns: a name and what it holds.
+    Grid {
+        cells: Vec<(String, String)>,
+        at: usize,
+    },
+    /// The live effects on everything, drawn over their knobs: filter, echo, crunch, 0 to 1.
+    Effects {
+        filter: f32,
+        echo: f32,
+        crunch: f32,
     },
     Progress {
         label: String,
@@ -250,6 +263,30 @@ impl Canvas {
         paint.anti_alias = true;
         let stroke = Stroke {
             width: 7.0,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        self.pixels
+            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    /// A line through the points.
+    fn line(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
+        let mut path = PathBuilder::new();
+        let Some(((x, y), rest)) = points.split_first() else {
+            return;
+        };
+        path.move_to(*x, *y);
+        for (x, y) in rest {
+            path.line_to(*x, *y);
+        }
+        let Some(path) = path.finish() else { return };
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        let stroke = Stroke {
+            width,
             line_cap: tiny_skia::LineCap::Round,
             line_join: tiny_skia::LineJoin::Round,
             ..Default::default()
@@ -416,7 +453,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
             56.0,
             inks.ink,
             1.0,
-            room * 0.48,
+            room - measure(&TEXT, dial.name, 42.0).min(room * 0.5) - 20.0,
         );
     }
     canvas.pixels.take()
@@ -509,8 +546,31 @@ fn hint_line(canvas: &mut Canvas, page: &Page, inks: &Inks, over: bool) {
         x += 20.0;
     }
     let room = end - x;
+    if page.said && page.rows.is_none() {
+        // An answer to a key just pressed: framed, in ink, so it is seen.
+        let wide = measure(&TEXT, &page.hint, 38.0).min(room - 40.0);
+        canvas.rounded(
+            [x - 16.0, HINT - 40.0, wide + 32.0, 56.0],
+            16.0,
+            inks.line,
+            None,
+        );
+        canvas.text(
+            &page.hint,
+            (x, HINT + 1.0),
+            38.0,
+            inks.ink,
+            0.0,
+            room - 40.0,
+        );
+        return;
+    }
     if room > 120.0 {
-        let color = if over { inks.ink } else { inks.dim };
+        let color = if over || page.said {
+            inks.ink
+        } else {
+            inks.dim
+        };
         let align = if page.rows.is_some() { 1.0 } else { 0.0 };
         let at = if page.rows.is_some() { end } else { x };
         canvas.text(&page.hint, (at, HINT), 36.0, color, align, room);
@@ -664,7 +724,18 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
         }
         Body::Strips { strips, at } => {
             for (index, strip) in strips.iter().enumerate() {
-                let [x, y, w, h] = column(index);
+                let [x, top, w, h] = column(index);
+                // The pad's number on top, so a strip can be found from the pads.
+                let number = if *at == index { inks.ink } else { inks.dim };
+                canvas.text(
+                    &(index + 1).to_string(),
+                    (x + w / 2.0, top + 26.0),
+                    28.0,
+                    number,
+                    0.5,
+                    w,
+                );
+                let (y, h) = (top + 40.0, h - 40.0);
                 if over(index) {
                     canvas.rounded([x, y - 8.0, w, h + 30.0], 12.0, inks.line, None);
                 }
@@ -691,6 +762,35 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
                 }
             }
         }
+        Body::Grid { cells, at } => {
+            for (index, (name, note)) in cells.iter().enumerate() {
+                let [x, y, w, h] = cell(index, cells.len());
+                let chosen = index == *at;
+                if chosen {
+                    canvas.rounded([x, y, w, h], 18.0, inks.ink, None);
+                } else {
+                    let over = over(index);
+                    canvas.rounded(
+                        [x, y, w, h],
+                        18.0,
+                        inks.line,
+                        if over { None } else { Some(3.0) },
+                    );
+                }
+                let (ink, dim) = if chosen {
+                    (inks.back, inks.back)
+                } else {
+                    (inks.ink, inks.dim)
+                };
+                canvas.text(name, (x + 22.0, y + 54.0), 42.0, ink, 0.0, w - 44.0);
+                canvas.text(note, (x + 22.0, y + h - 22.0), 28.0, dim, 0.0, w - 44.0);
+            }
+        }
+        Body::Effects {
+            filter,
+            echo,
+            crunch,
+        } => effects(canvas, [*filter, *echo, *crunch], inks),
         Body::Progress { label, share } => {
             canvas.text(label, (EDGE, middle - 24.0), 56.0, inks.ink, 0.0, wide);
             canvas.rounded([EDGE, middle + 20.0, wide, 22.0], 11.0, inks.line, None);
@@ -698,6 +798,87 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
             canvas.rounded([EDGE, middle + 20.0, done, 22.0], 11.0, inks.accent, None);
         }
     }
+}
+
+/// The filter's curve, the echo's repeats and the crunch's clipped wave, each over its knob.
+fn effects(canvas: &mut Canvas, [filter, echo, crunch]: [f32; 3], inks: &Inks) {
+    let column = (WIDTH - EDGE * 2.0) / 3.0;
+    let (top, bottom) = (TOP + 20.0, BOTTOM - 30.0);
+    let tall = bottom - top;
+    for index in 0..3 {
+        let x = EDGE + column * index as f32;
+        let wide = column - 34.0;
+        let color = dial_color(index, inks.light);
+        canvas.rect(x, bottom, wide, 3.0, inks.line);
+        let along = |share: f32| x + wide * share;
+        match index {
+            0 => {
+                // Low pass below the middle, high pass above it, flat when off.
+                let points: Vec<_> = (0..=60)
+                    .map(|step| {
+                        let f = step as f32 / 60.0;
+                        let gain = if filter < 0.49 {
+                            let cut = filter * 2.0;
+                            (1.0 - ((f - cut) * 6.0).max(0.0)).clamp(0.0, 1.0)
+                        } else if filter > 0.51 {
+                            let cut = (filter - 0.5) * 2.0;
+                            (1.0 - ((cut - f) * 6.0).max(0.0)).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        (along(f), bottom - 6.0 - (tall - 20.0) * 0.8 * gain)
+                    })
+                    .collect();
+                canvas.line(&points, 7.0, color);
+            }
+            1 => {
+                // The sound, then its repeats fading by how much echo there is.
+                for tap in 0..6 {
+                    let level = if tap == 0 {
+                        1.0
+                    } else {
+                        echo.powf(tap as f32 * 0.7) * 0.9
+                    };
+                    if tap > 0 && echo < 0.01 {
+                        break;
+                    }
+                    let h = (tall - 20.0) * 0.8 * level;
+                    let ink = if tap == 0 { inks.ink } else { color };
+                    canvas.rounded(
+                        [along(tap as f32 / 6.0) + 4.0, bottom - h, 18.0, h],
+                        6.0,
+                        ink,
+                        None,
+                    );
+                }
+            }
+            _ => {
+                // One wave, driven harder into its ceiling as crunch goes up.
+                let drive = 1.0 + crunch * 8.0;
+                let middle = (top + bottom) / 2.0;
+                let points: Vec<_> = (0..=80)
+                    .map(|step| {
+                        let f = step as f32 / 80.0;
+                        let wave =
+                            ((f * std::f32::consts::TAU * 2.0).sin() * drive).clamp(-1.0, 1.0);
+                        (along(f), middle - wave * tall * 0.38)
+                    })
+                    .collect();
+                canvas.line(&points, 7.0, color);
+            }
+        }
+    }
+}
+
+/// Where one of `count` grid cells sits: two rows, up to four across, more rows past eight.
+fn cell(index: usize, count: usize) -> [f32; 4] {
+    let across = count.div_ceil(2).clamp(1, 4);
+    let down = count.div_ceil(across).max(1);
+    let gap = 16.0;
+    let wide = (WIDTH - EDGE * 2.0 + gap) / across as f32;
+    let tall = (BOTTOM - TOP + gap) / down as f32;
+    let (col, row) = ((index % across) as f32, (index / across) as f32);
+    [EDGE + wide * col, TOP + tall * row, wide - gap, tall - gap]
 }
 
 /// Where along a value's bar a point across the screen (0 to 1) falls.
@@ -786,7 +967,13 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
         Body::Wave { .. } => Some(Spot::Along(
             ((x - EDGE) / (WIDTH - EDGE * 2.0)).clamp(0.0, 1.0),
         )),
-        Body::Words { .. } | Body::Progress { .. } => Some(Spot::Hint),
+        Body::Grid { cells, .. } => (0..cells.len())
+            .find(|index| {
+                let [cx, cy, w, h] = cell(*index, cells.len());
+                x >= cx - 8.0 && x <= cx + w + 8.0 && y >= cy - 8.0 && y <= cy + h + 8.0
+            })
+            .map(Spot::Item),
+        Body::Words { .. } | Body::Progress { .. } | Body::Effects { .. } => Some(Spot::Hint),
     }
 }
 
@@ -811,6 +998,7 @@ mod tests {
             body,
             dials: [dial("Speed"), dial("Pitch"), dial("Space")],
             hint: "Play a pad".into(),
+            said: false,
             rows: Some((vec!["Trim".into(), "Chop".into()], 1)),
             shift: false,
             popup: None,
@@ -875,6 +1063,17 @@ mod tests {
     }
 
     #[test]
+    fn a_click_lands_on_the_cell_it_shows() {
+        let cells = vec![(String::new(), String::new()); 6];
+        let page = page(Body::Grid { cells, at: 0 });
+        for index in 0..6 {
+            let [x, y, w, h] = cell(index, 6);
+            let found = spot(&page, (x + w / 2.0) / WIDTH, (y + h / 2.0) / HEIGHT);
+            assert_eq!(found, Some(Spot::Item(index)));
+        }
+    }
+
+    #[test]
     fn every_body_draws() {
         let strip = Strip {
             level: 0.5,
@@ -907,6 +1106,15 @@ mod tests {
             Body::Progress {
                 label: "Splitting".into(),
                 share: 0.4,
+            },
+            Body::Grid {
+                cells: vec![("Play".into(), "Mode, Group".into()); 6],
+                at: 2,
+            },
+            Body::Effects {
+                filter: 0.3,
+                echo: 0.5,
+                crunch: 0.8,
             },
         ] {
             let pixels = draw(&page(body));

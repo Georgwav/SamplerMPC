@@ -1,4 +1,5 @@
 //! The device's own little screen: one title, one body, three values, one next step.
+//! Turning a knob shows its value big for a moment.
 
 use std::sync::{Arc, LazyLock};
 
@@ -17,19 +18,34 @@ const EDGE: f32 = 44.0;
 const TOP: f32 = 112.0;
 const BOTTOM: f32 = 376.0;
 pub const ROWS: usize = 4;
-/// The zoom button in the top right corner: wide enough to say what it does.
-const ZOOM: [f32; 4] = [WIDTH - EDGE - 232.0, 18.0, 232.0, 72.0];
+/// The zoom button in the top right corner: its four corners say what it does.
+const ZOOM: [f32; 4] = [WIDTH - EDGE - 72.0, 18.0, 72.0, 72.0];
+/// Where the title's zone ends and the note's begins.
+const NOTE_FROM: f32 = WIDTH * 0.6;
+/// The hint line's baseline.
+const HINT: f32 = 430.0;
 /// Where the three values start, down to the bottom.
 const DIALS_TOP: f32 = 452.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
+    /// In dot type: the name printed on the key that opened the page, or the sound on Home.
     pub title: String,
+    /// Smaller, after the title: what the page is about, such as the sound.
+    pub subject: String,
     pub note: String,
+    /// Playing, recording, and where in the sequence, before the note.
+    pub transport: Transport,
     pub body: Body,
     pub dials: [Dial; 3],
     /// What to do next, always.
     pub hint: String,
+    /// The page's rows, when it has several, and the one SELECT is on: named on the hint line.
+    pub rows: Option<(Vec<String>, usize)>,
+    /// SHIFT is held: the knob names turn SHIFT's orange, as on the device's keys.
+    pub shift: bool,
+    /// A knob just turned: its value, big over the body.
+    pub popup: Option<Popup>,
     pub light: bool,
     /// The title leads back: not on Home.
     pub back: bool,
@@ -37,6 +53,34 @@ pub struct Page {
     pub zoomed: bool,
     /// Where the pointer rests on the screen, 0 to 1 across and down.
     pub pointer: Option<(f32, f32)>,
+}
+
+/// What the sequence is doing, shown next to the tempo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transport {
+    pub state: Run,
+    /// Bar and beat, such as "2.3", while it runs.
+    pub position: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Run {
+    #[default]
+    Stopped,
+    Playing,
+    /// Waits for the first pad to start recording.
+    Armed,
+    Recording,
+}
+
+/// A knob's value, shown big for a moment after it turns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Popup {
+    pub name: String,
+    pub value: String,
+    pub share: f32,
+    /// 0 to 2 for the three knobs, in their colours; anything else in ink.
+    pub knob: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,7 +159,9 @@ fn inks(light: bool) -> Inks {
 /// read on its background.
 fn dial_color(index: usize, light: bool) -> Color {
     let theme = if light { "light" } else { "dark" };
-    let name = ["navy", "green", "accent"][index % 3];
+    let Some(name) = ["navy", "green", "accent"].get(index) else {
+        return rgb(design::color(&format!("os.{theme}.ink")));
+    };
     rgb(design::color(&format!("os.{theme}.{name}")))
 }
 
@@ -212,6 +258,26 @@ impl Canvas {
             .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
 
+    /// A play triangle pointing right, centred on `at`.
+    fn triangle(&mut self, (x, y): (f32, f32), size: f32, color: Color) {
+        let mut path = PathBuilder::new();
+        path.move_to(x - size * 0.8, y - size);
+        path.line_to(x + size, y);
+        path.line_to(x - size * 0.8, y + size);
+        path.close();
+        let Some(path) = path.finish() else { return };
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        self.pixels.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+
     /// Writes one line with its baseline at `y`, cut short with dots if it would pass `room`.
     /// `align` is 0 for left, 0.5 for centre, 1 for right.
     fn text(
@@ -303,47 +369,13 @@ pub fn draw(page: &Page) -> Vec<u8> {
     };
     canvas.pixels.fill(inks.back);
     let hover = page.pointer.and_then(|(x, y)| spot(page, x, y));
-    // The title: with a back arrow in front of it wherever it leads back.
-    let mut title_x = EDGE;
-    if page.back {
-        if hover == Some(Spot::Title) {
-            canvas.rounded([EDGE - 18.0, 14.0, 600.0, 80.0], 20.0, inks.line, None);
-        }
-        canvas.chevron((EDGE + 14.0, 52.0), 16.0, inks.ink);
-        title_x += 50.0;
-    }
-    canvas.text(&page.title, (title_x, 72.0), 58.0, inks.ink, 0.0, 560.0);
-    canvas.write(
-        &DOTS,
-        &page.note,
-        (ZOOM[0] - 24.0, 72.0),
-        60.0,
-        inks.ink,
-        1.0,
-        400.0,
-    );
-    if hover == Some(Spot::Note) {
-        canvas.rounded(
-            [WIDTH * 0.6, 14.0, ZOOM[0] - 12.0 - WIDTH * 0.6, 80.0],
-            20.0,
-            inks.line,
-            None,
-        );
-    }
+    header(&mut canvas, page, &inks, hover);
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
-    body(&mut canvas, &page.body, &inks, hover);
-    canvas.text(
-        &page.hint,
-        (EDGE, 430.0),
-        36.0,
-        if hover == Some(Spot::Hint) {
-            inks.ink
-        } else {
-            inks.dim
-        },
-        0.0,
-        WIDTH - EDGE * 2.0,
-    );
+    match &page.popup {
+        Some(popup) => self::popup(&mut canvas, popup, &inks),
+        None => body(&mut canvas, &page.body, &inks, hover),
+    }
+    hint_line(&mut canvas, page, &inks, hover == Some(Spot::Hint));
     let column = (WIDTH - EDGE * 2.0) / 3.0;
     for (index, dial) in page.dials.iter().enumerate() {
         let x = EDGE + column * index as f32;
@@ -374,7 +406,9 @@ pub fn draw(page: &Page) -> Vec<u8> {
             dial_color(index, inks.light),
             None,
         );
-        canvas.text(dial.name, (x, 552.0), 36.0, inks.dim, 0.0, room * 0.5);
+        // The knobs mean something else on most pages, so their names read first.
+        let name = if page.shift { inks.accent } else { inks.ink };
+        canvas.text(dial.name, (x, 552.0), 42.0, name, 0.0, room * 0.5);
         canvas.write(
             &DOTS,
             &dial.value,
@@ -382,36 +416,169 @@ pub fn draw(page: &Page) -> Vec<u8> {
             56.0,
             inks.ink,
             1.0,
-            room * 0.66,
+            room * 0.48,
         );
     }
     canvas.pixels.take()
 }
 
-/// The zoom button: corners pointing in and a word, to open the touch screen over the whole
-/// view; corners pointing out once the camera is down over the screen.
+/// The title in dot type with what it is about after it; the transport and tempo on the right.
+fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
+    let mut x = EDGE;
+    if page.back {
+        if hover == Some(Spot::Title) {
+            canvas.rounded(
+                [EDGE - 18.0, 14.0, NOTE_FROM - EDGE, 80.0],
+                20.0,
+                inks.line,
+                None,
+            );
+        }
+        canvas.chevron((EDGE + 14.0, 52.0), 16.0, inks.ink);
+        x += 50.0;
+    }
+    let room = NOTE_FROM - 24.0 - x;
+    canvas.write(&DOTS, &page.title, (x, 74.0), 64.0, inks.ink, 0.0, room);
+    let wide = measure(&DOTS, &page.title, 64.0).min(room);
+    let left = room - wide - 24.0;
+    if !page.subject.is_empty() && left > 80.0 {
+        canvas.text(
+            &page.subject,
+            (x + wide + 24.0, 72.0),
+            40.0,
+            inks.dim,
+            0.0,
+            left,
+        );
+    }
+    if hover == Some(Spot::Note) {
+        canvas.rounded(
+            [NOTE_FROM, 14.0, ZOOM[0] - 12.0 - NOTE_FROM, 80.0],
+            20.0,
+            inks.line,
+            None,
+        );
+    }
+    let right = ZOOM[0] - 24.0;
+    canvas.write(&DOTS, &page.note, (right, 74.0), 56.0, inks.ink, 1.0, 400.0);
+    let mut x = right - measure(&DOTS, &page.note, 56.0).min(400.0) - 48.0;
+    if let Some(position) = &page.transport.position {
+        canvas.write(&DOTS, position, (x, 74.0), 56.0, inks.ink, 1.0, 160.0);
+        x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
+    }
+    let (cx, cy) = (x - 14.0, 54.0);
+    match page.transport.state {
+        Run::Stopped => {}
+        Run::Playing => canvas.triangle((cx, cy), 15.0, inks.ink),
+        Run::Recording => {
+            canvas.rounded([cx - 14.0, cy - 14.0, 28.0, 28.0], 14.0, inks.accent, None)
+        }
+        Run::Armed => canvas.rounded(
+            [cx - 12.0, cy - 12.0, 24.0, 24.0],
+            12.0,
+            inks.accent,
+            Some(5.0),
+        ),
+    }
+}
+
+/// The page's rows on the left when it has several, then the next step to take.
+fn hint_line(canvas: &mut Canvas, page: &Page, inks: &Inks, over: bool) {
+    let mut x = EDGE;
+    let end = WIDTH - EDGE;
+    if let Some((rows, at)) = &page.rows {
+        for (index, name) in rows.iter().enumerate() {
+            let wide = measure(&TEXT, name, 36.0);
+            if x + wide > end {
+                break;
+            }
+            let chosen = index == *at;
+            canvas.text(
+                name,
+                (x, HINT),
+                36.0,
+                if chosen { inks.ink } else { inks.dim },
+                0.0,
+                wide + 1.0,
+            );
+            if chosen {
+                canvas.rounded([x, HINT + 10.0, wide, 5.0], 2.5, inks.accent, None);
+            }
+            x += wide + 30.0;
+        }
+        x += 20.0;
+    }
+    let room = end - x;
+    if room > 120.0 {
+        let color = if over { inks.ink } else { inks.dim };
+        let align = if page.rows.is_some() { 1.0 } else { 0.0 };
+        let at = if page.rows.is_some() { end } else { x };
+        canvas.text(&page.hint, (at, HINT), 36.0, color, align, room);
+    }
+}
+
+/// A knob's value, big over the body for a moment after it turns.
+fn popup(canvas: &mut Canvas, popup: &Popup, inks: &Inks) {
+    let color = dial_color(popup.knob, inks.light);
+    let wide = WIDTH - EDGE * 2.0;
+    let frame = [EDGE - 14.0, TOP - 4.0, wide + 28.0, BOTTOM - TOP + 8.0];
+    canvas.rounded(frame, 22.0, color, Some(4.0));
+    let inside = wide - 40.0;
+    let x = EDGE + 20.0;
+    canvas.text(
+        &popup.name,
+        (x, TOP + 62.0),
+        44.0,
+        inks.dim,
+        0.0,
+        inside * 0.4,
+    );
+    canvas.write(
+        &DOTS,
+        &popup.value,
+        (x + inside, TOP + 170.0),
+        150.0,
+        inks.ink,
+        1.0,
+        inside * 0.75,
+    );
+    let bar = TOP + 212.0;
+    canvas.rounded([x, bar, inside, 16.0], 8.0, inks.line, None);
+    let share = popup.share.clamp(0.0, 1.0);
+    if share > 0.0 {
+        canvas.rounded([x, bar, inside * share, 16.0], 8.0, color, None);
+    }
+    canvas.rounded(
+        [x + inside * share - 16.0, bar - 8.0, 32.0, 32.0],
+        16.0,
+        color,
+        None,
+    );
+}
+
+/// The zoom button: corners pointing in, to open the touch screen over the whole view; corners
+/// pointing out once the camera is down over the screen.
 fn zoom(canvas: &mut Canvas, zoomed: bool, over: bool, inks: &Inks) {
-    let [x, y, _, h] = ZOOM;
+    let [x, y, w, h] = ZOOM;
     canvas.rounded(ZOOM, 20.0, inks.line, None);
     if over {
         canvas.rounded(
-            [x + 2.0, y + 2.0, ZOOM[2] - 4.0, h - 4.0],
+            [x + 2.0, y + 2.0, w - 4.0, h - 4.0],
             18.0,
             inks.ink,
             Some(3.0),
         );
     }
-    let (cx, cy) = (x + 42.0, y + h / 2.0);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     // Four corners: out at the edge pointing in to zoom in, near the middle pointing out to come back.
-    let (reach, way) = if zoomed { (5.0, 1.0) } else { (14.0, -1.0) };
-    let arm = 9.0;
+    let (reach, way) = if zoomed { (6.0, 1.0) } else { (17.0, -1.0) };
+    let arm = 10.0;
     for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let (px, py) = (cx + sx * reach, cy + sy * reach);
         let (ex, ey) = (px + sx * way * arm, py + sy * way * arm);
         canvas.rect(px.min(ex) - 2.0, py - 2.0, arm + 4.0, 4.0, inks.ink);
         canvas.rect(px - 2.0, py.min(ey) - 2.0, 4.0, arm + 4.0, inks.ink);
     }
-    canvas.text("Expand", (x + 76.0, cy + 13.0), 36.0, inks.ink, 0.0, 140.0);
 }
 
 fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
@@ -588,7 +755,7 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
     if y < TOP - 6.0 {
         return Some(if x > ZOOM[0] - 16.0 {
             Spot::Zoom
-        } else if x > WIDTH * 0.6 {
+        } else if x > NOTE_FROM {
             Spot::Note
         } else {
             Spot::Title
@@ -635,10 +802,18 @@ mod tests {
         };
         Page {
             title: "Test".into(),
+            subject: "Kick".into(),
             note: "120".into(),
+            transport: Transport {
+                state: Run::Playing,
+                position: Some("2.3".into()),
+            },
             body,
             dials: [dial("Speed"), dial("Pitch"), dial("Space")],
             hint: "Play a pad".into(),
+            rows: Some((vec!["Trim".into(), "Chop".into()], 1)),
+            shift: false,
+            popup: None,
             light: false,
             back: true,
             zoomed: false,
@@ -679,6 +854,24 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_turned_knob_draws_over_the_body() {
+        let mut shown = page(Body::Words {
+            big: String::new(),
+            small: String::new(),
+        });
+        let plain = draw(&shown);
+        shown.popup = Some(Popup {
+            name: "Pitch".into(),
+            value: "+24".into(),
+            share: 1.0,
+            knob: 1,
+        });
+        shown.shift = true;
+        shown.transport.state = Run::Recording;
+        assert_ne!(draw(&shown), plain);
     }
 
     #[test]

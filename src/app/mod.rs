@@ -191,6 +191,10 @@ pub struct App {
     take: Option<Take>,
     /// Samples what the device plays instead of the microphone.
     sample_self: bool,
+    /// The input a take records from, by name; None is the computer's own choice.
+    input_name: Option<String>,
+    /// The inputs there are, read when the Sample tab first needs them.
+    inputs: Option<Vec<String>>,
     /// Decibels a take waits for.
     threshold: f32,
     take_bars: u32,
@@ -264,6 +268,16 @@ pub struct App {
     /// Ticks recorded hits are pulled to; 0 leaves them as played.
     grid: u32,
     parts: usize,
+    /// How readily a jump counts as a hit when chopping, 0 to 1.
+    sense: f32,
+    /// Cuts placed by hand, inside this sound: they replace the way of chopping.
+    marks: Option<(SoundId, Vec<u64>)>,
+    /// The part of this sound the Sample tab's wave shows, as shares, when zoomed in.
+    zoom: Option<(SoundId, f32, f32)>,
+    /// Trims pull to the beats of the sound's tempo.
+    snap: bool,
+    /// The trim handle the arrow keys move: the end one if true.
+    nudging: Option<bool>,
     recording: Recording,
     overdub: bool,
     song: bool,
@@ -310,7 +324,10 @@ pub struct App {
     typing_tempo: Option<String>,
 }
 
-type Chopped = ((SoundId, u64, u64, usize), Arc<Vec<(usize, usize)>>);
+type Chopped = (
+    (SoundId, u64, u64, usize, u32, u64),
+    Arc<Vec<(usize, usize)>>,
+);
 
 impl App {
     /// Opens the project changed last, or starts one with the starter kit.
@@ -350,6 +367,8 @@ impl App {
             splitting: None,
             take: None,
             sample_self: false,
+            input_name: None,
+            inputs: None,
             threshold: -40.0,
             take_bars: 0,
             master: Master::default(),
@@ -401,6 +420,11 @@ impl App {
             arp: Arp::Up,
             grid: PPQ / 4,
             parts: 0,
+            sense: crate::media::chop::SENSE,
+            marks: None,
+            zoom: None,
+            snap: false,
+            nudging: None,
             recording: Recording::Off,
             overdub: false,
             song: false,

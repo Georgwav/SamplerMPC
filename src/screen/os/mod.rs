@@ -17,6 +17,7 @@ mod main;
 mod mixer;
 mod program;
 mod project;
+mod record;
 mod sample;
 mod sounds;
 
@@ -26,7 +27,8 @@ pub use main::pad_velocity;
 pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
 pub use project::{ProjectSpot, ProjectView};
-pub use sample::Sample;
+pub use record::{LENGTHS, Rec, RecState};
+pub use sample::{BY_HAND, Sample, Stems};
 pub use sounds::{Browser, SoundRow};
 
 use grid::grid_page;
@@ -91,6 +93,8 @@ pub struct View {
     pub chosen: Chosen,
     pub grid: Grid,
     pub sample: Option<Sample>,
+    /// Recording: its choices, and the take while one runs.
+    pub rec: Rec,
     /// Where the pointer is, in points.
     pub pointer: Option<(f32, f32)>,
     /// Drawn over the whole window, round the window's own buttons at the top left.
@@ -175,6 +179,12 @@ pub enum Value {
     Level,
     Pan,
     Pitch,
+    /// Cents, finer than Pitch.
+    Fine,
+    /// How readily chopping hears a hit.
+    Sense,
+    /// How loud a take waits for before it starts.
+    Threshold,
     Swing,
     Gain,
     FadeIn,
@@ -230,9 +240,37 @@ pub enum Spot {
         wave: [f32; 4],
     },
     Chop(usize),
+    /// The strip under the wave: a click there adds a cut.
+    CutAdd {
+        wave: [f32; 4],
+    },
+    /// A cut's grip, dragged along the wave; its index among the cuts made by hand.
+    CutMove {
+        index: usize,
+        wave: [f32; 4],
+    },
+    CutRemove(usize),
     SendParts,
     Reverse,
     Normalize,
+    /// Trims pull to the beats.
+    BeatSnap,
+    /// Splits the Sample tab's sound into its parts, or stops that.
+    SplitHere,
+    /// Saves the part that plays, as it sounds, as a new sound.
+    KeepEdit,
+    /// Starts a take, or ends the one that runs.
+    RecToggle,
+    /// Record from this input, by its place in the list.
+    RecFrom(usize),
+    /// Record what the device itself plays.
+    RecDevice,
+    /// How many bars a take runs; 0 until stopped.
+    RecLength(u32),
+    /// Zooms the wave in (more than 0) or out.
+    Zoom(i32),
+    /// The bar under a zoomed wave: where in the sound it is, to drag along.
+    ZoomBar,
     Preview,
     AddFile,
     /// The grid shows the sixteen pads, or the notes of one.

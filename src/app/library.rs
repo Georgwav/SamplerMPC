@@ -17,6 +17,8 @@ use crate::split::{self, News, Split};
 
 /// A song longer than this can be split.
 const SONG: f64 = 20.0;
+/// Shorter than this there is too little to take apart.
+const SPLITTABLE: f64 = 4.0;
 /// How long a take can be before a pad is hit: quieter than this is silence.
 pub const QUIETEST: f32 = -60.0;
 
@@ -41,9 +43,17 @@ pub(super) struct Take {
     pub started: bool,
     threshold: f32,
     limit: Option<usize>,
+    /// How loud the input is now, 0 to 1: the loudest of what just came in, falling slowly.
+    pub level: f32,
 }
 
 impl Take {
+    /// How far through its set length, if it has one.
+    pub fn share(&self) -> Option<f32> {
+        self.limit
+            .map(|limit| (self.frames.len() as f32 / limit.max(1) as f32).min(1.0))
+    }
+
     pub fn seconds(&self) -> f32 {
         self.frames.len() as f32 / self.rate as f32
     }
@@ -56,7 +66,7 @@ impl Take {
             .map(|bar| {
                 bar.iter()
                     .step_by(7)
-                    .fold(0.0f32, |peak, x| peak.max(x[0].abs()))
+                    .fold(0.0f32, |peak, x| peak.max(x[0].abs()).max(x[1].abs()))
             })
             .chain(std::iter::repeat(0.0))
             .take(bars)
@@ -342,6 +352,13 @@ impl App {
         if let Some(pad) = on {
             return Some((pad, true));
         }
+        // The pad you chose, if it is empty: recording on it puts the take there.
+        if pads
+            .get(self.selection.pad)
+            .is_some_and(|pad| pad.layers.is_empty())
+        {
+            return Some((self.selection.pad, false));
+        }
         let from = self.bank * PADS_PER_BANK;
         (0..PADS)
             .map(|step| (from + step) % PADS)
@@ -389,6 +406,18 @@ impl App {
     }
 
     // ---------- splitting ----------
+
+    /// A sound the touch screen offers to split: anything played or recorded, a few seconds
+    /// long or more, that is not a part itself and has not been split yet.
+    pub(super) fn splittable(&self, id: SoundId) -> bool {
+        let Some(sound) = self.project.sounds.get(&id) else {
+            return false;
+        };
+        let is_part = |one: &Sound| matches!(one.origin, Origin::Stem { song, .. } if song == id);
+        let done = self.project.sounds.values().any(is_part);
+        let kind = matches!(sound.origin, Origin::File | Origin::Song | Origin::Take);
+        kind && sound.seconds() >= SPLITTABLE && !done
+    }
 
     /// The selected sound, if it is a song that has not been split yet.
     pub(super) fn can_split(&self) -> Option<SoundId> {
@@ -563,7 +592,7 @@ impl App {
         let input = if self.sample_self {
             None
         } else {
-            Some(Input::open())
+            Some(Input::open(self.input_name.as_deref()))
         };
         let input = match input.transpose() {
             Ok(input) => input,
@@ -584,6 +613,7 @@ impl App {
             threshold: 10f32.powf(self.threshold / 20.0),
             limit: (self.take_bars > 0)
                 .then(|| (bar * f64::from(self.take_bars) * f64::from(rate)).round() as usize),
+            level: 0.0,
         });
         self.changed = true;
     }
@@ -607,6 +637,15 @@ impl App {
                 .map(|remote| remote.heard())
                 .unwrap_or_default(),
         };
+        // The meter: the loudest of what came in, or a slow fall when it was quiet.
+        let loudest = new.iter().fold(0.0f32, |peak, frame| {
+            peak.max(frame[0].abs()).max(frame[1].abs())
+        });
+        if !new.is_empty() {
+            let level = loudest.max(take.level * 0.8);
+            self.changed |= (level - take.level).abs() > 0.002;
+            take.level = level;
+        }
         if !take.started {
             let loud = new
                 .iter()
@@ -633,6 +672,8 @@ impl App {
             frames: take.frames,
             rate: take.rate,
             folder: self.folder.clone(),
+            name: "Take".into(),
+            origin: Origin::Take,
         });
     }
 

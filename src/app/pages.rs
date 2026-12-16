@@ -15,8 +15,12 @@ use crate::screen::{Body, Dial, Page, Spot, Strip};
 
 const BARS: usize = 220;
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
-/// Ways to cut a sound: at its hits, or into equal parts.
-pub(super) const PARTS: [usize; 6] = [0, 2, 4, 8, 16, 32];
+/// Chops a part a beat long, at the sound's own tempo.
+pub(super) const BY_BEAT: usize = usize::MAX;
+/// Chops a part a bar long.
+pub(super) const BY_BAR: usize = usize::MAX - 1;
+/// Ways to cut a sound: at its hits, by beats or bars, or into equal parts.
+pub(super) const PARTS: [usize; 8] = [0, BY_BEAT, BY_BAR, 2, 4, 8, 16, 32];
 /// Time signatures, the common ones first. None has more than sixteen steps a bar.
 pub(super) const METERS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (2, 4)];
 pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
@@ -410,24 +414,51 @@ impl App {
         };
         let end = (layer.end as usize).min(audio.frames.len());
         let start = (layer.start as usize).min(end);
-        let key = (layer.sound, start as u64, end as u64, self.parts);
+        // Cuts moved by hand win over any way of chopping.
+        if let Some((sound, marks)) = &self.marks
+            && *sound == layer.sound
+        {
+            let marks: Vec<usize> = marks.iter().map(|mark| *mark as usize).collect();
+            return chop::slices(&marks, start, end, audio.rate);
+        }
+        let sequence = self.sequence();
+        let tempo = self
+            .selection
+            .sound_of(&self.project)
+            .and_then(|sound| sound.bpm)
+            .unwrap_or(sequence.tempo)
+            .max(1.0);
+        let beat = f64::from(audio.rate) * 60.0 / tempo;
+        let bar = beat * f64::from(sequence.meter.0) * 4.0 / f64::from(sequence.meter.1.max(1));
+        let key = (
+            layer.sound,
+            start as u64,
+            end as u64,
+            self.parts,
+            self.sense.to_bits(),
+            bar.to_bits(),
+        );
         if let Some((cached, parts)) = &*self.chopped.borrow()
             && *cached == key
         {
             return parts.to_vec();
         }
-        let parts = if PARTS[self.parts] > 0 {
-            chop::equal(start, end, PARTS[self.parts])
-        } else {
-            let mono: Vec<f32> = audio.frames[start..end]
-                .iter()
-                .map(|f| (f[0] + f[1]) / 2.0)
-                .collect();
-            let markers: Vec<usize> = chop::hits(&mono, audio.rate)
-                .into_iter()
-                .map(|hit| start + hit)
-                .collect();
-            chop::slices(&markers, start, end, audio.rate)
+        let parts = match PARTS[self.parts] {
+            BY_BEAT => chop::every(start, end, beat.round() as usize),
+            BY_BAR => chop::every(start, end, bar.round() as usize),
+            0 => {
+                let mono: Vec<f32> = audio.frames[start..end]
+                    .iter()
+                    .map(|f| (f[0] + f[1]) / 2.0)
+                    .collect();
+                // Each cut on a quiet zero crossing, so no part starts with a click.
+                let markers: Vec<usize> = chop::hits(&mono, audio.rate, self.sense)
+                    .into_iter()
+                    .map(|hit| chop::snap_frames(&audio.frames, start + hit).clamp(start, end))
+                    .collect();
+                chop::slices(&markers, start, end, audio.rate)
+            }
+            parts => chop::equal(start, end, parts),
         };
         *self.chopped.borrow_mut() = Some((key, Arc::new(parts.clone())));
         parts
@@ -465,7 +496,24 @@ impl App {
         }
         let placed = parts.len().min(free.len());
         let color = self.pad().map_or(0, |pad| pad.color);
+        // A new sequence that plays the parts where they fell, so PLAY gives the sound back.
+        let rate = self
+            .audio
+            .get(&layer.sound)
+            .map_or(48_000, |audio| audio.rate);
+        let name = self
+            .project
+            .sounds
+            .get(&layer.sound)
+            .map_or_else(String::new, |sound| sound.name.clone());
+        let sequence = (placed > 1)
+            .then(|| chop_sequence(self.sequence(), &parts, &free[..placed], rate, &name));
+        let made = sequence.is_some();
         self.edit("chop", |project, selection| {
+            if let Some(mut sequence) = sequence {
+                sequence.id = SequenceId(project.new_id());
+                project.sequences.push(sequence);
+            }
             for (&(start, end), &pad) in parts.iter().zip(&free) {
                 let target = crate::project::model::Selection { pad, ..selection };
                 if let Some(pad) = target.pad_mut(project) {
@@ -487,12 +535,22 @@ impl App {
             self.select(*first);
             self.screen = Screen::Home;
         }
+        if made {
+            self.selection.sequence = self.project.sequences.len() - 1;
+            self.selection.track = 0;
+            self.sync();
+        }
+        let and = if made {
+            ". PLAY plays them in order"
+        } else {
+            ""
+        };
         self.say(match placed {
             0 => "No empty pads left".to_owned(),
             _ if placed < parts.len() => {
-                format!("{placed} of {} parts fit on the pads", parts.len())
+                format!("{placed} of {} parts fit on the pads{and}", parts.len())
             }
-            _ => format!("{placed} parts are on the pads"),
+            _ => format!("{placed} parts are on the pads{and}"),
         });
     }
 
@@ -583,7 +641,10 @@ impl App {
                 let (start, end) = layer.map_or((0, 0), |layer| (layer.start, layer.end));
                 let time = |frame: u64| format!("{:.2}", frame as f64 / f64::from(rate));
                 let parts = match PARTS[self.parts] {
+                    _ if self.marks.is_some() => "By hand".to_owned(),
                     0 => "Hits".to_owned(),
+                    BY_BEAT => "Beats".to_owned(),
+                    BY_BAR => "Bars".to_owned(),
                     parts => parts.to_string(),
                 };
                 [
@@ -853,6 +914,7 @@ impl App {
             (Screen::Chop, 0 | 1) => self.trim(index == 1, share),
             (Screen::Chop, _) => {
                 self.parts = choice(share, PARTS.len());
+                self.marks = None;
                 self.changed = true;
             }
             (Screen::Pad, _) => self.set_pad_dial(index, share),
@@ -910,7 +972,17 @@ impl App {
             .selection
             .sound_of(&self.project)
             .map_or(1, |one| one.frames);
-        let frame = (share.clamp(0.0, 1.0) * length as f64) as u64;
+        let mut frame = (share.clamp(0.0, 1.0) * length as f64) as u64;
+        // On a quiet zero crossing, so the trimmed sound does not click.
+        if let Some(audio) = self
+            .selection
+            .layer_of(&self.project)
+            .and_then(|layer| self.audio.get(&layer.sound))
+            && frame > 0
+            && frame < length
+        {
+            frame = chop::snap_frames(&audio.frames, frame as usize) as u64;
+        }
         let least = 480.min(length);
         self.edit_layer("trim", |layer| {
             if end {
@@ -1224,4 +1296,45 @@ fn pan(pan: f32) -> String {
         _ if pan < 0.0 => format!("L {:.0}", -pan * 100.0),
         _ => format!("R {:.0}", pan * 100.0),
     }
+}
+
+/// A sequence like `like`, empty but for one hit of each pad where its part starts in the sound,
+/// at the sequence's tempo: the chopped sound played back as it was.
+fn chop_sequence(
+    like: &crate::project::model::Sequence,
+    parts: &[(usize, usize)],
+    pads: &[usize],
+    rate: u32,
+    name: &str,
+) -> crate::project::model::Sequence {
+    let mut sequence = like.clone();
+    sequence.name = format!("Chop of {name}");
+    sequence.moves.clear();
+    for track in &mut sequence.tracks {
+        track.events.clear();
+    }
+    let first = parts.first().map_or(0, |part| part.0);
+    let ticks_per_frame = sequence.tempo / 60.0 * f64::from(PPQ) / f64::from(rate.max(1));
+    let tick = |frame: usize| (frame.saturating_sub(first) as f64 * ticks_per_frame).round() as u32;
+    let placed = parts.len().min(pads.len());
+    let end = placed
+        .checked_sub(1)
+        .map_or(first, |last| parts[last].1.max(first));
+    let bar = u32::from(sequence.meter.0) * PPQ * 4 / u32::from(sequence.meter.1.max(1));
+    let bars = tick(end).div_ceil(bar.max(1)).clamp(1, 64);
+    sequence.length = Length::Bars(bars);
+    if let Some(track) = sequence.tracks.first_mut() {
+        for (&(start, stop), &pad) in parts.iter().zip(pads) {
+            track.events.push(crate::project::model::Event {
+                tick: tick(start),
+                pad: pad as u8,
+                velocity: 110,
+                tune: 0,
+                length: (tick(stop) - tick(start)).max(1),
+                chance: 100,
+                ratchet: 1,
+            });
+        }
+    }
+    sequence
 }

@@ -11,7 +11,7 @@ use super::camera::{Pose, View};
 use super::hand::Hand;
 use super::model::{Model, Part};
 use super::motion::{Feel, Press, Spring};
-use super::render::{PartState, Placement};
+use super::render::{Finish, PartState, Placement};
 use crate::app::{App, Key, Screen};
 use crate::design;
 
@@ -169,6 +169,8 @@ pub struct Stage {
     settings: Option<(Vec3, Vec3)>,
     /// The connections, which the back view comes close to.
     ports: Option<(Vec3, Vec3)>,
+    /// How each part's surface is drawn: its lamp and finish, as the renderer reads them.
+    looks: Vec<(Vec4, Vec4)>,
 }
 
 fn key(name: &str) -> Option<Key> {
@@ -216,8 +218,12 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Open(Screen::Pad) => "PAD: how this pad plays. SHIFT: loop it",
             Key::Open(Screen::Steps) => "STEPS: the pads become steps of the bar",
-            Key::Open(Screen::Mix) => "MIX: level, pan and echo per pad. SHIFT: master effects",
-            Key::Open(Screen::Song) => "SONG: the sequences, in the order they play",
+            Key::Open(Screen::Mix) => {
+                "MIX: each pad's level (as PAD LEVEL), pan and echo. SHIFT: master"
+            }
+            Key::Open(Screen::Song) => {
+                "SONG: the sequences, in the order they play. SHIFT: save now"
+            }
             Key::Open(_) => "Opens a screen",
             Key::Undo => "UNDO: takes the last change back",
             Key::Redo => "REDO: brings back what UNDO took",
@@ -228,9 +234,13 @@ pub fn help(control: Control) -> &'static str {
             Key::Repeat => {
                 "REPEAT: hold a pad and it repeats; the knobs pick how fast. SHIFT: it keeps going"
             }
-            Key::Levels => "SOFT TO HARD: the 16 pads play this sound, from soft to hard",
+            Key::Levels => {
+                "16 LEVELS: spreads this sound over all 16 pads, softer to harder (or pitch, \
+                 filter, length). Press again: off"
+            }
             Key::Notes => {
-                "NOTES: the pads play a scale; the knobs pick scale, key, octave. SHIFT: chords"
+                "NOTES: the pads play this sound up and down a scale; knobs pick scale, key, \
+                 octave. Press again: off. SHIFT: chords"
             }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
             Key::Erase => "ERASE: press a pad to erase its hits. SHIFT: clear the pad itself",
@@ -245,7 +255,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Fx => "FX PADS: the pads sweep the filter and echo while you hold them",
             Key::Auto => "KNOB REC: records your knob moves too. SHIFT: clear them",
             Key::Full => "ALWAYS HARD: every hit at full strength, however you hit",
-            Key::Tc => "SNAP: what recorded hits snap to. SHIFT: swing",
+            Key::Tc => "SNAP: what recorded hits snap to. SHIFT: the beat's swing",
             Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new one, copied from this",
             Key::Copy => {
                 "COPY: press a pad to copy the selected pad to it. SHIFT: double the sequence"
@@ -259,11 +269,13 @@ pub fn help(control: Control) -> &'static str {
                 "A pad. Higher up plays harder. Alt with its key: a soft hit"
             }
         }
-        Control::Knob(VOLUME) => "VOLUME: how loud everything is",
+        Control::Knob(VOLUME) => "MAIN VOLUME: how loud everything is. PAD LEVEL sets one pad",
         Control::Knob(SELECT) => "SELECT: turn to move, push to choose",
         Control::Knob(GAIN) => "REC GAIN: how loud the input records",
         Control::Knob(_) => "Drag up or down. The screen names what it changes",
-        Control::Fader => "PAD LEVEL: how loud the selected pad is",
+        Control::Fader => {
+            "PAD LEVEL: how loud the selected pad is, in the mix. MAIN VOLUME sets all"
+        }
         Control::Screen => "Click what you want. The corner button opens the touch screen",
         Control::Setting(0) => "KEY SOUNDS: the keys and knobs click when you use them",
         Control::Setting(1) => "TRACKPAD: your trackpad ticks as knobs turn",
@@ -414,6 +426,7 @@ impl Stage {
                 .iter()
                 .find(|part| part.name == "frame")
                 .map_or((model.min, model.max), |part| (part.min, part.max)),
+            looks: looks(&model.parts),
         }
     }
 
@@ -734,10 +747,13 @@ impl Stage {
                     world * Mat4::from_translation(Vec3::Y * travel)
                 };
             }
+            let (lamp, finish) = self.looks[index];
             let mut state = PartState {
                 world,
                 glow: Vec4::ZERO,
                 ring: Vec4::ZERO,
+                lamp,
+                finish,
             };
             if part.name == "port-gain" {
                 let centre = (part.min + part.max) / 2.0;
@@ -788,9 +804,62 @@ impl Stage {
             let glow = (light.level.value as f32).max(light.flash);
             let strength = if self.bright { 1.3 } else { 0.55 };
             states[light.part].glow = light.color.extend(glow * strength);
+            // The cap round the LED carries a little of its light.
+            if let Some(host) = self.parts[light.part].parent
+                && self.looks[host].1 != Finish::Plain.code()
+            {
+                states[host].glow = states[light.part].glow;
+            }
         }
         states
     }
+}
+
+/// Every part's lamp and finish: LEDs are lenses; pads, keys and knobs are moulded caps, each
+/// knowing where on it its LED sits; a knob's ring knows how far out it reaches.
+fn looks(parts: &[Part]) -> Vec<(Vec4, Vec4)> {
+    let mut resting: Vec<Mat4> = Vec::with_capacity(parts.len());
+    for part in parts {
+        let above = part.parent.map_or(Mat4::IDENTITY, |parent| resting[parent]);
+        resting.push(above * part.rest);
+    }
+    // An extent on the resting device, as centre x and z and half size in a part's own frame.
+    let lamp = |min: Vec3, max: Vec3, frame: usize| {
+        let to = resting[frame].inverse();
+        let centre = to.transform_point3((min + max) / 2.0);
+        let half = to.transform_vector3((max - min) / 2.0).abs();
+        Vec4::new(centre.x, centre.z, half.x.max(1e-5), half.z.max(1e-5))
+    };
+    let mut looks: Vec<(Vec4, Vec4)> = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let name = part.name.as_str();
+            if name.starts_with("led-") {
+                (lamp(part.min, part.max, index), Finish::Lens.code())
+            } else if name.starts_with("ring-") {
+                (lamp(part.min, part.max, index), Finish::Plain.code())
+            } else if name.starts_with("pad-") {
+                (Vec4::ZERO, Finish::Silicone.code())
+            } else if ["key-", "knob-", "setting-", "fader-cap"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                (Vec4::ZERO, Finish::Moulded.code())
+            } else {
+                (Vec4::ZERO, Finish::Plain.code())
+            }
+        })
+        .collect();
+    for part in parts {
+        if let Some(host) = part.parent
+            && part.name.starts_with("led-")
+            && looks[host].1 != Finish::Plain.code()
+        {
+            looks[host].0 = lamp(part.min, part.max, host);
+        }
+    }
+    looks
 }
 
 fn place(id: &str) -> Option<usize> {

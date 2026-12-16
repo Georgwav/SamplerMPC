@@ -94,7 +94,8 @@ impl App {
 
     fn shelf_chosen(&self) -> Option<&Shelved> {
         let found = self.shelf_found();
-        let at = found.get(self.shelf.chosen).or(found.first())?;
+        // The same row the list highlights: the last one when fewer are left.
+        let at = found.get(self.shelf.chosen.min(found.len().checked_sub(1)?))?;
         self.shelf.sounds.get(*at)
     }
 
@@ -144,6 +145,13 @@ impl App {
     /// The next empty pad, from the bank shown.
     fn place_pad_empty(&self) -> Option<usize> {
         let pads = self.pads();
+        // As placing does: the selected pad first, when it is empty.
+        if pads
+            .get(self.selection.pad)
+            .is_some_and(|pad| pad.layers.is_empty())
+        {
+            return Some(self.selection.pad);
+        }
         let from = self.bank * PADS_PER_BANK;
         (0..crate::project::model::PADS)
             .map(|step| (from + step) % crate::project::model::PADS)

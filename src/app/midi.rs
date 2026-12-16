@@ -164,7 +164,8 @@ impl App {
         match message {
             // MIDI OUT to a port that loops back (such as the IAC bus) would otherwise
             // play each note again, forever.
-            Message::Note((_, note, _))
+            // Only presses are dropped: a let-go always gets through, so nothing sticks.
+            Message::Note((true, note, _))
                 if self
                     .link
                     .saved
@@ -191,6 +192,11 @@ impl App {
                     if on {
                         let velocity = if self.full { 127 } else { velocity };
                         self.play_tune(key, note as i8 - 60, velocity);
+                    } else if let Some(pad) =
+                        midi::pad(note).filter(|pad| self.held.contains_key(pad))
+                    {
+                        // Pressed as a pad before Notes came on: it is let go as one.
+                        self.release_pad(pad);
                     } else {
                         self.release_pad(key);
                     }

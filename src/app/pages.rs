@@ -16,6 +16,8 @@ use crate::screen::{Body, Dial, Page, Popup, Run, Spot, Strip, Transport};
 
 const BARS: usize = 220;
 /// How long a turned knob's value stays big on the screen.
+/// The popup for the PAD LEVEL fader; 0-2 are the knobs, 3 the volume.
+pub(super) const FADER: usize = 4;
 pub(super) const POPUP: std::time::Duration = std::time::Duration::from_millis(1200);
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 /// Chops a part a beat long, at the sound's own tempo.
@@ -69,6 +71,15 @@ pub(super) fn percent(share: f32) -> String {
 }
 
 /// Which of `count` choices a share of a turn stands for.
+/// A speed as short as it reads: "1x", "1.5x", "0.75x".
+fn times_words(speed: f64) -> String {
+    let words = format!("{speed:.2}");
+    format!("{}x", words.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// Bars run 1, 2, 4 … 64: seven choices on the Bars knob.
+const BAR_CHOICES: usize = 7;
+
 pub(super) fn choice(share: f64, count: usize) -> usize {
     (share * (count - 1) as f64).round() as usize
 }
@@ -105,7 +116,7 @@ impl App {
                     rows: self.sound_rows(),
                     at: self.row,
                 },
-                "Turn SELECT to hear each sound. Push: onto the pad. SHIFT + push: as a layer",
+                "Turn SELECT to hear a sound, then press an empty pad: it goes there. SHIFT + push: as a layer",
             ),
             Screen::Export => self.export_page(),
             Screen::Sample => self.sample_page(),
@@ -158,7 +169,7 @@ impl App {
                         big: every,
                         small: small.into(),
                     },
-                    "REPEAT again: off",
+                    "Swing is the beat's, as on TEMPO. REPEAT again: off",
                 )
             }
             Screen::Chop => {
@@ -355,8 +366,10 @@ impl App {
             popup: self.popup(),
             light: self.light,
             back: self.screen != Screen::Home,
+            saved: self.save_state(),
             zoomed: self.zoomed,
             pointer: self.pointer,
+            banner: self.banner(),
         }
     }
 
@@ -409,7 +422,16 @@ impl App {
         let (knob, _) = self.popup.filter(|(_, at)| at.elapsed() < POPUP)?;
         let (name, value, share) = match self.dials().get(knob) {
             Some(dial) => (dial.name.to_owned(), dial.value.clone(), dial.share),
-            None => ("Volume".to_owned(), percent(self.volume), self.volume),
+            None if knob == FADER => (
+                format!(
+                    "Pad {}{:02} level",
+                    bank_letter(self.selection.pad / PADS_PER_BANK),
+                    self.selection.pad % PADS_PER_BANK + 1
+                ),
+                percent(self.level()),
+                self.level(),
+            ),
+            None => ("Main volume".to_owned(), percent(self.volume), self.volume),
         };
         Some(Popup {
             name,
@@ -780,42 +802,33 @@ impl App {
         (lines, cuts.len())
     }
 
-    /// Puts every part on its own pad, in an empty bank if there is one.
+    /// Puts every part on its own pad: the next pad pressed takes the first, and the empty
+    /// pads after it the rest. Until then the empty pads blink and both screens say so.
     pub(super) fn send_parts(&mut self) {
         let Some(layer) = self.selection.layer_of(&self.project).cloned() else {
             return;
         };
         let parts = self.cuts();
-        let pads = self.pads();
-        let empty = |pad: &usize| pads[*pad].layers.is_empty();
-        let mut free: Vec<usize> = (0..PADS).filter(empty).collect();
-        let banks = parts.len().div_ceil(PADS_PER_BANK);
-        if let Some(bank) = (0..=8usize.saturating_sub(banks)).find(|bank| {
-            (bank * PADS_PER_BANK..(bank + banks) * PADS_PER_BANK)
-                .all(|pad| pads.get(pad).is_some_and(|pad| pad.layers.is_empty()))
-        }) {
-            free.retain(|pad| *pad >= bank * PADS_PER_BANK);
+        if parts.is_empty() {
+            return;
         }
+        self.start_placing(super::placing::Placing::Parts { layer, parts });
+    }
+
+    /// The parts of a sound, the first on pad `at` and the rest on the empty pads after it.
+    pub(super) fn put_parts(&mut self, layer: Layer, parts: &[(usize, usize)], at: usize) {
+        let pads = self.pads();
+        let free: Vec<usize> = std::iter::once(at)
+            .chain(
+                (1..PADS)
+                    .map(|step| (at + step) % PADS)
+                    .filter(|pad| pads[*pad].layers.is_empty()),
+            )
+            .collect();
         let placed = parts.len().min(free.len());
         let color = self.pad().map_or(0, |pad| pad.color);
-        // A new sequence that plays the parts where they fell, so PLAY gives the sound back.
-        let rate = self
-            .audio
-            .get(&layer.sound)
-            .map_or(48_000, |audio| audio.rate);
-        let name = self
-            .project
-            .sounds
-            .get(&layer.sound)
-            .map_or_else(String::new, |sound| sound.name.clone());
-        let sequence = (placed > 1)
-            .then(|| chop_sequence(self.sequence(), &parts, &free[..placed], rate, &name));
-        let made = sequence.is_some();
+        // Only the pads change: no new sequence, no other bank.
         self.edit("chop", |project, selection| {
-            if let Some(mut sequence) = sequence {
-                sequence.id = SequenceId(project.new_id());
-                project.sequences.push(sequence);
-            }
             for (&(start, end), &pad) in parts.iter().zip(&free) {
                 let target = crate::project::model::Selection { pad, ..selection };
                 if let Some(pad) = target.pad_mut(project) {
@@ -837,22 +850,14 @@ impl App {
             self.select(*first);
             self.screen = Screen::Home;
         }
-        if made {
-            self.selection.sequence = self.project.sequences.len() - 1;
-            self.selection.track = 0;
-            self.sync();
-        }
-        let and = if made {
-            ". PLAY plays them in order"
-        } else {
-            ""
-        };
+        let pad = self.pad_name();
         self.say(match placed {
             0 => "No empty pads left".to_owned(),
+            1 => format!("It is on pad {pad}. Play it, or press REC to record it"),
             _ if placed < parts.len() => {
-                format!("{placed} of {} parts fit on the pads{and}", parts.len())
+                format!("{placed} of {} parts fit on the pads", parts.len())
             }
-            _ => format!("{placed} parts are on the pads{and}"),
+            _ => format!("{placed} parts are on the pads, from {pad}"),
         });
     }
 
@@ -885,7 +890,11 @@ impl App {
             Length::Bars(bars) => bars,
             Length::Free(_) => 1,
         };
-        let bars_dial = dial("Bars", bars.to_string(), share_of(bars.ilog2() as usize, 5));
+        let bars_dial = dial(
+            "Bars",
+            bars.to_string(),
+            share_of(bars.ilog2() as usize, BAR_CHOICES),
+        );
         match self.screen {
             Screen::Sample => {
                 let start = match self.threshold {
@@ -950,12 +959,12 @@ impl App {
             Screen::Home | Screen::Sounds | Screen::Beats => {
                 let space = amount(&pad, EffectKind::Space);
                 let Some(layer) = layer else {
-                    return ["Speed", "Pitch", "Space"].map(|name| dial(name, "-", 0.0));
+                    return ["Sound speed", "Pitch", "Space"].map(|name| dial(name, "-", 0.0));
                 };
                 [
                     dial(
-                        "Speed",
-                        format!("{:.2}x", layer.speed),
+                        "Sound speed",
+                        times_words(layer.speed),
                         (layer.speed.log2() + 2.0) / 4.0,
                     ),
                     dial(
@@ -973,7 +982,7 @@ impl App {
             Screen::Steps => match self.step() {
                 Some(step) => [
                     dial(
-                        "Loud",
+                        "Strength",
                         step.velocity.to_string(),
                         f64::from(step.velocity) / 127.0,
                     ),
@@ -988,12 +997,12 @@ impl App {
                         share_of(usize::from(step.ratchet) - 1, 8),
                     ),
                 ],
-                None => ["Loud", "Chance", "Roll"].map(|name| dial(name, "-", 0.0)),
+                None => ["Strength", "Chance", "Roll"].map(|name| dial(name, "-", 0.0)),
             },
             Screen::Mix => [
-                dial("Level", percent(pad.level), pad.level.into()),
+                dial("Pad level", percent(pad.level), pad.level.into()),
                 dial("Pan", pan(pad.pan), f64::from(pad.pan + 1.0) / 2.0),
-                dial("Echo", percent(pad.send), pad.send.into()),
+                dial("To echo", percent(pad.send), pad.send.into()),
             ],
             Screen::Song => {
                 let times = self.times(sequence.id);
@@ -1195,14 +1204,15 @@ impl App {
             }
             return;
         }
-        let bars = 1 << choice(share, 5);
+        let bars = 1 << choice(share, BAR_CHOICES);
         match (self.screen, index) {
             (Screen::Sample, 0) => {
                 self.set_from(share);
                 self.changed = true;
             }
             (Screen::Sample, 1) => {
-                self.threshold = (QUIETEST * (1.0 - share as f32)).round();
+                // Plus zero, so the top reads "0 dB", not "-0 dB".
+                self.threshold = (QUIETEST * (1.0 - share as f32)).round() + 0.0;
                 self.changed = true;
             }
             (Screen::Sample, _) => {
@@ -1330,7 +1340,7 @@ impl App {
             "Pitch" => 48.0,
             "Parts" => PARTS.len() as f64 - 1.0,
             "Time" => 2.0,
-            "Bars" => 4.0,
+            "Bars" => (BAR_CHOICES - 1) as f64,
             "Mode" => 2.0,
             "Group" => 8.0,
             "Warp" | "Click" | "What" | "Files" => 1.0,
@@ -1349,12 +1359,12 @@ impl App {
     pub fn reset_dial(&mut self, index: usize) {
         let share = match self.dials()[index].name {
             "Start" if self.screen == Screen::Sample => 1.0 / 3.0,
-            "Speed" | "Pitch" | "Pan" | "Filter" | "Tilt" | "Fine" | "Gain" => 0.5,
+            "Sound speed" | "Pitch" | "Pan" | "Filter" | "Tilt" | "Fine" | "Gain" => 0.5,
             "Tempo" => 0.4,
-            "Level" => 0.9,
-            "Loud" => 100.0 / 127.0,
+            "Pad level" => 0.9,
+            "Strength" => 100.0 / 127.0,
             "Chance" | "End" => 1.0,
-            "Bars" => 0.25,
+            "Bars" => share_of(1, BAR_CHOICES),
             "Fade in" | "Fade out" => 0.06,
             _ => 0.0,
         };
@@ -1477,6 +1487,14 @@ impl App {
     // ---------- the Select knob and the screen itself ----------
 
     /// How many things Select moves through here.
+    /// Keeps SELECT on a row that still exists after a list got shorter.
+    pub(super) fn clamp_row(&mut self) {
+        let count = self.count();
+        if count > 0 && self.row >= count {
+            self.row = count - 1;
+        }
+    }
+
     fn count(&self) -> usize {
         match self.screen {
             Screen::Pad => PAD_PAGES.len() + 1,
@@ -1535,6 +1553,13 @@ impl App {
 
     /// Pushes Select. True if a file should be chosen.
     pub fn push_select(&mut self) -> bool {
+        let choose = self.push_select_here();
+        // A tapped SHIFT works once, as it does with the keys.
+        self.shift &= self.shift_held;
+        choose
+    }
+
+    fn push_select_here(&mut self) -> bool {
         self.changed = true;
         match self.screen {
             Screen::Home if self.splitting_here().is_some() => self.cancel_split(),
@@ -1563,8 +1588,16 @@ impl App {
                 } else if let Some(id) = id.filter(|_| self.shift) {
                     self.add_layer(id);
                 } else if let Some(id) = id {
-                    self.place(id);
-                    self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
+                    // Push, then the pad it should go on. A second push: where it already is,
+                    // or the next empty pad.
+                    if matches!(self.placing, Some(super::placing::Placing::Sound(one)) if one == id)
+                    {
+                        self.placing = None;
+                        self.place(id);
+                        self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
+                    } else {
+                        self.start_placing(super::placing::Placing::Sound(id));
+                    }
                 }
             }
             Screen::Chop => self.push_chop(),
@@ -1601,6 +1634,7 @@ impl App {
                     .tracks
                     .iter_mut()
                     .for_each(|track| track.events.clear());
+                sequence.moves.clear();
             }
             project.sequences.push(sequence);
         });
@@ -1627,7 +1661,8 @@ impl App {
                     self.select(self.bank * PADS_PER_BANK + item);
                 }
                 Screen::Steps => {
-                    self.move_to(self.row / PADS_PER_BANK * PADS_PER_BANK + item);
+                    let per = self.bar_steps().max(1);
+                    self.move_to(self.row / per * per + item);
                     self.toggle_step(100);
                 }
                 Screen::Pad => self.move_to(item),
@@ -1675,46 +1710,4 @@ fn pan(pan: f32) -> String {
         _ if pan < 0.0 => format!("L {:.0}", -pan * 100.0),
         _ => format!("R {:.0}", pan * 100.0),
     }
-}
-
-/// A sequence like `like`, empty but for one hit of each pad where its part starts in the sound,
-/// at the sequence's tempo: the chopped sound played back as it was.
-fn chop_sequence(
-    like: &crate::project::model::Sequence,
-    parts: &[(usize, usize)],
-    pads: &[usize],
-    rate: u32,
-    name: &str,
-) -> crate::project::model::Sequence {
-    let mut sequence = like.clone();
-    sequence.name = format!("Chop of {name}");
-    sequence.moves.clear();
-    for track in &mut sequence.tracks {
-        track.events.clear();
-    }
-    let first = parts.first().map_or(0, |part| part.0);
-    let ticks_per_frame = sequence.tempo / 60.0 * f64::from(PPQ) / f64::from(rate.max(1));
-    let tick = |frame: usize| (frame.saturating_sub(first) as f64 * ticks_per_frame).round() as u32;
-    let placed = parts.len().min(pads.len());
-    let end = placed
-        .checked_sub(1)
-        .map_or(first, |last| parts[last].1.max(first));
-    let bar = u32::from(sequence.meter.0) * PPQ * 4 / u32::from(sequence.meter.1.max(1));
-    let bars = tick(end).div_ceil(bar.max(1)).clamp(1, 64);
-    sequence.length = Length::Bars(bars);
-    if let Some(track) = sequence.tracks.first_mut() {
-        for (&(start, stop), &pad) in parts.iter().zip(pads) {
-            track.events.push(crate::project::model::Event {
-                tick: tick(start),
-                pad: pad as u8,
-                velocity: 110,
-                tune: 0,
-                length: (tick(stop) - tick(start)).max(1),
-                chance: 100,
-                ratchet: 1,
-                shape: Default::default(),
-            });
-        }
-    }
-    sequence
 }

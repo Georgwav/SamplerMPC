@@ -534,7 +534,7 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
         from: grid.from,
         steps: grid.steps,
     };
-    let inner = [lx, ly + 6.0, lw, lh - 12.0];
+    let inner = [lx, ly + LANE_PAD, lw, lh - 2.0 * LANE_PAD];
     let under = ui
         .pointer
         .filter(|(px, py)| inside(inner, *px, *py))
@@ -559,11 +559,11 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
         }
         let over = under == Some(step);
         let sx = lx + step as f32 * step_w;
-        let room = lh - 30.0;
+        let (floor, room) = lane_span(inner);
         let bar = room * level;
         let bw = (step_w * 0.3).clamp(2.0, 4.0);
         let cx = sx + step_w / 2.0;
-        let head = ly + lh - 8.0 - bar;
+        let head = floor - bar;
         ui.fill([cx - bw / 2.0, head, bw, bar], bw / 2.0, color);
         let knob = (step_w * 0.3).clamp(3.0, 6.0) + if over { 2.0 } else { 0.0 };
         ui.fill(
@@ -577,6 +577,20 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
         }
     }
     ui.hit(inner, spot);
+}
+
+const LANE_PAD: f32 = 6.0;
+
+/// Where a lane's bars stand and how tall a full one is, in its touch area.
+fn lane_span(inner: [f32; 4]) -> (f32, f32) {
+    let [_, top, _, tall] = inner;
+    (top + tall - 2.0, tall - 18.0)
+}
+
+/// How full a lane bar is when its handle is at `y`: the bar drawn there, not the area.
+pub fn lane_level(inner: [f32; 4], y: f32) -> f32 {
+    let (floor, room) = lane_span(inner);
+    ((floor - y) / room.max(1.0)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

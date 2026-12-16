@@ -51,10 +51,15 @@ pub struct Page {
     pub light: bool,
     /// The title leads back: not on Home.
     pub back: bool,
+    /// Whether the work is kept: "Saved", "Saving" or "Not saved".
+    pub saved: &'static str,
     /// The camera is down over the screen.
     pub zoomed: bool,
     /// Where the pointer rests on the screen, 0 to 1 across and down.
     pub pointer: Option<(f32, f32)>,
+    /// A mode that changes what the pads do is on: what it is, and how to leave it. Shown in the
+    /// accent colour over the title, so nobody plays on in it without knowing.
+    pub banner: Option<(String, String)>,
 }
 
 /// What the sequence is doing, shown next to the tempo.
@@ -476,6 +481,9 @@ pub fn draw(page: &Page) -> Vec<u8> {
     canvas.pixels.fill(inks.back);
     let hover = page.pointer.and_then(|(x, y)| spot(page, x, y));
     header(&mut canvas, page, &inks, hover);
+    if let Some((what, leave)) = &page.banner {
+        banner(&mut canvas, what, leave, &inks);
+    }
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
     match &page.popup {
         Some(popup) => self::popup(&mut canvas, popup, &inks),
@@ -514,7 +522,9 @@ pub fn draw(page: &Page) -> Vec<u8> {
         );
         // The knobs mean something else on most pages, so their names read first.
         let name = if page.shift { inks.accent } else { inks.ink };
-        canvas.text(dial.name, (x, 552.0), 42.0, name, 0.0, room * 0.5);
+        // A long name takes what a short value leaves, never less than half.
+        let name_room = (room - measure(&DOTS, &dial.value, 56.0) - 20.0).max(room * 0.5);
+        canvas.text(dial.name, (x, 552.0), 42.0, name, 0.0, name_room);
         canvas.write(
             &DOTS,
             &dial.value,
@@ -522,7 +532,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
             56.0,
             inks.ink,
             1.0,
-            room - measure(&TEXT, dial.name, 42.0).min(room * 0.5) - 20.0,
+            room - measure(&TEXT, dial.name, 42.0).min(name_room) - 20.0,
         );
     }
     canvas.pixels.take()
@@ -547,14 +557,27 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
     canvas.write(&DOTS, &page.title, (x, 74.0), 64.0, inks.ink, 0.0, room);
     let wide = measure(&DOTS, &page.title, 64.0).min(room);
     let left = room - wide - 24.0;
+    // Small, after the title: that the work is kept. Everything saves by itself.
+    let mut after = x + wide + 24.0;
     if !page.subject.is_empty() && left > 80.0 {
+        canvas.text(&page.subject, (after, 72.0), 40.0, inks.dim, 0.0, left);
+        after += measure(&TEXT, &page.subject, 40.0).min(left) + 28.0;
+    }
+    let saved_room = x + room - after - 30.0;
+    if !page.saved.is_empty() && saved_room >= measure(&TEXT, page.saved, 28.0) {
+        let mark = if page.saved == "Saved" {
+            inks.dim
+        } else {
+            inks.accent
+        };
+        canvas.rounded([after, 50.0, 12.0, 12.0], 6.0, mark, None);
         canvas.text(
-            &page.subject,
-            (x + wide + 24.0, 72.0),
-            40.0,
+            page.saved,
+            (after + 20.0, 66.0),
+            28.0,
             inks.dim,
             0.0,
-            left,
+            saved_room,
         );
     }
     if hover == Some(Spot::Note) {
@@ -586,6 +609,28 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
             Some(5.0),
         ),
     }
+}
+
+/// A mode that changes what the pads do, over the title's zone: what it is in dot type, and how
+/// to leave it under that, light on the accent colour.
+fn banner(canvas: &mut Canvas, what: &str, leave: &str, inks: &Inks) {
+    let on = rgb(design::color(&format!(
+        "os.{}.onAccent",
+        if inks.light { "light" } else { "dark" }
+    )));
+    let (x, wide) = (EDGE - 18.0, NOTE_FROM - EDGE);
+    canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
+    let room = wide - 36.0;
+    canvas.write(
+        &DOTS,
+        &what.to_uppercase(),
+        (EDGE, 52.0),
+        44.0,
+        on,
+        0.0,
+        room,
+    );
+    canvas.text(leave, (EDGE, 88.0), 28.0, on, 0.0, room);
 }
 
 /// The page's rows on the left when it has several, then the next step to take.
@@ -1130,8 +1175,10 @@ mod tests {
             popup: None,
             light: false,
             back: true,
+            saved: "Saved",
             zoomed: false,
             pointer: Some((0.5, 0.5)),
+            banner: None,
         }
     }
 
@@ -1186,6 +1233,28 @@ mod tests {
         shown.shift = true;
         shown.transport.state = Run::Recording;
         assert_ne!(draw(&shown), plain);
+    }
+
+    #[test]
+    fn a_mode_banner_draws_over_the_title() {
+        let mut shown = page(Body::Words {
+            big: String::new(),
+            small: String::new(),
+        });
+        let plain = draw(&shown);
+        shown.banner = Some((
+            "16 Levels: pitch".into(),
+            "Press 16 LEVELS again to leave".into(),
+        ));
+        let marked = draw(&shown);
+        assert_ne!(marked, plain);
+        // The title's zone is filled with the accent colour around the words.
+        let accent = inks(false).accent.to_color_u8();
+        let index = ((20 * SIZE.0 + (EDGE as u32 + 4)) * 4) as usize;
+        assert_eq!(
+            marked[index..index + 3],
+            [accent.red(), accent.green(), accent.blue()]
+        );
     }
 
     #[test]

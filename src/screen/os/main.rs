@@ -342,8 +342,19 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
                 pw,
             );
         }
-        let ink = if pad.used { ui.inks.ink } else { ui.inks.dim };
+        // Waiting for the pad a sound goes on: the empty ones say so, in the accent colour.
+        let asks = view.placing && !pad.used;
+        if asks {
+            ui.fill(rect, RADIUS.medium, mix(base, ui.inks.accent, 0.18));
+            ui.outline(rect, RADIUS.medium, ui.inks.accent, 2.5);
+        }
+        let ink = if pad.used || asks {
+            ui.inks.ink
+        } else {
+            ui.inks.dim
+        };
         let name = match (pad.used, pad.mute, &pad.plays) {
+            (false, _, _) if asks => "Put it here",
             (false, _, _) => "Empty",
             (true, true, _) => "Muted",
             (_, _, Some(plays)) => plays.as_str(),

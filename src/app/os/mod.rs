@@ -61,6 +61,12 @@ impl App {
         self.os = None;
         // The BPM being typed is on the screen that just closed.
         self.typing_tempo = None;
+        // A name being typed is kept as typed, and keys play pads again. Sheets close too.
+        self.finish_typing();
+        self.project_sheet = None;
+        if !self.exporting() {
+            self.export_choice.open = false;
+        }
         self.os_pointer = None;
         self.changed = true;
     }
@@ -223,6 +229,7 @@ impl App {
             chosen,
             grid,
             sample,
+            sound_list: self.os_sound_list(tab),
             rec: self.os_rec(),
             pointer: self.os_pointer,
             window: self.big_screen,
@@ -268,7 +275,9 @@ impl App {
             export: self.os_export(),
             project: self.os_project(),
             project_name: self.project.name.clone(),
-            saved: self.unsaved.is_none(),
+            saved: self.save_state(),
+            banner: self.banner(),
+            placing: self.placing.is_some(),
         }
     }
 
@@ -296,6 +305,11 @@ impl App {
         if self.project_press(hit) || self.export_press(hit) {
             return Ask::Nothing;
         }
+        // The mode banner's key, over every tab.
+        if hit.spot == Spot::LeaveMode {
+            self.leave_mode();
+            return Ask::Nothing;
+        }
         if self.os == Some(Tab::Sounds)
             && let Some(ask) = self.shelf_press(hit)
         {
@@ -307,6 +321,11 @@ impl App {
         match hit.spot {
             Spot::Tab(tab) => self.os = Some(tab),
             Spot::Close => self.close_os(),
+            // "Play song" while one sequence plays: the song starts, rather than all stopping.
+            Spot::Play if self.os == Some(Tab::Song) && self.playing() && !self.song => {
+                self.press(Key::Play);
+                self.press(Key::Play);
+            }
             Spot::Play => self.press(Key::Play),
             Spot::Stop => self.press(Key::Stop),
             Spot::Record => self.press(Key::Record),
@@ -333,7 +352,10 @@ impl App {
                     track.mute = !track.mute;
                 }
             }),
-            Spot::Bank(bank) => self.bank = bank,
+            // The selected pad moves along, as with the BANK key.
+            Spot::Bank(bank) => {
+                self.select(bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK)
+            }
             // Higher up on a pad is harder, as on the device.
             Spot::Pad(pad) | Spot::Row(pad) => {
                 let velocity = crate::screen::os::pad_velocity(hit.up(y));
@@ -513,10 +535,12 @@ mod tests {
         assert!(app.os_view().pads.iter().all(|pad| pad.plays.is_none()));
         app.press(Key::Notes);
         let pads = app.os_view().pads;
-        // Minor from C: the first pad is the sound as recorded, the eighth an octave up.
-        assert_eq!(pads[0].plays.as_deref(), Some("C3"));
-        assert_eq!(pads[2].plays.as_deref(), Some("D#3"));
-        assert_eq!(pads[7].plays.as_deref(), Some("C4"));
+        // Minor from C: the ninth pad is the sound as recorded, the pads below go down.
+        assert_eq!(pads[8].plays.as_deref(), Some("C3"));
+        assert_eq!(pads[10].plays.as_deref(), Some("D#3"));
+        assert_eq!(pads[15].plays.as_deref(), Some("C4"));
+        assert_eq!(pads[7].plays.as_deref(), Some("A#2"));
+        assert_eq!(pads[1].plays.as_deref(), Some("C2"));
         app.press(Key::Levels);
         let pads = app.os_view().pads;
         assert_eq!(pads[0].plays.as_deref(), Some("Level 7"));
@@ -575,8 +599,8 @@ mod tests {
         app.press(crate::app::Key::Notes);
         app.set_card(crate::app::pages::PAD_PAGES.len(), 4, 1.0);
         assert_eq!(app.octave, 2);
-        assert_eq!(app.os_view().pads[0].plays.as_deref(), Some("C5"));
-        assert_eq!(app.pad_note(0, 0), 24);
+        assert_eq!(app.os_view().pads[8].plays.as_deref(), Some("C5"));
+        assert_eq!(app.pad_note(0, 8), 24);
     }
 
     #[test]
@@ -997,7 +1021,10 @@ mod tests {
             app.os_press(key, middle(key));
             let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
             let [lx, ly, _, lh] = lane.rect;
-            app.os_press(lane, (lx + 1.0, ly + lh * (1.0 - share)));
+            // Where a bar that full has its handle, as drawn.
+            let y = ly + lh - 2.0 - share * (lh - 18.0);
+            assert!((crate::screen::os::lane_level(lane.rect, y) - share).abs() < 1e-4);
+            app.os_press(lane, (lx + 1.0, y));
             app.os_release(lane);
         }
         let event = first(&app);

@@ -31,6 +31,29 @@ pub struct PartState {
     pub glow: Vec4,
     /// For a knob's ring: centre x and z, share lit, sweep in radians (0 for anything else).
     pub ring: Vec4,
+    /// An LED's lens on the part, in the part's own frame: centre x and z, half width and depth.
+    /// On a cap holding an LED it is that LED's, and `glow` is the light it spills into the cap.
+    pub lamp: Vec4,
+    /// What the part is made of beyond its material: a [`Finish`] as a number, the rest unused.
+    pub finish: Vec4,
+}
+
+/// How a part's surface is drawn, beyond its material.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Finish {
+    Plain = 0,
+    /// A silicone pad: soft, translucent, with a velvet sheen.
+    Silicone = 1,
+    /// A hard moulded key, knob or fader cap, with a fine texture.
+    Moulded = 2,
+    /// An LED's smoked lens.
+    Lens = 3,
+}
+
+impl Finish {
+    pub fn code(self) -> Vec4 {
+        Vec4::new(self as u8 as f32, 0.0, 0.0, 0.0)
+    }
 }
 
 #[repr(C)]
@@ -1024,6 +1047,7 @@ fn paint_table(
 fn lit_source() -> String {
     let number = |path: &str| format!("{:?}", design::number(path));
     let [r, g, b] = design::linear("material.engraving.color");
+    let [lr, lg, lb] = design::linear("material.lens.color");
     let tokens = [
         ("GRAIN_SIZE", number("material.frame.grain.size")),
         ("GRAIN_STRENGTH", number("material.frame.grain.strength")),
@@ -1041,6 +1065,29 @@ fn lit_source() -> String {
         ("OCCLUSION", number("material.occlusion.strength")),
         ("SCREEN_GLASS", number("material.glass.reflection")),
         ("ROOM_TONE", number("studio.room")),
+        ("LENS_COLOR", format!("vec3f({lr:?}, {lg:?}, {lb:?})")),
+        ("LENS_ROUGHNESS", number("material.lens.roughness")),
+        ("LENS_TINT", number("material.lens.tint")),
+        ("LENS_CORE", number("material.lens.core")),
+        ("LENS_EDGE", number("material.lens.edge")),
+        ("SPILL", number("material.lens.spill")),
+        ("SPILL_REACH", number("material.lens.reach")),
+        ("PLASTIC_SIZE", number("material.plastic.size")),
+        ("PLASTIC_STRENGTH", number("material.plastic.strength")),
+        ("PLASTIC_JITTER", number("material.plastic.roughnessJitter")),
+        ("PLASTIC_SATIN", number("material.plastic.satin")),
+        (
+            "PAD_TRANSLUCENCY",
+            number("material.plastic.translucency.pad"),
+        ),
+        (
+            "CAP_TRANSLUCENCY",
+            number("material.plastic.translucency.cap"),
+        ),
+        ("PAD_SHEEN", number("material.plastic.sheen")),
+        ("RING_HOTSPOTS", number("material.ringLight.hotspots")),
+        ("RING_RIPPLE", number("material.ringLight.ripple")),
+        ("RING_LEAK", number("material.ringLight.leak")),
         ("POOL_SIZE", number("studio.pool.size")),
         ("POOL_EDGE", number("studio.pool.edge")),
     ];

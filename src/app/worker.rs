@@ -244,7 +244,7 @@ fn keep(
     // A name that is also a file name: no slashes or colons from a sound's name.
     let name: String = name
         .chars()
-        .map(|one| if "/\\:".contains(one) { '-' } else { one })
+        .map(|one| if store::file_safe(one) { one } else { '-' })
         .collect();
     let name = if name.trim().is_empty() {
         "Sound"

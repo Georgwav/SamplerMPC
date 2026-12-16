@@ -11,7 +11,7 @@ use crate::screen::os::GridTool;
 
 /// The rows of the CHOP page, and what a push does on each.
 pub(super) const CHOP_ROWS: [(&str, &str); 4] = [
-    ("Chop", "Push SELECT to put the parts on pads"),
+    ("Chop", "Push SELECT, then press the pad for part 1"),
     ("Trim", "Push SELECT to hear it"),
     ("Sound", "Push SELECT to save it as a new sound"),
     ("Cut", "Push SELECT to cut here, or to take the cut away"),
@@ -522,7 +522,7 @@ impl App {
     /// The step under SELECT as a note: which, how long, how hard.
     pub(super) fn note_step_dials(&self) -> [Dial; 3] {
         let Some(step) = self.step() else {
-            return ["Note", "Length", "Loud"].map(|name| dial(name, "-", 0.0));
+            return ["Note", "Length", "Strength"].map(|name| dial(name, "-", 0.0));
         };
         let sixteenths = (step.length / (PPQ / 4)).max(1);
         let at = LENGTHS
@@ -541,7 +541,7 @@ impl App {
                 share_of(at, LENGTHS.len()),
             ),
             dial(
-                "Loud",
+                "Strength",
                 step.velocity.to_string(),
                 f64::from(step.velocity) / 127.0,
             ),
@@ -554,8 +554,10 @@ impl App {
                 let tune = (share * 48.0 - 24.0).round() as i8;
                 self.edit_step(|step| step.tune = tune);
                 if let Some(step) = self.step().copied() {
-                    let pad = self.selection.pad;
-                    self.play_tune(pad % PADS_PER_BANK, step.tune, step.velocity);
+                    let key = self.selection.pad % PADS_PER_BANK;
+                    // The note heard before goes, so turning never stacks up held notes.
+                    self.release_pad(key);
+                    self.play_tune(key, step.tune, step.velocity);
                 }
             }
             1 => {
@@ -749,7 +751,7 @@ mod tests {
         app.press(Key::Open(Screen::Steps));
         app.push_select();
         let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
-        assert_eq!(names, ["Note", "Length", "Loud"]);
+        assert_eq!(names, ["Note", "Length", "Strength"]);
         app.set_dial(0, (7.0 + 24.0) / 48.0);
         app.set_dial(1, 1.0);
         let step = *app.step().unwrap();

@@ -205,6 +205,8 @@ pub struct App {
     reading: HashSet<SoundId>,
     /// Sounds whose file is not where the project says.
     missing: HashSet<SoundId>,
+    /// The export sheet and what it is set to.
+    pub export_choice: os::ExportChoice,
     clips: HashMap<String, Arc<Clip>>,
     asked: HashSet<String>,
     /// What each layer plays until its new version is ready.
@@ -344,6 +346,7 @@ impl App {
             audio: HashMap::new(),
             reading: HashSet::new(),
             missing: HashSet::new(),
+            export_choice: os::ExportChoice::default(),
             clips: HashMap::new(),
             asked: HashSet::new(),
             last: HashMap::new(),
@@ -448,7 +451,11 @@ impl App {
             .remote
             .as_ref()
             .is_some_and(|remote| remote.status.voices.load(Relaxed) > 0);
-        sounding || self.playing() || !self.flashes.is_empty() || self.take.is_some()
+        sounding
+            || self.playing()
+            || !self.flashes.is_empty()
+            || self.take.is_some()
+            || self.exporting()
     }
 
     /// When to look again even if nothing happens.

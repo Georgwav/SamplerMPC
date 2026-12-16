@@ -391,6 +391,7 @@ fn export_writes_the_mix_and_every_pad() {
     player.tap(0);
     player.app.press(Key::Open(Screen::Steps));
     (0..3).for_each(|beat| player.app.press_pad(beat * 4, 120));
+    player.app.export_choice.pads = true;
     player.app.export();
     let folder = player.home.join("Beat/exports/Beat");
     player.until(|player| {

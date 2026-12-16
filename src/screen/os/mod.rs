@@ -11,6 +11,7 @@ use tiny_skia::{
 use super::{Canvas, DOTS, TEXT, dial_color, inks, measure, rgb};
 use crate::design;
 
+mod export;
 mod grid;
 mod main;
 mod mixer;
@@ -18,6 +19,7 @@ mod program;
 mod sample;
 mod sounds;
 
+pub use export::{ExportSpot, ExportView};
 pub use grid::{Grid, Keys};
 pub use main::pad_velocity;
 pub use mixer::MixStrip;
@@ -93,6 +95,8 @@ pub struct View {
     pub strips: Vec<MixStrip>,
     pub master: Vec<Knob>,
     pub browser: Browser,
+    /// The export sheet, over everything, while it is open.
+    pub export: Option<ExportView>,
 }
 
 /// One value on a card, set by dragging along it.
@@ -246,6 +250,7 @@ pub enum Spot {
     Split,
     /// Choose where the chosen sound's missing file is now.
     FindFile,
+    Export(ExportSpot),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -652,6 +657,9 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
         Tab::Sounds => sounds_page(&mut ui, view, area),
     }
     status(&mut ui, view, wide, tall);
+    if let Some(export) = &view.export {
+        export::sheet(&mut ui, export, wide, tall);
+    }
     (ui.canvas.pixels.take(), ui.hits)
 }
 

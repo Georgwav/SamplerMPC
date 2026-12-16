@@ -420,7 +420,7 @@ impl Desk {
                 self.app.save();
                 self.app.say("Saved");
             }
-            Action::Export => self.app.export(),
+            Action::Export => self.app.open_export(),
             Action::ShowFolder => self.app.port("usb"),
             Action::Undo => self.app.undo(true),
             Action::Redo => self.app.undo(false),

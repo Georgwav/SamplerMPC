@@ -160,7 +160,7 @@ impl Bar {
                     Some((command, Code::KeyO)),
                 ),
                 &item("Save", Action::Save, Some((command, Code::KeyS))),
-                &item("Export Song", Action::Export, Some((command, Code::KeyE))),
+                &item("Export…", Action::Export, Some((command, Code::KeyE))),
                 &PredefinedMenuItem::separator(),
                 &item("Show Project in Finder", Action::ShowFolder, None),
             ])?;

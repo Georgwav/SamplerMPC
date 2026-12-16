@@ -151,7 +151,7 @@ fn fill(
     channels: usize,
 ) -> impl FnMut(&mut [f32], &cpal::OutputCallbackInfo) {
     let mut block = vec![Frame::default(); 1024];
-    move |output, _| {
+    move |output, info| {
         flush_tiny_numbers();
         // Only this stream ever plays the engine, so this never waits. Should it ever
         // be busy, a moment of silence is better than a stall.
@@ -159,6 +159,10 @@ fn fill(
             output.fill(0.0);
             return;
         };
+        let stamp = info.timestamp();
+        let wait = stamp.playback.saturating_duration_since(stamp.callback);
+        let frames = wait.as_secs_f64() * f64::from(engine.rate());
+        engine.status().latency.store(frames as u32, Relaxed);
         let room = block.len() * channels;
         for part in output.chunks_mut(room) {
             let frames = &mut block[..part.len() / channels];

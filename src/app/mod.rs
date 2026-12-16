@@ -294,6 +294,10 @@ pub struct App {
     /// The MIDI keyboard or pads plugged in, by name.
     pub midi: Option<String>,
     midi_in: Option<crate::audio::midi::Midi>,
+    /// What the MIDI thread may play itself; see `midi::route`.
+    route: Arc<std::sync::atomic::AtomicU32>,
+    /// The MIDI note being taken in was already played on its way in.
+    already_played: bool,
     /// MIDI clock, learned knobs and MIDI OUT.
     link: midi::Link,
     /// The full-window screen and its page, while it is open.
@@ -437,6 +441,8 @@ impl App {
             played: None,
             midi: None,
             midi_in: None,
+            route: Arc::default(),
+            already_played: false,
             link: midi::Link::default(),
             os: None,
             os_pointer: None,
@@ -575,6 +581,10 @@ impl App {
     }
 
     fn send(&mut self, command: Command) {
+        // A letting go is still sent: twice does no harm, and the app may hold more notes.
+        if self.already_played && matches!(command, Command::Hit { .. }) {
+            return;
+        }
         if let Some(remote) = &mut self.remote {
             remote.send(command);
         }
@@ -876,7 +886,15 @@ impl App {
     /// Listens to the MIDI pads, keyboards and clocks plugged in, and opens MIDI OUT.
     pub fn listen_midi(&mut self) {
         let wake = Arc::clone(&self.wake);
-        self.midi_in = crate::audio::midi::Midi::open(move || wake());
+        let lane = self
+            .remote
+            .as_mut()
+            .and_then(Remote::fast_lane)
+            .map(|hits| crate::audio::midi::Lane {
+                hits,
+                route: Arc::clone(&self.route),
+            });
+        self.midi_in = crate::audio::midi::Midi::open(move || wake(), lane);
         self.midi = self.midi_in.as_ref().map(|midi| midi.names.join(", "));
         self.open_midi_out();
     }
@@ -963,6 +981,14 @@ impl App {
                     return false;
                 }
                 let ticks = self.sequence().ticks();
+                // You play along with what you hear, and that left the speakers a little
+                // after the engine made it: the hit belongs that much earlier.
+                let length = (f64::from(ticks) * per_tick) as u64;
+                let late = self
+                    .remote
+                    .as_ref()
+                    .map_or(0, |remote| u64::from(remote.status.latency.load(Relaxed)));
+                let position = (position + length - late % length.max(1)) % length.max(1);
                 // Swing is added again when it plays, so the hit is kept where it sits unswung.
                 let played = pattern::unswung(position as f64 / per_tick, self.sequence().swing)
                     .round() as u32;

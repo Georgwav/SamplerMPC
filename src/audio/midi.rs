@@ -5,11 +5,11 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use super::engine::Status;
+use super::engine::{Command, Status};
 
 /// A note pressed or let go: on, note, velocity.
 pub type Note = (bool, u8, u8);
@@ -119,9 +119,45 @@ pub fn pad_note(pad: u8, tune: i8) -> Option<u8> {
 
 // ---------- in ----------
 
+/// A way for MIDI notes to play the pads at once, from the MIDI thread itself, when
+/// a press would do nothing but play: the app keeps `route` up to date.
+pub struct Lane {
+    pub hits: rtrb::Producer<Command>,
+    pub route: Arc<AtomicU32>,
+}
+
+/// What the app tells the MIDI thread through `Lane::route`.
+pub mod route {
+    /// A note on a pad only plays it, so the MIDI thread may play it itself.
+    pub const PLAIN: u32 = 1 << 31;
+    /// Every hit plays at full velocity.
+    pub const FULL: u32 = 1 << 30;
+    /// The lowest bits hold the first pad of the bank shown.
+    pub const BANK: u32 = 0xFF;
+}
+
+/// A hit or release for `note` that the MIDI thread may play itself, as `route` stands.
+pub fn fast(route: u32, (on, note, velocity): Note) -> Option<Command> {
+    let pad = (route & route::BANK) as u8 + u8::try_from(self::pad(note)?).ok()?;
+    if route & route::PLAIN == 0 {
+        return None;
+    }
+    Some(if on {
+        let full = route & route::FULL != 0;
+        Command::Hit {
+            pad,
+            velocity: if full { 127 } else { velocity },
+            tune: 0,
+        }
+    } else {
+        Command::Release { pad, tune: 0 }
+    })
+}
+
 pub struct Midi {
     pub names: Vec<String>,
-    heard: Receiver<(Instant, Message)>,
+    /// What came in, when, and whether it was already played on the way.
+    heard: Receiver<(Instant, Message, bool)>,
     #[cfg(target_os = "macos")]
     _port: (coremidi::Client, coremidi::InputPort),
 }
@@ -130,17 +166,25 @@ impl Midi {
     /// Listens to every MIDI input there is but the device's own; `wake` is called with each message.
     #[cfg(target_os = "macos")]
     #[allow(deprecated)] // the MIDI 1.0 port is all pads, keyboards and clocks need
-    pub fn open(wake: impl Fn() + Send + 'static) -> Option<Self> {
+    pub fn open(wake: impl Fn() + Send + 'static, lane: Option<Lane>) -> Option<Self> {
         let client = coremidi::Client::new(NAME).ok()?;
         let (send, heard) = channel();
         let mut parser = Parser::default();
+        let mut lane = lane;
         let listen = move |packets: &coremidi::PacketList| {
             for packet in packets.iter() {
                 // The moment it arrives is what a clock's tempo is measured by.
                 let at = Instant::now();
                 for byte in packet.data() {
                     if let Some(message) = parser.feed(*byte) {
-                        let _ = send.send((at, message));
+                        let played = match (message, &mut lane) {
+                            (Message::Note(note), Some(lane)) => {
+                                fast(lane.route.load(Relaxed), note)
+                                    .is_some_and(|hit| lane.hits.push(hit).is_ok())
+                            }
+                            _ => false,
+                        };
+                        let _ = send.send((at, message, played));
                         wake();
                     }
                 }
@@ -163,17 +207,17 @@ impl Midi {
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn open(_: impl Fn() + Send + 'static) -> Option<Self> {
+    pub fn open(_: impl Fn() + Send + 'static, _: Option<Lane>) -> Option<Self> {
         None
     }
 
-    /// Everything heard since the last call, and when.
-    pub fn heard(&self) -> impl Iterator<Item = (Instant, Message)> + '_ {
+    /// Everything heard since the last call, when, and whether it was already played.
+    pub fn heard(&self) -> impl Iterator<Item = (Instant, Message, bool)> + '_ {
         self.heard.try_iter()
     }
 
     pub fn notes(&self) -> impl Iterator<Item = Note> + '_ {
-        self.heard().filter_map(|(_, message)| match message {
+        self.heard().filter_map(|(_, message, _)| match message {
             Message::Note(note) => Some(note),
             _ => None,
         })
@@ -679,5 +723,28 @@ mod tests {
                 vec![NOTE_OFF, 38, 0],
             ]
         );
+    }
+
+    #[test]
+    fn notes_take_the_fast_lane_only_when_a_press_just_plays() {
+        let plain = route::PLAIN | 16;
+        assert!(matches!(
+            fast(plain, (true, 37, 90)),
+            Some(Command::Hit {
+                pad: 17,
+                velocity: 90,
+                tune: 0
+            })
+        ));
+        assert!(matches!(
+            fast(plain | route::FULL, (true, 36, 10)),
+            Some(Command::Hit { velocity: 127, .. })
+        ));
+        assert!(matches!(
+            fast(plain, (false, 36, 0)),
+            Some(Command::Release { pad: 16, tune: 0 })
+        ));
+        assert!(fast(16, (true, 36, 90)).is_none());
+        assert!(fast(plain, (true, 20, 90)).is_none());
     }
 }

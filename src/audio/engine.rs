@@ -21,6 +21,8 @@ const GIVING_WAY: usize = 16;
 /// Seconds a cut-off voice takes to fade, so it never clicks.
 const RELEASE: f32 = 0.008;
 const COMMANDS: usize = 1024;
+/// Hits waiting in the fast lane.
+const FAST: usize = 256;
 /// Notes held at once that the arpeggio walks through.
 const NOTES: usize = 32;
 const TOUCHES: usize = 12;
@@ -179,6 +181,8 @@ pub struct Status {
     pub voices: AtomicU32,
     /// The shared echo still has something to say.
     pub ringing: AtomicBool,
+    /// Frames between the engine playing something and the speakers sounding it.
+    pub latency: AtomicU32,
     /// For the device's lights.
     peaks: [AtomicU32; 2],
     /// For the screen's meters, which read on their own clock.
@@ -195,6 +199,7 @@ impl Default for Status {
             clock: AtomicU64::new(0),
             voices: AtomicU32::new(0),
             ringing: AtomicBool::new(false),
+            latency: AtomicU32::new(0),
             peaks: Default::default(),
             out_peaks: Default::default(),
             pad_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -256,6 +261,8 @@ struct Voice {
 pub struct Engine {
     rate: f32,
     commands: Consumer<Command>,
+    /// Hits sent straight from MIDI, never waiting on the window.
+    fast: Consumer<Command>,
     trash: Producer<Trash>,
     reports: Producer<Report>,
     status: Arc<Status>,
@@ -309,6 +316,7 @@ pub enum Arp {
 /// The app's end of the engine.
 pub struct Remote {
     commands: Producer<Command>,
+    fast: Option<Producer<Command>>,
     trash: Consumer<Trash>,
     reports: Consumer<Report>,
     heard: Consumer<Frame>,
@@ -320,6 +328,12 @@ impl Remote {
     pub fn send(&mut self, command: Command) -> bool {
         self.clean();
         self.commands.push(command).is_ok()
+    }
+
+    /// A second way in, for one other thread to send hits by: MIDI notes go straight in
+    /// this way, instead of waiting for the window to finish drawing. Given out once.
+    pub fn fast_lane(&mut self) -> Option<Producer<Command>> {
+        self.fast.take()
     }
 
     /// The next thing that was played.
@@ -340,6 +354,7 @@ impl Remote {
 
 pub fn engine(rate: u32) -> (Remote, Engine) {
     let (commands, incoming) = RingBuffer::new(COMMANDS);
+    let (fast_in, fast) = RingBuffer::new(FAST);
     let (outgoing, trash) = RingBuffer::new(COMMANDS * 4);
     let (played, reports) = RingBuffer::new(COMMANDS * 4);
     let (heard, ears) = RingBuffer::new(rate as usize * 2);
@@ -347,6 +362,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
     let engine = Engine {
         rate: rate as f32,
         commands: incoming,
+        fast,
         trash: outgoing,
         reports: played,
         status: Arc::clone(&status),
@@ -384,6 +400,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
     (
         Remote {
             commands,
+            fast: Some(fast_in),
             trash,
             reports,
             heard: ears,
@@ -399,6 +416,12 @@ impl Engine {
         // Leaves commands waiting rather than risk freeing memory here.
         while self.trash.slots() > VOICES + GIVING_WAY {
             let Ok(command) = self.commands.pop() else {
+                break;
+            };
+            self.apply(command);
+        }
+        while self.trash.slots() > VOICES + GIVING_WAY {
+            let Ok(command) = self.fast.pop() else {
                 break;
             };
             self.apply(command);
@@ -451,6 +474,14 @@ impl Engine {
         self.status.ringing.store(self.echo.ringing(), Relaxed);
     }
 
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
     /// Lets every sound go at once, while nothing can be heard anyway.
     pub fn quiet(&mut self) {
         while let Some(voice) = self.voices.pop() {
@@ -464,6 +495,7 @@ impl Engine {
 
     /// Takes in everything sent while nothing could be heard, without playing any of it.
     pub fn catch_up(&mut self) {
+        while self.fast.pop().is_ok() {}
         while self.trash.slots() > VOICES + GIVING_WAY {
             let Ok(command) = self.commands.pop() else {
                 break;
@@ -1493,5 +1525,22 @@ mod tests {
         }
         let octave = played(1_000.0, 12);
         assert!(octave[23_000].abs() > 0.0 && octave[24_500] == 0.0);
+    }
+
+    #[test]
+    fn hits_sent_down_the_fast_lane_play_too() {
+        let (mut remote, mut engine) = with(vec![pad(100, PadMode::OneShot, None)]);
+        let mut lane = remote.fast_lane().unwrap();
+        assert!(remote.fast_lane().is_none());
+        run(&mut engine, 1, 1);
+        assert!(
+            lane.push(Command::Hit {
+                pad: 0,
+                velocity: 127,
+                tune: 0,
+            })
+            .is_ok()
+        );
+        assert!((run(&mut engine, 128, 128)[0] - 0.5).abs() < 1e-3);
     }
 }

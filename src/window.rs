@@ -19,7 +19,7 @@ use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
 use crate::device::model::Model;
 use crate::device::render::{PartState, Placement, Renderer, gpu};
-use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help};
+use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help, rim_help};
 use crate::keys;
 use crate::menu::{Action, Bar};
 use crate::project::store;
@@ -842,12 +842,25 @@ impl Desk {
             self.hover_screen();
             if let Some(shown) = &self.shown {
                 let under = self.under().map(|touch| touch.control);
-                self.app
-                    .set_help(under.map(|control| keys::hint(control, help(control))));
-                let icon = match under {
-                    Some(Control::Knob(_) | Control::Fader) => CursorIcon::Grab,
-                    Some(_) => CursorIcon::Pointer,
-                    None => CursorIcon::Grab,
+                // Off the controls, the rims say where a click on them leads.
+                let rim = match under {
+                    None if !self.stage.hand.up() => {
+                        self.view().and_then(|(size, aspect, pose)| {
+                            self.stage.rim(&pose, aspect, self.pointer / size)
+                        })
+                    }
+                    _ => None,
+                };
+                let help = match (under, rim) {
+                    (Some(control), _) => Some(keys::hint(control, help(control))),
+                    (None, Some(wall)) => rim_help(wall).map(str::to_owned),
+                    (None, None) => None,
+                };
+                self.app.set_help(help);
+                let icon = match (under, rim) {
+                    (Some(Control::Knob(_) | Control::Fader), _) => CursorIcon::Grab,
+                    (Some(_), _) | (None, Some(_)) => CursorIcon::Pointer,
+                    (None, None) => CursorIcon::Grab,
                 };
                 shown.window.set_cursor(icon);
             }

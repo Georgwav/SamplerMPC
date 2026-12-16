@@ -648,7 +648,8 @@ impl App {
         (self.project, self.folder) = (project, folder);
         self.selection = Selection::default();
         self.recording = Recording::Off;
-        (self.overdub, self.song, self.bank, self.solo) = (false, false, 0, None);
+        (self.overdub, self.song, self.bank) = (false, false, 0);
+        self.solo.clear();
         self.audio.clear();
         self.reading.clear();
         self.clips.clear();

@@ -103,6 +103,9 @@ pub struct View {
     pub strips: Vec<MixStrip>,
     pub master: Vec<Knob>,
     pub out: Out,
+    /// Which Whole Mix knobs play back recorded moves.
+    pub recorded: [bool; 3],
+    pub echo_time: u8,
     pub browser: Browser,
     /// The export sheet, over everything, while it is open.
     pub export: Option<ExportView>,
@@ -266,6 +269,10 @@ pub enum Spot {
     Master(usize),
     /// The device's output level, on the Mixer's Master strip.
     Volume,
+    /// Clears the recorded moves of a Whole Mix knob.
+    ClearMoves(usize),
+    /// How far apart echoes are, one of `ECHO_TIMES`.
+    EchoTime(u8),
     Folder(usize),
     Sound(usize),
     /// Shows rows further on or back, by this many.

@@ -1,6 +1,7 @@
 //! The Mixer tab: a strip for each pad of the bank, and the master effects.
 
 use super::*;
+use crate::project::model::ECHO_TIMES;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MixStrip {
@@ -122,11 +123,26 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     );
     // The sequence's tracks, and the live effects on the whole mix.
     let rx = x + w - side;
-    ui.caption("TRACKS", rx, y + 12.0, side);
+    // Rows shrink to fit the height; tracks that still do not fit are counted instead.
+    let fixed = 22.0 + 10.0 + 22.0 + 58.0;
+    let rows = view.tracks.len() + view.master.len();
+    let step = ((h - fixed) / rows.max(1) as f32).clamp(40.0, 52.0);
+    let room = ((h - fixed) / step).floor() as usize;
+    let shown = view
+        .tracks
+        .len()
+        .min(room.saturating_sub(view.master.len()).max(1));
+    let tall = step - 8.0;
+    let title = if shown < view.tracks.len() {
+        format!("TRACKS  {shown} OF {}", view.tracks.len())
+    } else {
+        "TRACKS".to_owned()
+    };
+    ui.caption(&title, rx, y + 12.0, side);
     let mut ty = y + 22.0;
-    for (index, track) in view.tracks.iter().enumerate().take(3) {
+    for (index, track) in view.tracks.iter().enumerate().take(shown) {
         ui.slide(
-            [rx, ty, side - 60.0, 44.0],
+            [rx, ty, side - 60.0, tall],
             &track.name,
             &format!("{:.0}%", track.level * 100.0),
             track.level,
@@ -135,29 +151,54 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         );
         small_key(
             ui,
-            [rx + side - 50.0, ty + 22.0, 50.0, 22.0],
+            [rx + side - 50.0, ty + tall - 22.0, 50.0, 22.0],
             "Mute",
             track.mute,
             Spot::TrackMute(index),
         );
-        ty += 52.0;
+        ty += step;
     }
     ty += 10.0;
     ui.caption("WHOLE MIX", rx, ty + 12.0, side);
     ty += 22.0;
     for (index, knob) in view.master.iter().enumerate() {
-        if ty + 44.0 > y + h {
-            break;
-        }
+        // A knob that plays back recorded moves says so, with a key to clear them.
+        let recorded = view.recorded.get(index).copied().unwrap_or(false);
+        let (name, wide) = if recorded {
+            (format!("{} \u{b7} moves", knob.name), side - 60.0)
+        } else {
+            (knob.name.clone(), side)
+        };
         ui.slide(
-            [rx, ty, side, 44.0],
-            &knob.name,
+            [rx, ty, wide, tall],
+            &name,
             &knob.value,
             knob.share,
             index,
             Spot::Master(index),
         );
-        ty += 52.0;
+        if recorded {
+            small_key(
+                ui,
+                [rx + side - 50.0, ty + tall - 22.0, 50.0, 22.0],
+                "Clear",
+                false,
+                Spot::ClearMoves(index),
+            );
+        }
+        ty += step;
+    }
+    // How far apart the echoes are, for the Echo row of every pad and the Whole Mix echo.
+    ui.caption("ECHO TIME", rx, ty + 12.0, side);
+    let key_w = (side - 2.0 * 6.0) / ECHO_TIMES.len() as f32;
+    for (index, (name, _)) in ECHO_TIMES.iter().enumerate() {
+        small_key(
+            ui,
+            [rx + index as f32 * (key_w + 6.0), ty + 22.0, key_w, 26.0],
+            name,
+            usize::from(view.echo_time) == index,
+            Spot::EchoTime(index as u8),
+        );
     }
 }
 

@@ -13,7 +13,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::app::{App, Ask, Key, Screen, TypeKey, worker::Wake};
+use crate::app::{App, Ask, Key, Screen, TextKey, TypeKey, worker::Wake};
 use crate::audio::output::{Output, Speakers};
 use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
@@ -1017,7 +1017,7 @@ impl Desk {
         if self.modifiers.super_key() {
             return;
         }
-        if self.tempo_key(code, down) {
+        if self.text_key(event, code, down) || self.tempo_key(code, down) {
             return;
         }
         if down && code == KeyCode::Escape && self.app.os.is_some() {
@@ -1066,6 +1066,28 @@ impl Desk {
     }
 
     /// Typing a BPM, and stepping it with the arrows on the Tempo page. True if the key was used.
+    /// While words are typed, every key goes to them; none plays a pad.
+    fn text_key(&mut self, event: &KeyEvent, code: KeyCode, down: bool) -> bool {
+        if self.app.typing().is_none() {
+            return false;
+        }
+        if !down {
+            return true;
+        }
+        let key = match code {
+            KeyCode::Backspace | KeyCode::Delete => TextKey::Erase,
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Tab => TextKey::Done,
+            KeyCode::Escape => TextKey::Cancel,
+            _ => match &event.text {
+                Some(text) => TextKey::Text(text.to_string()),
+                None => return !is_modifier(code),
+            },
+        };
+        self.app.type_text(key);
+        self.dirty = true;
+        true
+    }
+
     fn tempo_key(&mut self, code: KeyCode, down: bool) -> bool {
         let typed = match code {
             KeyCode::Period | KeyCode::Comma | KeyCode::NumpadDecimal | KeyCode::NumpadComma => {

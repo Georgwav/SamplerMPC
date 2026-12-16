@@ -210,6 +210,10 @@ impl App {
     /// A press on the full-window screen.
     pub fn os_press(&mut self, hit: Hit, (x, y): (f32, f32)) -> Ask {
         self.changed = true;
+        // A press anywhere else keeps what was typed, as a field does.
+        if self.text.is_some() && !matches!(hit.spot, Spot::Search | Spot::Rename) {
+            self.finish_typing();
+        }
         if self.export_press(hit) || self.tab_press(hit, (x, y), true) {
             return Ask::Nothing;
         }

@@ -92,6 +92,54 @@ impl App {
         }
     }
 
+    /// Takes a sound out of the project and off every pad. Its file stays, so undo brings it back.
+    pub(super) fn remove_sound(&mut self, id: SoundId) {
+        let Some(name) = self.project.sounds.get(&id).map(|sound| sound.name.clone()) else {
+            return;
+        };
+        self.edit("remove", |project, _| {
+            project.sounds.remove(&id);
+            for program in project.programs.values_mut() {
+                for pad in &mut program.pads {
+                    pad.layers.retain(|layer| layer.sound != id);
+                }
+            }
+        });
+        self.selection.layer = 0;
+        self.missing.remove(&id);
+        self.say(format!("{name} is removed. Undo brings it back"));
+    }
+
+    /// Names the project anew, and its folder with it.
+    pub(super) fn rename_project(&mut self, name: &str) {
+        if name == self.project.name {
+            return;
+        }
+        // Both write into the folder as they go.
+        if self.splitting.is_some() || self.exporting() {
+            return self.say("Rename it once the split or export is done");
+        }
+        let folder = store::free_name(&self.home, name, "");
+        let new = folder
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.save();
+        if self.folder.exists()
+            && let Err(error) = std::fs::rename(&self.folder, &folder)
+        {
+            return self.say(format!("Not renamed: {error}"));
+        }
+        self.folder = folder;
+        self.project.name = new.clone();
+        for project in self.past.iter_mut().chain(self.future.iter_mut()) {
+            project.name = new.clone();
+        }
+        self.save();
+        self.say(format!("The project is called {new}"));
+    }
+
     // ---------- missing files ----------
 
     /// Notes which sounds have no file where the project says, so they can be found again.

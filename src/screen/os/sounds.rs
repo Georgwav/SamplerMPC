@@ -30,6 +30,13 @@ pub struct Browser {
     pub place: Option<String>,
     /// The chosen sound is on that pad already.
     pub placed: bool,
+    /// What the list is filtered by, and whether it is being typed.
+    pub search: String,
+    pub searching: bool,
+    /// The order the list is in.
+    pub sort: &'static str,
+    /// The chosen sound's new name, while it is typed.
+    pub renaming: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -111,21 +118,20 @@ fn add_file(ui: &mut Ui, rect: [f32; 4]) {
 
 /// The sounds of the open folder. Each row plays when clicked, and says so with a play mark.
 fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
+    search(ui, browser, [lx, y, lw, KEY]);
+    let (y, h) = (y + KEY + 10.0, h - KEY - 10.0);
     let fit = (((h - 40.0) / ROW).floor() as usize).max(1);
     if browser.rows.is_empty() {
         let name = browser
             .folders
             .get(browser.folder)
             .map_or("this folder", |(name, _)| name);
-        ui.text(
-            &format!("No sounds in {name} yet"),
-            lx,
-            y + 22.0,
-            15.0,
-            ui.inks.ink,
-            0.0,
-            lw,
-        );
+        let empty = if browser.search.is_empty() {
+            format!("No sounds in {name} yet")
+        } else {
+            format!("No sounds called \"{}\" in {name}", browser.search)
+        };
+        ui.text(&empty, lx, y + 22.0, 15.0, ui.inks.ink, 0.0, lw);
         ui.text(
             "Drop files or folders on the window, or",
             lx,
@@ -215,12 +221,106 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
     }
 }
 
+/// A field to type in, filtering as it goes, and the key that puts the list in another order.
+fn search(ui: &mut Ui, browser: &Browser, [x, y, w, h]: [f32; 4]) {
+    let sort_w = 150.0f32.min(w * 0.35);
+    let field = [x, y, w - sort_w - 8.0, h];
+    if ui.over(field) || browser.searching {
+        ui.fill(field, RADIUS.medium, ui.inks.line);
+    }
+    let edge = if browser.searching {
+        ui.inks.accent
+    } else {
+        ui.inks.line
+    };
+    ui.outline(field, RADIUS.medium, edge, 2.0);
+    // A magnifier: a ring and its handle.
+    let (cx, cy) = (x + 20.0, y + h / 2.0 - 1.0);
+    ui.outline([cx - 6.0, cy - 6.0, 12.0, 12.0], 6.0, ui.inks.dim, 1.8);
+    ui.path(
+        &[(cx + 4.5, cy + 4.5), (cx + 9.0, cy + 9.0)],
+        ui.inks.dim,
+        Some(1.8),
+    );
+    let (words, ink) = match (browser.search.as_str(), browser.searching) {
+        (typed, true) => (format!("{typed}_"), ui.inks.ink),
+        ("", false) => ("Search sounds".to_owned(), ui.inks.dim),
+        (typed, false) => (typed.to_owned(), ui.inks.ink),
+    };
+    ui.text(
+        &words,
+        x + 38.0,
+        y + h / 2.0 + 5.0,
+        15.0,
+        ink,
+        0.0,
+        field[2] - 76.0,
+    );
+    ui.hit(field, Spot::Search);
+    if !browser.search.is_empty() {
+        // A cross that empties it.
+        let clear = [field[0] + field[2] - 36.0, y, 36.0, h];
+        let (cx, cy) = (clear[0] + 18.0, y + h / 2.0);
+        let ink = if ui.over(clear) {
+            ui.inks.ink
+        } else {
+            ui.inks.dim
+        };
+        ui.path(
+            &[(cx - 5.0, cy - 5.0), (cx + 5.0, cy + 5.0)],
+            ink,
+            Some(2.0),
+        );
+        ui.path(
+            &[(cx - 5.0, cy + 5.0), (cx + 5.0, cy - 5.0)],
+            ink,
+            Some(2.0),
+        );
+        ui.hit(clear, Spot::SearchClear);
+    }
+    ui.button(
+        [x + w - sort_w, y, sort_w, h],
+        browser.sort,
+        false,
+        Spot::Sort,
+    );
+}
+
+/// The name of the chosen sound, or the field it is renamed in.
+fn name(ui: &mut Ui, browser: &Browser, chosen: &SoundRow, [ax, y, about_w]: [f32; 3]) {
+    match &browser.renaming {
+        Some(typed) => {
+            let field = [ax - 8.0, y, about_w + 8.0, 32.0];
+            ui.fill(field, RADIUS.medium, ui.inks.line);
+            ui.outline(field, RADIUS.medium, ui.inks.accent, 2.0);
+            let typed = format!("{typed}_");
+            ui.text(&typed, ax, y + 23.0, 20.0, ui.inks.ink, 0.0, about_w - 8.0);
+        }
+        None => ui.text(&chosen.name, ax, y + 22.0, 20.0, ui.inks.ink, 0.0, about_w),
+    }
+}
+
+/// Rename and Remove, at the foot of the chosen sound.
+fn manage(ui: &mut Ui, browser: &Browser, [ax, y, about_w]: [f32; 3]) {
+    let half = (about_w - 8.0) / 2.0;
+    let renaming = browser.renaming.is_some();
+    let words = if renaming { "Keep the name" } else { "Rename" };
+    ui.button([ax, y, half, KEY], words, renaming, Spot::Rename);
+    ui.button(
+        [ax + half + 8.0, y, half, KEY],
+        "Remove",
+        false,
+        Spot::Remove,
+    );
+}
+
 /// The chosen sound: its name, its outline, and what to do with it.
 /// With nothing chosen the keys stay where they are, greyed, so it is clear what will be there.
-fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
+fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
     let chosen = browser.chosen.and_then(|at| browser.rows.get(at));
     if let Some(chosen) = chosen {
-        ui.text(&chosen.name, ax, y + 22.0, 20.0, ui.inks.ink, 0.0, about_w);
+        name(ui, browser, chosen, [ax, y, about_w]);
+        manage(ui, browser, [ax, y + h - KEY, about_w]);
         ui.text(
             &browser.about,
             ax,

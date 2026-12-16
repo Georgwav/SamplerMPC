@@ -267,6 +267,13 @@ pub enum Spot {
     /// Choose where the chosen sound's missing file is now.
     FindFile,
     Export(ExportSpot),
+    /// The search field over the sounds, and the key that empties it.
+    Search,
+    SearchClear,
+    /// Puts the sounds in the next order.
+    Sort,
+    Rename,
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

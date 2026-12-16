@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use super::*;
-use crate::project::model::{PADS, Pad};
+use crate::project::model::{EffectKind, PADS, Pad};
 use crate::screen::os::{MixStrip, Out};
 
 /// How fast a meter falls back, in decibels a second.
@@ -41,6 +41,19 @@ impl Meters {
             || self
                 .clipped
                 .is_some_and(|at| at.elapsed().as_secs_f32() < CLIP_HOLD)
+    }
+}
+
+/// An effect by the name its value has on the Program tab.
+fn effect_name(kind: EffectKind) -> &'static str {
+    match kind {
+        EffectKind::Filter => "Filter",
+        EffectKind::Eq => "Tilt",
+        EffectKind::Crunch => "Crunch",
+        EffectKind::Punch => "Punch",
+        EffectKind::Echo => "Echo",
+        EffectKind::Chorus => "Chorus",
+        EffectKind::Space => "Space",
     }
 }
 
@@ -109,6 +122,12 @@ impl App {
                     mute: pad.mute,
                     solo: self.solo.contains(&index),
                     meter: meter_share(meters.pads[index]),
+                    effects: pad
+                        .inserts
+                        .iter()
+                        .filter(|effect| effect.on)
+                        .map(|effect| effect_name(effect.kind).to_owned())
+                        .collect(),
                 }
             })
             .collect()
@@ -146,6 +165,10 @@ impl App {
                 self.sync();
             }
             Spot::Strip(index) if first => self.select(at(index)),
+            Spot::StripEffects(index) if first => {
+                self.select(at(index));
+                self.os = Some(Tab::Program);
+            }
             Spot::TrackLevel(track) => self.edit_sequence("track level", |one| {
                 if let Some(track) = one.tracks.get_mut(track) {
                     track.level = across as f32;
@@ -159,7 +182,13 @@ impl App {
                 });
             }
             Spot::EchoTime(time) if first => self.set_echo_time(time),
-            Spot::ClearMoves(_) | Spot::EchoTime(_) => {}
+            Spot::Xy => {
+                self.turn_master(0, across);
+                self.turn_master(1, f64::from(hit.up(y)));
+            }
+            Spot::XyOff if first => self.press(Key::Fx),
+            Spot::ClearMoves(_) | Spot::EchoTime(_) | Spot::StripEffects(_) | Spot::XyOff => {}
+            Spot::XyCard => {}
             Spot::StripMute(_) | Spot::StripSolo(_) | Spot::Strip(_) => {}
             _ => return false,
         }
@@ -268,5 +297,76 @@ mod tests {
         for wanted in [Spot::Master(2), Spot::EchoTime(0), Spot::TrackLevel(0)] {
             find_on(&mut app, Tab::Mixer, |spot| *spot == wanted);
         }
+    }
+
+    fn effect(kind: EffectKind) -> crate::project::model::Effect {
+        crate::project::model::Effect {
+            kind,
+            on: true,
+            amount: 0.7,
+            mix: 1.0,
+            params: [0.0; 3],
+        }
+    }
+
+    fn with_sound(app: &mut App, pad: usize) {
+        use crate::project::model::{Layer, Origin, Sound, SoundId};
+        let sound = Sound {
+            name: "Kick".into(),
+            file: String::new(),
+            frames: 100,
+            rate: 48_000,
+            bpm: None,
+            key: None,
+            origin: Origin::File,
+        };
+        let layer = Layer::whole(SoundId(77), &sound);
+        app.project.sounds.insert(SoundId(77), sound);
+        app.select(pad);
+        app.edit_pad("sound", |one| one.layers = vec![layer]);
+    }
+
+    #[test]
+    fn a_strip_names_its_effects_and_opens_them() {
+        let mut app = app();
+        with_sound(&mut app, 2);
+        app.edit_pad("fx", |pad| pad.inserts = vec![effect(EffectKind::Space)]);
+        let strips = app.os_strips();
+        assert_eq!(strips[2].effects, ["Space"]);
+        let fx = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripEffects(2));
+        app.select(0);
+        app.os_press(fx, middle(fx));
+        assert_eq!((app.selection.pad, app.os), (2, Some(Tab::Program)));
+    }
+
+    #[test]
+    fn a_full_pad_rests_the_effects_it_lacks_and_says_why() {
+        let mut app = app();
+        with_sound(&mut app, 0);
+        use EffectKind::*;
+        app.edit_pad("fx", |pad| {
+            pad.inserts = [Filter, Crunch, Punch, Echo].map(effect).to_vec()
+        });
+        let cards = app.os_cards();
+        assert_eq!(cards[4].note, "4 of 4 effects");
+        // Echo is on, Chorus and Space are not and there is no room for them.
+        let live: Vec<bool> = cards[4].controls.iter().map(|one| one.live).collect();
+        assert_eq!(live, [true, false, false]);
+        assert!(cards[2].controls[0].live && !cards[2].controls[1].live);
+    }
+
+    #[test]
+    fn the_fx_pads_show_as_a_square_to_drag_and_close() {
+        let mut app = app();
+        assert!(app.os_view().xy.is_none());
+        app.press(Key::Fx);
+        let square = find_on(&mut app, Tab::Main, |spot| *spot == Spot::Xy);
+        let [x, y, w, h] = square.rect;
+        app.os_press(square, (x + w * 0.25, y + h * 0.25));
+        let [filter, echo] = app.os_view().xy.unwrap();
+        assert!((filter - 0.25).abs() < 0.02 && (echo - 0.75).abs() < 0.02);
+        let done = find_on(&mut app, Tab::Main, |spot| *spot == Spot::XyOff);
+        app.os_press(done, middle(done));
+        assert!(app.os_view().xy.is_none());
     }
 }

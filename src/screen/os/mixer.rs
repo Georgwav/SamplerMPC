@@ -15,6 +15,8 @@ pub struct MixStrip {
     pub solo: bool,
     /// How loud it is right now, 0 silent to 1 full.
     pub meter: f32,
+    /// The names of the effects on the pad.
+    pub effects: Vec<String>,
 }
 
 /// The device's output: its level and how loud each side is.
@@ -53,12 +55,13 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let strip_w = (strips_w - NAMES - (count - 1.0) * 5.0) / count;
     let soloing = view.strips.iter().any(|strip| strip.solo);
     // Names of the rows, once, at the left, level with what they name.
-    let (pan_y, send_y, fader_y) = (top + 46.0, top + 72.0, top + 104.0);
+    let (pan_y, send_y, fx_y, fader_y) = (top + 46.0, top + 72.0, top + 98.0, top + 130.0);
     let keys_y = y + h - 50.0;
     let fader_h = keys_y - fader_y - 30.0;
     ui.caption("PAD", x, top + 22.0, NAMES);
     ui.caption("PAN", x, pan_y + 14.0, NAMES);
     ui.caption("ECHO", x, send_y + 14.0, NAMES);
+    ui.caption("EFFECTS", x, fx_y + 15.0, NAMES);
     ui.caption("LEVEL", x, fader_y + 12.0, NAMES);
     for (index, strip) in view.strips.iter().enumerate() {
         let sx = x + NAMES + index as f32 * (strip_w + 5.0);
@@ -87,6 +90,12 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             2,
             false,
             Spot::Send(index),
+        );
+        effects(
+            ui,
+            strip,
+            [sx, fx_y, strip_w, 22.0],
+            Spot::StripEffects(index),
         );
         fader(
             ui,
@@ -282,6 +291,28 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
         0.5,
         strip_w,
     );
+}
+
+/// What effects a pad has: the one's name, or how many. Click to change them on the Program tab.
+fn effects(ui: &mut Ui, strip: &MixStrip, rect: [f32; 4], spot: Spot) {
+    if !strip.used {
+        return;
+    }
+    let words = match strip.effects.as_slice() {
+        [] => "None".to_owned(),
+        [one] => one.clone(),
+        all => format!("{} FX", all.len()),
+    };
+    if ui.over(rect) {
+        ui.fill(rect, RADIUS.small, ui.inks.line);
+    }
+    let ink = if strip.effects.is_empty() {
+        ui.inks.dim
+    } else {
+        ui.inks.ink
+    };
+    ui.label(&words, rect, 10.0, ink);
+    ui.hit(rect, spot);
 }
 
 /// How loud something is: a thin bar that rises from the bottom.

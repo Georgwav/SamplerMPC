@@ -105,6 +105,8 @@ pub struct View {
     pub out: Out,
     /// Which Whole Mix knobs play back recorded moves.
     pub recorded: [bool; 3],
+    /// While the pads are FX pads: where the filter and the echo are, 0 to 1.
+    pub xy: Option<[f32; 2]>,
     pub echo_time: u8,
     pub browser: Browser,
     /// The export sheet, over everything, while it is open.
@@ -269,6 +271,14 @@ pub enum Spot {
     Master(usize),
     /// The device's output level, on the Mixer's Master strip.
     Volume,
+    /// The FX pads' square: across sets the filter, up the echo.
+    Xy,
+    /// Turns the FX pads off, so the pads play again.
+    XyOff,
+    /// The FX pads' card itself, so clicks on it don't reach the page beneath.
+    XyCard,
+    /// A mixer strip's effects: opens them on the Program tab.
+    StripEffects(usize),
     /// Clears the recorded moves of a Whole Mix knob.
     ClearMoves(usize),
     /// How far apart echoes are, one of `ECHO_TIMES`.
@@ -703,6 +713,9 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
         Tab::Mixer => mixer_page(&mut ui, view, area),
         Tab::Sounds => sounds_page(&mut ui, view, area),
     }
+    if let Some(xy) = view.xy {
+        xy_card(&mut ui, xy, area);
+    }
     status(&mut ui, view, wide, tall);
     if let Some(export) = &view.export {
         export::sheet(&mut ui, export, wide, tall);
@@ -711,6 +724,59 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
         project::sheet(&mut ui, project, wide, tall);
     }
     (ui.canvas.pixels.take(), ui.hits)
+}
+
+/// While the pads are FX pads, a card over the page shows them as the square they are:
+/// a 4 by 4 grid, across the filter and up the echo, with a dot where the sound is now.
+fn xy_card(ui: &mut Ui, [filter, echo]: [f32; 2], [x, y, w, h]: [f32; 4]) {
+    let size = 210.0f32.min(h - 8.0);
+    let card = [x + w - size - 8.0, y + h - size - 8.0, size, size];
+    let [cx, cy, cw, ch] = card;
+    ui.fill(card, RADIUS.medium, ui.inks.back);
+    ui.outline(card, RADIUS.medium, ui.inks.accent, 2.0);
+    ui.hit(card, Spot::XyCard);
+    ui.caption("FX PADS", cx + 14.0, cy + 22.0, cw - 80.0);
+    let done = [cx + cw - 64.0, cy + 8.0, 52.0, 22.0];
+    if ui.over(done) {
+        ui.fill(done, RADIUS.small, ui.inks.line);
+    }
+    ui.outline(done, RADIUS.small, ui.inks.line, 1.5);
+    ui.label("Done", done, 11.5, ui.inks.ink);
+    ui.hit(done, Spot::XyOff);
+    // The square, with the pads' grid in it.
+    let side = (ch - 72.0).min(cw - 44.0);
+    let square = [cx + 30.0, cy + 38.0, side, side];
+    let [sx, sy, sw, sh] = square;
+    ui.fill(square, RADIUS.small, ui.inks.tile);
+    for line in 1..4 {
+        let at = line as f32 / 4.0;
+        ui.fill([sx + sw * at - 0.5, sy, 1.0, sh], 0.5, ui.inks.line);
+        ui.fill([sx, sy + sh * at - 0.5, sw, 1.0], 0.5, ui.inks.line);
+    }
+    let (px, py) = (
+        sx + sw * filter.clamp(0.0, 1.0),
+        sy + sh * (1.0 - echo.clamp(0.0, 1.0)),
+    );
+    ui.fill([px - 7.0, py - 7.0, 14.0, 14.0], 7.0, ui.inks.accent);
+    ui.hit(square, Spot::Xy);
+    ui.text(
+        "Filter",
+        sx + sw / 2.0,
+        sy + sh + 18.0,
+        11.5,
+        ui.inks.dim,
+        0.5,
+        sw,
+    );
+    ui.text(
+        "Echo",
+        cx + 16.0,
+        sy + sh / 2.0,
+        11.5,
+        ui.inks.dim,
+        0.5,
+        30.0,
+    );
 }
 
 /// The bottom line: what to do next, or how far a recording has got.
@@ -1044,6 +1110,7 @@ mod tests {
             let mut shown = view(tab);
             shown.cards = (0..8)
                 .map(|number| Card {
+                    note: String::new(),
                     name: "Tone".into(),
                     shared: number >= 6,
                     controls: ["Filter", "Tilt", "Pan"]

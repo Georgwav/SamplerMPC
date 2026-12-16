@@ -10,6 +10,8 @@ pub struct Card {
     /// Notes and Timing: the same for every pad.
     pub shared: bool,
     pub controls: Vec<Control>,
+    /// A short word at the top right, such as how many effects are in use.
+    pub note: String,
 }
 
 /// One value on a card.
@@ -151,6 +153,17 @@ fn card_at(ui: &mut Ui, card: &Card, number: usize, rect: [f32; 4]) {
     ui.outline(rect, RADIUS.medium, ui.inks.line, 1.5);
     let [cx, cy, cw, ch] = rect;
     ui.caption(&card.name.to_uppercase(), cx + 14.0, cy + 20.0, cw - 28.0);
+    if !card.note.is_empty() {
+        ui.text(
+            &card.note,
+            cx + cw - 14.0,
+            cy + 20.0,
+            11.5,
+            ui.inks.dim,
+            1.0,
+            cw * 0.6,
+        );
+    }
     let rows = card.controls.len().max(3) as f32;
     let step = ((ch - 30.0) / rows).min(ROW);
     for (index, control) in card.controls.iter().enumerate() {
@@ -400,6 +413,7 @@ mod tests {
     fn cards(live: bool) -> Vec<Card> {
         let mut cards: Vec<Card> = (0..6)
             .map(|_| Card {
+                note: String::new(),
                 name: "Play".into(),
                 shared: false,
                 controls: vec![
@@ -418,6 +432,7 @@ mod tests {
             .collect();
         for name in ["Notes", "Timing"] {
             cards.push(Card {
+                note: String::new(),
                 name: name.into(),
                 shared: true,
                 controls: vec![control("Metronome", &["Off", "On"], 1.0); 4],

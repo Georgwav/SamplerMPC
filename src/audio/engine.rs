@@ -16,6 +16,8 @@ use crate::project::model::{LayerPick, PADS, PadMode};
 pub type Frame = [f32; 2];
 
 const VOICES: usize = 64;
+/// Room for voices that were made to give way, while they fade.
+const GIVING_WAY: usize = 16;
 /// Seconds a cut-off voice takes to fade, so it never clicks.
 const RELEASE: f32 = 0.008;
 const COMMANDS: usize = 1024;
@@ -154,6 +156,8 @@ pub struct Status {
     /// Frames since Play, or since the start.
     pub clock: AtomicU64,
     pub voices: AtomicU32,
+    /// The shared echo still has something to say.
+    pub ringing: AtomicBool,
     peaks: [AtomicU32; 2],
 }
 
@@ -287,7 +291,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
             length: u64::from(rate),
             beat: 0.0,
         }),
-        voices: Vec::with_capacity(VOICES),
+        voices: Vec::with_capacity(VOICES + GIVING_WAY),
         cycle: [0; KIT],
         playing: false,
         position: 0,
@@ -326,7 +330,7 @@ impl Engine {
     pub fn process(&mut self, output: &mut [Frame]) {
         output.fill([0.0; 2]);
         // Leaves commands waiting rather than risk freeing memory here.
-        while self.trash.slots() > VOICES {
+        while self.trash.slots() > VOICES + GIVING_WAY {
             let Ok(command) = self.commands.pop() else {
                 break;
             };
@@ -370,6 +374,7 @@ impl Engine {
         self.status.position.store(self.position, Relaxed);
         self.status.clock.store(self.clock, Relaxed);
         self.status.voices.store(self.voices.len() as u32, Relaxed);
+        self.status.ringing.store(self.echo.ringing(), Relaxed);
     }
 
     fn touch(&mut self, output: &mut [Frame]) {
@@ -661,10 +666,21 @@ impl Engine {
         self.luck % 100 < u32::from(chance)
     }
 
-    /// The oldest voice gives way once all are busy.
+    /// Once every voice is busy, the oldest one still sounding fades away to make room,
+    /// so it never stops with a click. Only if even the room for fading voices is full
+    /// does the one closest to silence stop at once.
     fn make_room(&mut self) {
-        if self.voices.len() == VOICES {
-            let old = self.voices.remove(0);
+        let sounding = self.voices.iter().filter(|voice| !voice.fading).count();
+        if sounding >= VOICES
+            && let Some(old) = self.voices.iter_mut().find(|voice| !voice.fading)
+        {
+            old.fading = true;
+        }
+        if self.voices.len() >= VOICES + GIVING_WAY {
+            let quietest = (0..self.voices.len())
+                .min_by(|&a, &b| self.voices[a].fade.total_cmp(&self.voices[b].fade))
+                .unwrap_or(0);
+            let old = self.voices.remove(quietest);
             self.discard(Trash::Clip(old.clip));
         }
     }
@@ -1114,5 +1130,36 @@ mod tests {
         });
         let sound = run(&mut engine, 1000, 128);
         assert!(sound[490] > 0.4 && sound[510] == 0.0);
+    }
+
+    #[test]
+    fn a_voice_made_to_give_way_fades_instead_of_clicking() {
+        let pads = (0..16)
+            .map(|_| pad(48_000, PadMode::OneShot, None))
+            .collect();
+        let (mut remote, mut engine) = with(pads);
+        // Different notes of a pad ring together, so this fills every voice.
+        for tune in 0..VOICES as i8 {
+            remote.send(Command::Hit {
+                pad: (tune % 16) as u8,
+                velocity: 2,
+                tune,
+            });
+        }
+        run(&mut engine, 128, 128);
+        assert_eq!(remote.status.voices.load(Relaxed) as usize, VOICES);
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 2,
+            tune: -1,
+        });
+        let sound = run(&mut engine, 1000, 128);
+        let step = sound
+            .windows(2)
+            .map(|w| (w[0] - w[1]).abs())
+            .fold(0.0, f32::max);
+        // One quiet voice, 2/127 of 0.5, comes in; nothing drops away at once.
+        assert!(step < 0.01, "{step}");
+        assert_eq!(remote.status.voices.load(Relaxed) as usize, VOICES);
     }
 }

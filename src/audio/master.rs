@@ -35,7 +35,14 @@ pub struct Chain {
     at: usize,
     held: Frame,
     hold: f32,
+    /// The echo's delay as it slides to the one asked for, so a new tempo never clicks.
+    delay: f32,
+    /// The filter as last worked out, kept while the knob stands still.
+    shape: (f32, f32, f32),
 }
+
+/// How fast a delay slides to a new length: about a twentieth of a second.
+const SLIDE: f32 = 0.05;
 
 impl Chain {
     pub fn new(rate: f32) -> Self {
@@ -49,24 +56,33 @@ impl Chain {
             at: 0,
             held: [0.0; 2],
             hold: 0.0,
+            delay: Master::default().delay as f32,
+            shape: (f32::NAN, 0.0, 0.0),
         }
     }
 
     pub fn set(&mut self, master: Master) {
         self.target = master;
-        self.now.delay = master.delay.clamp(1, self.line.len() - 1);
+        self.target.delay = master.delay.clamp(1, self.line.len() - 2);
     }
 
     pub fn process(&mut self, output: &mut [Frame]) {
         let glide = 1.0 - (-1.0 / (0.02 * self.rate)).exp();
+        let slide = 1.0 - (-1.0 / (SLIDE * self.rate)).exp();
         for frame in output {
             for (now, target) in [
                 (&mut self.now.filter, self.target.filter),
                 (&mut self.now.echo, self.target.echo),
                 (&mut self.now.crunch, self.target.crunch),
             ] {
-                *now += (target - *now) * glide;
+                // Settles exactly, so a knob at rest costs nothing to work out again.
+                *now = if (target - *now).abs() < 1e-5 {
+                    target
+                } else {
+                    *now + (target - *now) * glide
+                };
             }
+            self.delay = slide_to(self.delay, self.target.delay as f32, slide);
             self.crunch(frame);
             self.filter(frame);
             self.echo(frame);
@@ -93,15 +109,18 @@ impl Chain {
 
     fn filter(&mut self, frame: &mut Frame) {
         let turn = self.now.filter * 2.0 - 1.0;
+        if self.shape.0 != turn {
+            let hertz = if turn < 0.0 {
+                18_000.0 * 0.004f32.powf(-turn)
+            } else {
+                20.0 * 350f32.powf(turn)
+            };
+            let g = (std::f32::consts::PI * hertz.min(self.rate * 0.45) / self.rate).tan();
+            self.shape = (turn, g, (turn.abs() * 20.0).min(1.0));
+        }
         // Runs even when off, so it never starts with a click.
-        let hertz = if turn < 0.0 {
-            18_000.0 * 0.004f32.powf(-turn)
-        } else {
-            20.0 * 350f32.powf(turn)
-        };
-        let g = (std::f32::consts::PI * hertz.min(self.rate * 0.45) / self.rate).tan();
+        let (_, g, wet) = self.shape;
         let damp = 0.9;
-        let wet = (turn.abs() * 20.0).min(1.0);
         for (side, x) in frame.iter_mut().enumerate() {
             let high =
                 (*x - (damp + g) * self.band[side] - self.low[side]) / (1.0 + g * (g + damp));
@@ -115,7 +134,7 @@ impl Chain {
 
     fn echo(&mut self, frame: &mut Frame) {
         let size = self.line.len();
-        let old = self.line[(self.at + size - self.now.delay) % size];
+        let old = read(&self.line, self.at, self.delay);
         let amount = self.now.echo;
         // What is in the line rings out after the knob is back at zero.
         let feed = amount.min(0.75);
@@ -136,8 +155,12 @@ impl Chain {
 pub struct Echo {
     line: Vec<Frame>,
     at: usize,
-    delay: usize,
+    delay: f32,
+    target: usize,
     tone: Frame,
+    slide: f32,
+    /// Frames since anything could be heard went into the line.
+    quiet: usize,
 }
 
 impl Echo {
@@ -145,29 +168,74 @@ impl Echo {
         Self {
             line: vec![[0.0; 2]; (rate * 2.0) as usize],
             at: 0,
-            delay: (rate * 0.375) as usize,
+            delay: rate * 0.375,
+            target: (rate * 0.375) as usize,
             tone: [0.0; 2],
+            quiet: usize::MAX,
+            slide: 1.0 - (-1.0 / (SLIDE * rate)).exp(),
         }
     }
 
     pub fn set_delay(&mut self, frames: usize) {
-        self.delay = frames.clamp(1, self.line.len() - 1);
+        self.target = frames.clamp(1, self.line.len() - 2);
+        // With nothing in the line there is nothing to click: the new time holds at once.
+        if !self.ringing() {
+            self.delay = self.target as f32;
+        }
+    }
+
+    /// True while something sent to it can still be heard.
+    pub fn ringing(&self) -> bool {
+        // Anything still in the line comes out within one delay.
+        self.quiet <= self.delay.ceil() as usize
     }
 
     /// Adds the echo of `sent` to `output`.
     pub fn process(&mut self, sent: &[Frame], output: &mut [Frame]) {
         let size = self.line.len();
         for (send, out) in sent.iter().zip(output) {
-            let old = self.line[(self.at + size - self.delay) % size];
+            self.delay = slide_to(self.delay, self.target as f32, self.slide);
+            let old = read(&self.line, self.at, self.delay);
             for side in 0..2 {
                 self.tone[side] += (old[side] - self.tone[side]) * 0.35;
             }
-            self.line[self.at] = [send[0] + self.tone[1] * 0.45, send[1] + self.tone[0] * 0.45];
+            let new = [send[0] + self.tone[1] * 0.45, send[1] + self.tone[0] * 0.45];
+            self.quiet = if new[0].abs().max(new[1].abs()) > AUDIBLE {
+                0
+            } else {
+                self.quiet.saturating_add(1)
+            };
+            self.line[self.at] = new;
             self.at = (self.at + 1) % size;
             out[0] += old[0] * 0.7;
             out[1] += old[1] * 0.7;
         }
     }
+}
+
+/// Quieter than this, an echo is over: 80 dB down.
+const AUDIBLE: f32 = 1e-4;
+
+/// One step of a delay sliding to its new length, landing on it exactly.
+fn slide_to(now: f32, target: f32, slide: f32) -> f32 {
+    if (target - now).abs() < 0.01 {
+        target
+    } else {
+        now + (target - now) * slide
+    }
+}
+
+/// The line `delay` frames behind `at`, between frames when the delay is sliding.
+fn read(line: &[Frame], at: usize, delay: f32) -> Frame {
+    let size = line.len();
+    let whole = delay as usize;
+    let between = delay - whole as f32;
+    let near = line[(at + size - whole) % size];
+    if between == 0.0 {
+        return near;
+    }
+    let far = line[(at + size - whole - 1) % size];
+    [0, 1].map(|side: usize| near[side] + (far[side] - near[side]) * between)
 }
 
 #[cfg(test)]
@@ -231,5 +299,57 @@ mod tests {
         chain.process(&mut rest);
         assert!(rest[..4800].iter().any(|x| x[0].abs() > 0.1));
         assert!(rest[48_000 * 7..].iter().all(|x| x[0].abs() < 0.01));
+    }
+
+    /// The largest jump from one sample to the next.
+    fn steepest(audio: &[Frame]) -> f32 {
+        audio
+            .windows(2)
+            .map(|pair| (pair[1][0] - pair[0][0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_new_delay_slides_in_without_a_click() {
+        let mut echo = Echo::new(48_000.0);
+        echo.set_delay(4800);
+        let sent = tone(220.0);
+        let mut out = vec![[0.0; 2]; sent.len()];
+        echo.process(&sent[..12_000], &mut out[..12_000]);
+        echo.set_delay(9000);
+        echo.process(&sent[12_000..], &mut out[12_000..]);
+        // A 220 Hz tone at this level never moves more than this between samples.
+        let smooth = 0.5 * 220.0 * std::f32::consts::TAU / 48_000.0 * 3.0;
+        assert!(
+            steepest(&out[6000..]) < smooth,
+            "{}",
+            steepest(&out[6000..])
+        );
+
+        let mut chain = Chain::new(48_000.0);
+        let set = |delay| Master {
+            echo: 0.6,
+            delay,
+            ..Master::default()
+        };
+        chain.set(set(4800));
+        let mut audio = tone(220.0);
+        chain.process(&mut audio[..12_000]);
+        chain.set(set(9000));
+        chain.process(&mut audio[12_000..]);
+        assert!(steepest(&audio[12_000..]) < smooth * 2.0);
+    }
+
+    #[test]
+    fn the_echo_says_when_it_has_rung_out() {
+        let mut echo = Echo::new(48_000.0);
+        echo.set_delay(4800);
+        assert!(!echo.ringing());
+        let mut out = vec![[0.0; 2]; 100];
+        echo.process(&[[0.5; 2]; 100], &mut out);
+        assert!(echo.ringing());
+        let mut rest = vec![[0.0; 2]; 48_000 * 4];
+        echo.process(&vec![[0.0; 2]; rest.len()], &mut rest);
+        assert!(!echo.ringing());
     }
 }

@@ -192,20 +192,27 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     if top + 54.0 > y + h {
         return;
     }
-    // How the pad plays, and whether it is heard.
+    // How the pad plays: one of three.
     ui.caption("PLAYS", x, top + 10.0, w);
     top += 18.0;
-    let third = (w - 62.0 - 12.0) / 3.0;
+    let third = (w - 12.0) / 3.0;
     for (index, mode) in ["Once", "Hold", "Loop"].into_iter().enumerate() {
         let rect = [x + index as f32 * (third + 6.0), top, third, 36.0];
         ui.button(rect, mode, chosen.mode == mode, Spot::Mode(index));
     }
-    ui.button(
-        [x + w - 56.0, top, 56.0, 36.0],
-        "Mute",
-        chosen.mute,
-        Spot::Mute,
-    );
+    top += 36.0 + 12.0;
+    // Whether it is heard at all: a switch of its own, not a fourth way to play.
+    if top + 54.0 > y + h {
+        return;
+    }
+    ui.caption("HEARD", x, top + 10.0, w);
+    top += 18.0;
+    let words = if chosen.mute {
+        "Muted: click to hear it"
+    } else {
+        "Mute this pad"
+    };
+    ui.button([x, top, w, 36.0], words, chosen.mute, Spot::Mute);
 }
 
 /// The sixteen pads of a bank, with the bank keys above.

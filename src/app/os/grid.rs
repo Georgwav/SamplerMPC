@@ -87,6 +87,9 @@ impl App {
         let first = self.bank * PADS_PER_BANK;
         let mut hits = vec![vec![0.0f32; steps]; PADS_PER_BANK];
         let mut late = vec![vec![0.0f32; steps]; PADS_PER_BANK];
+        let mut marks = vec![vec![(1.0f32, 1u8); steps]; PADS_PER_BANK];
+        let mut lengths = vec![vec![0.0f32; steps]; PADS_PER_BANK];
+        let lane_kind = self.os_lane;
         let mut lane = vec![0.0f32; steps];
         let chosen_pad = self.selection.pad;
         let events = &sequence.tracks[self.selection.track].events;
@@ -101,7 +104,12 @@ impl App {
             }
             let level = f32::from(event.velocity) / 127.0;
             if pad == chosen_pad {
-                lane[step - from] = lane[step - from].max(level);
+                let value = match lane_kind {
+                    1 => f32::from(event.chance.max(1)) / 100.0,
+                    2 => f32::from(event.ratchet.max(1)) / 8.0,
+                    _ => level,
+                };
+                lane[step - from] = lane[step - from].max(value);
             }
             let row = match self.os_notes {
                 Some(low) if pad == chosen_pad => {
@@ -117,6 +125,10 @@ impl App {
                 let here = &mut hits[row][step - from];
                 if level >= *here {
                     late[row][step - from] = (event.tick % cell) as f32 / cell as f32;
+                    marks[row][step - from] = (f32::from(event.chance) / 100.0, event.ratchet);
+                    if self.os_notes.is_some() {
+                        lengths[row][step - from] = event.length as f32 / cell as f32;
+                    }
                 }
                 *here = here.max(level);
             }
@@ -141,6 +153,9 @@ impl App {
             snap: self.snap_index(),
             pad_hits,
             can_double: matches!(sequence.length, Length::Bars(bars) if bars <= 32),
+            marks,
+            lengths,
+            lane_kind,
         }
     }
 
@@ -150,12 +165,30 @@ impl App {
             Spot::Cells { .. } => {
                 if let Some((row, step)) = hit.cell(x, y) {
                     let (pad, tune) = self.cell_at(row);
+                    // In the piano roll a note is drawn by dragging right, and pressing
+                    // where it runs on drags its end.
+                    if let Some(tune) = tune
+                        && let Some(start) = self.note_over(step, tune)
+                    {
+                        let cell = self.cell_ticks();
+                        if start / cell != step as u32 {
+                            self.os_stretch = Some((start, tune));
+                            self.stretch_to(step);
+                            return true;
+                        }
+                    }
                     let on = !self.has_hit(pad, step, tune);
-                    self.os_paint = Some(on);
                     self.select(pad);
                     self.set_hit(pad, step, tune, on);
+                    match tune {
+                        Some(tune) if on => {
+                            self.os_stretch = Some((step as u32 * self.cell_ticks(), tune));
+                        }
+                        _ => self.os_paint = Some(on),
+                    }
                 }
             }
+            Spot::LaneKind(kind) => self.os_lane = kind.min(2),
             Spot::Notes => {
                 self.os_notes = match self.os_notes {
                     Some(_) => None,
@@ -171,7 +204,7 @@ impl App {
                 let tune = self.os_notes.unwrap_or(0) + KEYS - 1 - row as i8;
                 self.play_tune(KEY_HELD + row, tune, 100);
             }
-            Spot::Lane { .. } => self.set_velocity(hit, x, y),
+            Spot::Lane { .. } => self.set_lane(hit, x, y),
             Spot::Snap(index) => {
                 let (name, ticks) = TIMINGS[index.min(TIMINGS.len() - 1)];
                 self.grid = ticks;
@@ -193,6 +226,11 @@ impl App {
     /// A drag on the Grid tab. True if it was one of its own.
     pub(super) fn grid_drag(&mut self, hit: Hit, (x, y): (f32, f32)) -> bool {
         match hit.spot {
+            Spot::Cells { .. } if self.os_stretch.is_some() => {
+                if let Some((_, step)) = hit.cell(x, y) {
+                    self.stretch_to(step);
+                }
+            }
             Spot::Cells { .. } => {
                 if let (Some(on), Some((row, step))) = (self.os_paint, hit.cell(x, y)) {
                     let (pad, tune) = self.cell_at(row);
@@ -201,7 +239,7 @@ impl App {
                     }
                 }
             }
-            Spot::Lane { .. } => self.set_velocity(hit, x, y),
+            Spot::Lane { .. } => self.set_lane(hit, x, y),
             _ => return false,
         }
         true
@@ -249,6 +287,84 @@ impl App {
                     chance: 100,
                     ratchet: 1,
                 });
+            }
+        });
+    }
+
+    /// The note of the selected pad at `tune` that sounds over a cell: where it starts.
+    fn note_over(&self, step: usize, tune: i8) -> Option<u32> {
+        let (cell, pad) = (self.cell_ticks(), self.selection.pad as u8);
+        let at = step as u32 * cell;
+        self.sequence().tracks[self.selection.track]
+            .events
+            .iter()
+            .filter(|event| event.pad == pad && event.tune == tune)
+            .find(|event| {
+                let cells = event.length.div_ceil(cell).max(1);
+                event.tick / cell * cell <= at && at < event.tick / cell * cell + cells * cell
+            })
+            .map(|event| event.tick)
+    }
+
+    /// The note being drawn now lasts up to and through the cell `step`.
+    fn stretch_to(&mut self, step: usize) {
+        let Some((start, tune)) = self.os_stretch else {
+            return;
+        };
+        let (cell, track, pad) = (
+            self.cell_ticks(),
+            self.selection.track,
+            self.selection.pad as u8,
+        );
+        let cells = (step as i64 - i64::from(start / cell) + 1).max(1) as u32;
+        let length = cells * cell;
+        self.edit_sequence("note length", |sequence| {
+            for event in &mut sequence.tracks[track].events {
+                if event.pad == pad && event.tune == tune && event.tick == start {
+                    event.length = length;
+                }
+            }
+        });
+    }
+
+    /// The lane under the pointer: how hard, how likely or how many times the selected pad
+    /// plays on that step.
+    fn set_lane(&mut self, hit: Hit, x: f32, y: f32) {
+        let up = hit.up(y);
+        match self.os_lane {
+            1 => {
+                let chance = (up * 100.0).round().clamp(1.0, 100.0) as u8;
+                self.set_on_step(hit, x, y, "chance", move |event| event.chance = chance);
+            }
+            2 => {
+                let ratchet = (up * 8.0).round().clamp(1.0, 8.0) as u8;
+                self.set_on_step(hit, x, y, "repeats", move |event| event.ratchet = ratchet);
+            }
+            _ => self.set_velocity(hit, x, y),
+        }
+    }
+
+    fn set_on_step(
+        &mut self,
+        hit: Hit,
+        x: f32,
+        y: f32,
+        what: &'static str,
+        change: impl Fn(&mut Event),
+    ) {
+        let Some((_, step)) = hit.cell(x, y) else {
+            return;
+        };
+        let (track, pad) = (self.selection.track, self.selection.pad as u8);
+        let notes = self.os_notes;
+        let cell = self.cell_ticks();
+        self.edit_sequence(what, |sequence| {
+            for event in &mut sequence.tracks[track].events {
+                let shown =
+                    notes.is_none_or(|low| (low..low.saturating_add(KEYS)).contains(&event.tune));
+                if event.pad == pad && (event.tick / cell) as usize == step && shown {
+                    change(event);
+                }
             }
         });
     }

@@ -288,10 +288,16 @@ pub struct App {
     /// What a drag on the full-window screen started from, and whether it adds hits or takes them away.
     os_from: f64,
     os_paint: Option<bool>,
+    /// A note of the piano roll being drawn longer: where it starts and its pitch.
+    os_stretch: Option<(u32, i8)>,
+    /// What the lane under the grid shows and sets: how hard, chance or repeats.
+    os_lane: usize,
     /// The grid as a piano roll of the selected pad, from this pitch up; None shows the pads.
     os_notes: Option<i8>,
     /// The parts last found, for which sound, stretch and way of chopping.
     chopped: std::cell::RefCell<Option<Chopped>>,
+    /// What the Mixer's meters show.
+    meters: std::cell::RefCell<os::mixer::Meters>,
     /// While recording: when it started and when one pass is over.
     record_pass: Option<(Instant, Instant)>,
     browse: os::Browse,
@@ -407,8 +413,11 @@ impl App {
             lit: HashMap::new(),
             os_from: 0.0,
             os_paint: None,
+            os_stretch: None,
+            os_lane: 0,
             os_notes: None,
             chopped: std::cell::RefCell::new(None),
+            meters: Default::default(),
             record_pass: None,
             browse: os::Browse::default(),
             typing_tempo: None,
@@ -482,7 +491,10 @@ impl App {
             .remote
             .as_ref()
             .is_some_and(|remote| remote.status.voices.load(Relaxed) > 0);
+        let metering =
+            self.os == Some(crate::screen::os::Tab::Mixer) && self.meters.borrow().moving();
         sounding
+            || metering
             || self.playing()
             || !self.flashes.is_empty()
             || self.take.is_some()

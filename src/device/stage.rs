@@ -73,6 +73,15 @@ static COLORS: LazyLock<[Vec3; 4]> = LazyLock::new(|| ["red", "green", "navy", "
 /// The warm white of the level meter, the gain ring and a lit setting dot.
 static WARM: LazyLock<Vec3> = LazyLock::new(|| glow("warm"));
 
+/// A pad's light in its colour. White would vanish into the white pad it sits on, so a white
+/// pad's light is the warm white instead, which still shows against it.
+fn pad_glow(color: u8) -> Vec3 {
+    match usize::from(color) % 4 {
+        3 => *WARM,
+        index => COLORS[index],
+    }
+}
+
 fn glow(name: &str) -> Vec3 {
     Vec3::from(design::linear(&format!("color.glow.{name}")))
 }
@@ -569,11 +578,7 @@ impl Stage {
         }
         for pad in 0..16 {
             let (color, level) = app.pad_light(pad);
-            self.light(
-                &format!("led-pad-{pad}"),
-                COLORS[usize::from(color) % 4],
-                level,
-            );
+            self.light(&format!("led-pad-{pad}"), pad_glow(color), level);
         }
         for (pad, strength) in std::mem::take(&mut app.flashes) {
             if let Some(pad) = app.pad_shown(pad)

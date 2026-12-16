@@ -279,8 +279,6 @@ pub struct App {
     /// While recording: when it started and when one pass is over.
     record_pass: Option<(Instant, Instant)>,
     browse: os::Browse,
-    /// The first-run tour, at this step.
-    pub tour: Option<usize>,
     /// The BPM typed so far, while one is being typed.
     typing_tempo: Option<String>,
 }
@@ -390,7 +388,6 @@ impl App {
             chopped: std::cell::RefCell::new(None),
             record_pass: None,
             browse: os::Browse::default(),
-            tour: None,
             typing_tempo: None,
         };
         app.sync();

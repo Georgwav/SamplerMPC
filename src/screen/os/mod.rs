@@ -65,6 +65,8 @@ pub struct View {
     pub armed: bool,
     pub recording: bool,
     pub tempo: f64,
+    /// The BPM being typed into the tempo field, if it is.
+    pub typing: Option<String>,
     pub hint: String,
     pub sequence: Sequence,
     pub tracks: Vec<TrackRow>,
@@ -710,13 +712,22 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     ui.button(more, "+", false, Spot::TempoBy(1));
     right -= 40.0;
     let number = [right - 112.0, y, 112.0, h];
-    if ui.over(number) {
+    // A field like any you type into: outlined, filled under the pointer, and while
+    // typing it shows the digits with a cursor, so it needs no line of help.
+    let typing = view.typing.as_deref();
+    if ui.over(number) || typing.is_some() {
         ui.fill(number, 12.0, ui.inks.line);
     }
-    let tempo = if view.tempo.fract().abs() < 0.05 {
-        format!("{:.0}", view.tempo)
+    let edge = if typing.is_some() {
+        ui.inks.accent
     } else {
-        format!("{:.1}", view.tempo)
+        ui.inks.line
+    };
+    ui.outline(number, 12.0, edge, 2.0);
+    let tempo = match typing {
+        Some(typed) => format!("{typed}_"),
+        None if view.tempo.fract().abs() < 0.05 => format!("{:.0}", view.tempo),
+        None => format!("{:.1}", view.tempo),
     };
     ui.dots(
         &tempo,

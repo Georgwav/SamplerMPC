@@ -3,7 +3,7 @@
 use super::*;
 use crate::app::pages::PARTS;
 use crate::project::model::{Layer, SoundId};
-use crate::screen::os::Sample;
+use crate::screen::os::{Sample, Stems};
 
 impl App {
     /// The part of the selected sound the wave shows, as shares of it: all of it unless zoomed.
@@ -75,6 +75,13 @@ impl App {
             view: (from, to),
             snap: self.snap,
             beats: beats.into_iter().map(shown).collect(),
+            stems: match &self.splitting {
+                Some(one) if one.song == layer.sound && one.parts.is_none() => {
+                    Stems::Running(one.share, one.words.clone())
+                }
+                _ if self.splittable(layer.sound) => Stems::Can,
+                _ => Stems::No,
+            },
         })
     }
 
@@ -105,6 +112,16 @@ impl App {
             Spot::BeatSnap => self.snap = !self.snap,
             Spot::Zoom(by) => self.zoom_by(by as f32, 0.5),
             Spot::ZoomBar => self.pan_to(hit, x),
+            Spot::SplitHere => {
+                let sound = self.selection.layer_of(&self.project).map(|one| one.sound);
+                match sound {
+                    Some(id) if self.splitting.as_ref().is_some_and(|one| one.song == id) => {
+                        self.cancel_split();
+                    }
+                    Some(id) if self.splittable(id) => self.start_split(id),
+                    _ => {}
+                }
+            }
             Spot::Preview => self.preview(),
             _ => return false,
         }
@@ -447,6 +464,30 @@ mod tests {
         app.nudge_trim(-1, false);
         let after = app.selection.layer_of(&app.project).unwrap().end;
         assert_eq!(before - after, 480);
+    }
+
+    #[test]
+    fn any_sound_of_a_few_seconds_can_be_split_from_the_sample_tab() {
+        let mut app = with_tone();
+        let short = app.selection.layer_of(&app.project).unwrap().clone();
+        assert_eq!(app.os_sample(&short).unwrap().stems, Stems::No);
+        let frames = vec![[0.1f32; 2]; 48_000 * 5];
+        app.select(20);
+        app.added(crate::app::worker::Added {
+            origin: crate::project::model::Origin::Take,
+            name: "Take".into(),
+            file: "take.wav".into(),
+            audio: std::sync::Arc::new(crate::media::files::Audio {
+                frames,
+                rate: 48_000,
+            }),
+        });
+        let take = app.selection.layer_of(&app.project).unwrap().clone();
+        assert_eq!(
+            app.selection.pad, 20,
+            "a new sound goes on the empty pad you chose"
+        );
+        assert_eq!(app.os_sample(&take).unwrap().stems, Stems::Can);
     }
 
     #[test]

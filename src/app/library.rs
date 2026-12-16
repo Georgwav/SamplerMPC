@@ -17,6 +17,8 @@ use crate::split::{self, News, Split};
 
 /// A song longer than this can be split.
 const SONG: f64 = 20.0;
+/// Shorter than this there is too little to take apart.
+const SPLITTABLE: f64 = 4.0;
 /// How long a take can be before a pad is hit: quieter than this is silence.
 pub const QUIETEST: f32 = -60.0;
 
@@ -306,6 +308,18 @@ impl App {
     }
 
     // ---------- splitting ----------
+
+    /// A sound the touch screen offers to split: anything played or recorded, a few seconds
+    /// long or more, that is not a part itself and has not been split yet.
+    pub(super) fn splittable(&self, id: SoundId) -> bool {
+        let Some(sound) = self.project.sounds.get(&id) else {
+            return false;
+        };
+        let is_part = |one: &Sound| matches!(one.origin, Origin::Stem { song, .. } if song == id);
+        let done = self.project.sounds.values().any(is_part);
+        let kind = matches!(sound.origin, Origin::File | Origin::Song | Origin::Take);
+        kind && sound.seconds() >= SPLITTABLE && !done
+    }
 
     /// The selected sound, if it is a song that has not been split yet.
     pub(super) fn can_split(&self) -> Option<SoundId> {

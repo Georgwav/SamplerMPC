@@ -180,12 +180,7 @@ impl App {
             .as_ref()
             .filter(|one| one.song == id && one.parts.is_none());
         browser.splitting = split.map(|one| (one.share, one.words.clone()));
-        let parts_made = self
-            .project
-            .sounds
-            .values()
-            .any(|one| matches!(one.origin, Origin::Stem { song, .. } if song == id));
-        browser.can_split = sound.origin == Origin::Song && !parts_made && split.is_none();
+        browser.can_split = self.splittable(id) && split.is_none();
         browser
     }
 
@@ -238,7 +233,7 @@ impl App {
                 };
                 if self.splitting.as_ref().is_some_and(|one| one.song == id) {
                     self.cancel_split();
-                } else if self.place(id) && self.can_split() == Some(id) {
+                } else if self.place(id) && self.splittable(id) {
                     self.start_split(id);
                 }
             }

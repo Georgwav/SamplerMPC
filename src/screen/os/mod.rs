@@ -26,7 +26,7 @@ pub use main::pad_velocity;
 pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
 pub use record::{LENGTHS, Rec, RecState};
-pub use sample::{BY_HAND, Sample};
+pub use sample::{BY_HAND, Sample, Stems};
 pub use sounds::{Browser, SoundRow};
 
 use grid::grid_page;
@@ -243,6 +243,8 @@ pub enum Spot {
     Normalize,
     /// Trims pull to the beats.
     BeatSnap,
+    /// Splits the Sample tab's sound into its parts, or stops that.
+    SplitHere,
     /// Starts a take, or ends the one that runs.
     RecToggle,
     /// Record from this input, by its place in the list.

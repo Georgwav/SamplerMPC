@@ -42,6 +42,17 @@ pub struct Sample {
     /// Trims pull to the beats, drawn as ticks.
     pub snap: bool,
     pub beats: Vec<f32>,
+    /// Whether it can be taken apart into vocals, drums, bass and music, or how far that is.
+    pub stems: Stems,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Stems {
+    #[default]
+    No,
+    Can,
+    /// How far, and what it is doing.
+    Running(f32, String),
 }
 
 impl Sample {
@@ -158,7 +169,36 @@ fn header(ui: &mut Ui, sample: &Sample, [x, y, w]: [f32; 3]) {
     right -= 92.0 + 12.0;
     let room = (right - x).max(60.0);
     ui.text(&sample.name, x, y + 24.0, 24.0, ui.inks.ink, 0.0, room);
+    let used = measure(&DOTS, &length, 18.0).min(room) + 14.0;
     ui.dots(&length, x, y + 48.0, 18.0, ui.inks.dim, 0.0, room);
+    stems_chip(ui, &sample.stems, [x + used, y + 34.0, room - used]);
+}
+
+/// Beside the length: a small key to take the sound apart, or how far that has got.
+fn stems_chip(ui: &mut Ui, stems: &Stems, [x, y, room]: [f32; 3]) {
+    let (words, share) = match stems {
+        Stems::No => return,
+        Stems::Can => ("Split into vocals, drums, bass, music".to_owned(), None),
+        Stems::Running(share, words) => (format!("{words}  ·  Stop"), Some(*share)),
+    };
+    let wide = (measure(&TEXT, &words, 13.0) + 24.0).min(room);
+    if wide < 120.0 {
+        return;
+    }
+    let rect = [x, y, wide, 24.0];
+    let over = ui.over(rect);
+    if let Some(share) = share {
+        ui.fill(rect, 12.0, ui.inks.tile);
+        ui.fill(
+            [x, y, wide * share.clamp(0.0, 1.0), 24.0],
+            12.0,
+            mix(ui.inks.back, ui.inks.accent, 0.5),
+        );
+    }
+    let ink = if over { ui.inks.ink } else { ui.inks.dim };
+    ui.outline(rect, 12.0, ink, 1.2);
+    ui.label(&words, rect, 13.0, ink);
+    ui.hit(rect, Spot::SplitHere);
 }
 
 /// A key with a play mark in front of its name.

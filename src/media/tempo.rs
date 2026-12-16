@@ -2,7 +2,8 @@
 
 pub const MIN_SPEED: f64 = 0.25;
 pub const MAX_SPEED: f64 = 4.0;
-const NOTES: [&str; 12] = [
+/// The twelve note names, from C.
+pub const NOTES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 

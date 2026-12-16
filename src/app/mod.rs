@@ -107,9 +107,8 @@ const SCALES: [(&str, &[i8]); 12] = [
     ("Chromatic", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
 ];
 /// The key the scale starts on. A sound as recorded counts as C.
-const ROOTS: [&str; 12] = [
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-];
+/// The twelve keys a scale can start on.
+use crate::media::tempo::NOTES as ROOTS;
 const REPEATS: [(&str, u32); 4] = [
     ("1/16", PPQ / 4),
     ("1/8", PPQ / 2),

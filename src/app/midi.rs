@@ -58,7 +58,11 @@ impl Saved {
         }
         if let Ok(text) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::create_dir_all(store::support());
-            let _ = std::fs::write(Self::path(), text);
+            // Written beside and swapped in, so a crash never leaves half a file.
+            let part = Self::path().with_extension("part");
+            if std::fs::write(&part, text).is_ok() {
+                let _ = std::fs::rename(part, Self::path());
+            }
         }
     }
 

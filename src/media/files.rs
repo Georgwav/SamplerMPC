@@ -87,9 +87,13 @@ pub fn read(path: &Path) -> Result<Audio, String> {
 
 /// Writes 32-bit float WAV beside the target first, so a half-written file never takes its place.
 pub fn write(path: &Path, audio: &[Frame], rate: u32) -> io::Result<()> {
+    // A WAV says its size in 32 bits: past 4 GB (about 3 hours of stereo) it would lie.
+    let bytes = u32::try_from(size_of_val(audio))
+        .ok()
+        .filter(|bytes| bytes.checked_add(36).is_some())
+        .ok_or_else(|| io::Error::other("too long for one WAV file"))?;
     let part = path.with_extension("part");
     let mut file = BufWriter::new(File::create(&part)?);
-    let bytes = size_of_val(audio) as u32;
     file.write_all(b"RIFF")?;
     file.write_all(&(bytes + 36).to_le_bytes())?;
     file.write_all(b"WAVEfmt ")?;

@@ -605,17 +605,14 @@ impl Stage {
         for turn in self.turns.iter_mut().chain([&mut self.slide]) {
             moving |= turn.step(TURN, dt, 1e-4);
         }
-        for which in 0..SETTINGS.len() {
-            moving |= self.twists[which].step(TWIST, dt, 1e-4);
+        for (twist, setting) in self.twists.iter_mut().zip(SETTINGS) {
+            moving |= twist.step(TWIST, dt, 1e-4);
             // The dots light up to where the bar points: one at the start, all of them on.
-            let reach = self.twists[which].value as f32 * (DOTS - 1) as f32;
+            let reach = twist.value as f32 * (DOTS - 1) as f32;
             for dot in 0..DOTS {
                 // Brighter than other lights, so each dot blooms a little round itself.
                 let lit = ((reach - dot as f32) * 2.0 + 1.0).clamp(0.0, 1.0) * DOT_GLOW;
-                if let Some(light) = self
-                    .lights
-                    .get_mut(&format!("led-setting-{}-{dot}", SETTINGS[which]))
-                {
+                if let Some(light) = self.lights.get_mut(&format!("led-setting-{setting}-{dot}")) {
                     light.color = *WARM;
                     light.level = Spring::at(lit.into());
                 }

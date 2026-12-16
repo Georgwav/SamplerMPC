@@ -5,7 +5,7 @@
 
 use super::pages::{PAD_PAGES, choice, dial, percent, share_of};
 use super::{App, PADS_PER_BANK, PPQ, Screen};
-use crate::project::model::Length;
+use crate::project::model::{ECHO_TIMES, Length};
 use crate::screen::Dial;
 use crate::screen::os::GridTool;
 
@@ -17,9 +17,10 @@ pub(super) const CHOP_ROWS: [(&str, &str); 4] = [
     ("Cut", "Push SELECT to cut here, or to take the cut away"),
 ];
 /// The rows of the MASTER page.
-pub(super) const MASTER_ROWS: [(&str, &str); 2] = [
+pub(super) const MASTER_ROWS: [(&str, &str); 3] = [
     ("Live", "Filter, echo and crunch on everything"),
     ("Moves", "Knob moves recorded with KNOB REC"),
+    ("Echo", "How far apart the echoes are"),
 ];
 /// The rows of the NOTES page.
 pub(super) const NOTES_ROWS: [(&str, &str); 2] = [
@@ -410,6 +411,14 @@ impl App {
         if self.row == 0 {
             return self.master_dials();
         }
+        if self.row == 2 {
+            let at = usize::from(self.project.mix.echo_time).min(ECHO_TIMES.len() - 1);
+            return [
+                dial("Time", ECHO_TIMES[at].0, share_of(at, ECHO_TIMES.len())),
+                dial("", "", 0.0),
+                dial("", "", 0.0),
+            ];
+        }
         let moves = &self.sequence().moves;
         ["Filter", "Echo", "Crunch"]
             .into_iter()
@@ -432,6 +441,12 @@ impl App {
     pub(super) fn set_master_row_dial(&mut self, index: usize, share: f64) {
         if self.row == 0 {
             return self.turn_master(index, share);
+        }
+        if self.row == 2 {
+            if index == 0 {
+                self.set_echo_time(choice(share, ECHO_TIMES.len()) as u8);
+            }
+            return;
         }
         // Turned all the way down, a knob's recorded moves are gone; UNDO brings them back.
         if share < 0.05 {
@@ -458,6 +473,16 @@ impl App {
             self.edit_sequence("moves", |one| one.moves.clear());
             self.say("Knob moves cleared");
         }
+    }
+
+    // ---------- STEPS ----------
+
+    /// SHIFT + push on STEPS: the selected pad's hits move onto SNAP's grid.
+    pub(super) fn snap_hits(&mut self) {
+        if self.grid == 0 {
+            return self.say("Press SNAP to choose a grid first");
+        }
+        self.grid_tool(GridTool::FixTiming);
     }
 
     // ---------- SAMPLE ----------
@@ -756,5 +781,56 @@ mod tests {
                 assert!(app.dial_steps(name).is_some(), "{name}");
             }
         }
+    }
+
+    #[test]
+    fn master_has_a_row_for_the_echo_time() {
+        let mut app = app_with_sound();
+        app.press(Key::Shift);
+        app.press(Key::Open(Screen::Mix));
+        assert_eq!(app.screen, Screen::Master);
+        app.turn_select(2);
+        assert_eq!(app.row_name(), Some("Echo"));
+        assert_eq!(app.dials()[0].name, "Time");
+        app.set_dial(0, 1.0);
+        assert_eq!(app.project.mix.echo_time, 2);
+        assert_eq!(app.dials()[0].value, "1/4");
+    }
+
+    #[test]
+    fn shift_and_select_on_steps_snap_the_pads_hits() {
+        let mut app = app_with_sound();
+        app.press(Key::Open(Screen::Steps));
+        // A hit a little late, as played by hand.
+        let pad = app.selection.pad as u8;
+        app.sequence_mut_for_test().tracks[0]
+            .events
+            .push(crate::project::model::Event {
+                tick: 7,
+                pad,
+                velocity: 100,
+                tune: 0,
+                length: PPQ / 4,
+                chance: 100,
+                ratchet: 1,
+            });
+        app.grid = 0;
+        app.set_shift(true);
+        app.push_select();
+        assert!(
+            app.sequence().tracks[0]
+                .events
+                .iter()
+                .any(|one| one.tick == 7),
+            "no grid, no move"
+        );
+        app.grid = PPQ / 4;
+        app.push_select();
+        let ticks: Vec<_> = app.sequence().tracks[0]
+            .events
+            .iter()
+            .map(|one| one.tick)
+            .collect();
+        assert!(ticks.contains(&0) && !ticks.contains(&7), "{ticks:?}");
     }
 }

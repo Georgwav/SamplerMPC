@@ -62,6 +62,8 @@ pub enum Screen {
     Repeat,
     /// Writing the beat out as a file, from the last row of SONG.
     Export,
+    /// Starting a new beat or opening another, from the last row of SONG.
+    Beats,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1858,7 +1860,7 @@ impl App {
             self.solo.clear();
             self.sync();
         } else if self.screen != Screen::Home {
-            self.screen = if self.screen == Screen::Export {
+            self.screen = if matches!(self.screen, Screen::Export | Screen::Beats) {
                 Screen::Song
             } else {
                 Screen::Home
@@ -2017,12 +2019,14 @@ impl App {
             if self.playing() && self.step_now() == step {
                 return (3, 1.0);
             }
-            return (
-                0,
-                self.step_levels()
-                    .get(step)
-                    .map_or(0.0, |level| level.min(0.8)),
-            );
+            // Steps light in the pad's own colour; the step SELECT is on glows faintly when empty.
+            let color = self.pad().map_or(0, |pad| pad.color);
+            let level = self.step_levels().get(step).copied().unwrap_or(0.0);
+            let level = match level {
+                0.0 if step == self.row => 0.15,
+                level => level.min(0.8),
+            };
+            return (color, level);
         }
         let index = self.bank * PADS_PER_BANK + pad;
         let Some(found) = self.pads().get(index) else {
@@ -2236,5 +2240,49 @@ mod light_tests {
         let selected = app.selection.pad % PADS_PER_BANK;
         assert_eq!(app.pad_light(selected).0, 3);
         assert!(app.busy());
+    }
+
+    #[test]
+    fn steps_light_in_the_pads_colour_with_the_chosen_step_faint() {
+        let mut app = app();
+        let color = app.pad().unwrap().color;
+        app.press(Key::Open(Screen::Steps));
+        assert_eq!(
+            app.pad_light(0),
+            (color, 0.15),
+            "the chosen step, still empty"
+        );
+        app.push_select();
+        let (lit, level) = app.pad_light(0);
+        assert_eq!(lit, color);
+        assert!(level > 0.15);
+        assert_eq!(app.pad_light(1).1, 0.0);
+    }
+
+    #[test]
+    fn a_new_beat_starts_from_the_last_row_of_song() {
+        let mut app = app();
+        let was = app.folder.clone();
+        app.press(Key::Open(Screen::Song));
+        app.turn_select(20);
+        app.push_select();
+        assert_eq!(app.screen, Screen::Beats);
+        let crate::screen::Body::List { rows, at } = app.page().body else {
+            panic!("Beats is a list");
+        };
+        assert_eq!(
+            rows[at].1, "open now",
+            "SELECT starts on the beat that is open"
+        );
+        assert_eq!(rows[0].0, "New beat");
+        app.press(Key::Back);
+        assert_eq!(app.screen, Screen::Song);
+        app.turn_select(20);
+        app.push_select();
+        app.turn_select(-50);
+        app.push_select();
+        assert_ne!(app.folder, was, "a new beat, in its own folder");
+        assert_eq!(app.screen, Screen::Home);
+        let _ = std::fs::remove_dir_all(&app.folder);
     }
 }

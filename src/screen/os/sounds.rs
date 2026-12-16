@@ -225,17 +225,15 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
         ui.text(&words, lx, by + 21.0, 13.0, ui.inks.dim, 0.0, lw - 90.0);
         let back = browser.from > 0;
         let on = browser.from + fit < browser.rows.len();
-        arrow(
-            ui,
+        ui.key(
             [lx + lw - 84.0, by, 40.0, 32.0],
-            -1.0,
+            "<",
             back,
             Spot::List(-(fit as i32)),
         );
-        arrow(
-            ui,
+        ui.key(
             [lx + lw - 40.0, by, 40.0, 32.0],
-            1.0,
+            ">",
             on,
             Spot::List(fit as i32),
         );
@@ -430,7 +428,7 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
         );
         ui.hit(hear, Spot::Hear);
     } else {
-        off_key(ui, hear, "Hear");
+        ui.off_key(hear, "Hear");
     }
     // Put on a pad: names the pad it goes to, so it is clear before the click.
     let put = [ax + half + 8.0, by, half, KEY];
@@ -439,8 +437,8 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
             ui.button(put, &format!("Go to {pad}"), false, Spot::Place)
         }
         (Some(pad), true) => ui.button(put, &format!("Put on {pad}"), false, Spot::Place),
-        (None, true) => off_key(ui, put, "Every pad is full"),
-        _ => off_key(ui, put, "Put on a pad"),
+        (None, true) => ui.off_key(put, "Every pad is full"),
+        _ => ui.off_key(put, "Put on a pad"),
     }
     by += KEY + 8.0;
     // On the selected pad: in place of its sound, or on top of it.
@@ -453,13 +451,9 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
             Spot::Replace,
         );
     } else if live {
-        off_key(ui, replace, &format!("{} plays this sound", browser.pad));
+        ui.off_key(replace, &format!("{} plays this sound", browser.pad));
     } else {
-        off_key(
-            ui,
-            replace,
-            &format!("Replace the sound on {}", browser.pad),
-        );
+        ui.off_key(replace, &format!("Replace the sound on {}", browser.pad));
     }
     by += KEY + 8.0;
     let layer = [ax, by, about_w, KEY];
@@ -471,9 +465,9 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
             Spot::AddLayer,
         );
     } else if live {
-        off_key(ui, layer, &format!("{} has all its layers", browser.pad));
+        ui.off_key(layer, &format!("{} has all its layers", browser.pad));
     } else {
-        off_key(ui, layer, &format!("Add as a layer of {}", browser.pad));
+        ui.off_key(layer, &format!("Add as a layer of {}", browser.pad));
     }
     by += KEY + 8.0;
     if let Some((share, words)) = &browser.splitting {
@@ -504,7 +498,7 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
 /// A sound whose file is gone: says so where its outline would be, and offers to find it.
 fn missing_file(ui: &mut Ui, [ax, y, about_w, _]: [f32; 4]) {
     let wave = [ax, y, about_w, 110.0];
-    ui.outline(wave, 12.0, ui.inks.accent, 1.5);
+    ui.outline(wave, RADIUS.medium, ui.inks.accent, 1.5);
     ui.label(
         "The file is not in the project folder",
         wave,
@@ -513,8 +507,8 @@ fn missing_file(ui: &mut Ui, [ax, y, about_w, _]: [f32; 4]) {
     );
     let by = y + 122.0;
     let half = (about_w - 8.0) / 2.0;
-    off_key(ui, [ax, by, half, KEY], "Hear");
-    off_key(ui, [ax + half + 8.0, by, half, KEY], "Put on a pad");
+    ui.off_key([ax, by, half, KEY], "Hear");
+    ui.off_key([ax + half + 8.0, by, half, KEY], "Put on a pad");
     ui.button(
         [ax, by + KEY + 8.0, about_w, KEY],
         "Find the file…",
@@ -571,7 +565,7 @@ fn shelf(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
         let put = [ax + half + 8.0, by, half, KEY];
         match &browser.place {
             Some(pad) => ui.button(put, &format!("Bring onto {pad}"), false, Spot::Place),
-            None => off_key(ui, put, "Every pad is full"),
+            None => ui.off_key(put, "Every pad is full"),
         }
         ui.text(
             "A copy goes into this project, so it never goes missing",
@@ -596,36 +590,6 @@ fn shelf(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
         browser.samples.is_none(),
         Spot::SamplesFolder,
     );
-}
-
-/// A key that can't do anything yet: the same shape, greyed, and not clickable.
-fn off_key(ui: &mut Ui, rect: [f32; 4], words: &str) {
-    ui.outline(rect, RADIUS.medium, ui.inks.line, 2.0);
-    ui.label(words, rect, 15.0, ui.inks.dim);
-}
-
-/// A page key: a chevron pointing back (-1) or on (1). Greyed at either end of the list.
-fn arrow(ui: &mut Ui, rect: [f32; 4], way: f32, live: bool, spot: Spot) {
-    let ink = if live {
-        ui.face(rect, false)
-    } else {
-        ui.outline(rect, RADIUS.medium, ui.inks.line, 2.0);
-        ui.inks.line
-    };
-    let (cx, cy) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
-    let (reach, tall) = (3.5 * way, 6.0);
-    ui.path(
-        &[
-            (cx - reach, cy - tall),
-            (cx + reach, cy),
-            (cx - reach, cy + tall),
-        ],
-        ink,
-        Some(2.2),
-    );
-    if live {
-        ui.hit(rect, spot);
-    }
 }
 
 /// The play key's triangle, centred on a point.

@@ -60,7 +60,7 @@ pub(super) fn song_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 /// The row of parts, as wide as they play; the one chosen is ringed, the one playing has a
 /// line where it has got to.
 fn parts(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
-    ui.outline([x, y, w, h], 12.0, ui.inks.line, 1.5);
+    ui.outline([x, y, w, h], RADIUS.medium, ui.inks.line, 1.5);
     if song.parts.is_empty() {
         ui.label(
             "The song is empty: add a sequence from below",
@@ -87,7 +87,7 @@ fn parts(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
         let rect = [left + 2.0, inner[1], wide - 4.0, inner[3]];
         let color = pad_color(part.color, ui.inks.light);
         let chosen = song.at == Some(index);
-        ui.fill(rect, 10.0, mix(ui.inks.back, color, 0.35));
+        ui.fill(rect, RADIUS.medium, mix(ui.inks.back, color, 0.35));
         // A thin line between each time round.
         for time in 1..part.repeats {
             let tx = rect[0] + rect[2] * time as f32 / part.repeats as f32;
@@ -98,7 +98,7 @@ fn parts(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
             );
         }
         if chosen {
-            ui.outline(rect, 10.0, ui.inks.ink, 2.5);
+            ui.outline(rect, RADIUS.medium, ui.inks.ink, 2.5);
         } else if ui.over(rect) {
             ui.outline(rect, 10.0, color, 1.5);
         }
@@ -150,13 +150,12 @@ fn part_keys(ui: &mut Ui, song: &SongView, at: usize, [x, y, w]: [f32; 3]) {
         ),
     ];
     for (words, enabled, spot, wide) in keys {
-        key(ui, [left, top, wide, KEY], words, enabled, spot);
+        ui.key([left, top, wide, KEY], words, enabled, spot);
         left += wide + GAP;
     }
     left += GAP;
     // How many times it plays, between a key for fewer and one for more.
-    key(
-        ui,
+    ui.key(
         [left, top, KEY, KEY],
         "-",
         part.repeats > 1,
@@ -168,32 +167,14 @@ fn part_keys(ui: &mut Ui, song: &SongView, at: usize, [x, y, w]: [f32; 3]) {
         format!("Plays {} times", part.repeats)
     };
     ui.label(&times, [left + KEY, top, 130.0, KEY], 14.0, ui.inks.ink);
-    key(
-        ui,
+    ui.key(
         [left + KEY + 130.0, top, KEY, KEY],
         "+",
         part.repeats < 64,
         Spot::SongRepeats(1),
     );
     left += KEY * 2.0 + 130.0 + GAP * 2.0;
-    key(
-        ui,
-        [left, top, 110.0, KEY],
-        "Remove",
-        true,
-        Spot::SongRemove,
-    );
-}
-
-/// A key, or a faint one that does nothing when it can't.
-fn key(ui: &mut Ui, rect: [f32; 4], words: &str, enabled: bool, spot: Spot) {
-    if enabled {
-        ui.button(rect, words, false, spot);
-    } else {
-        let faint = mix(ui.inks.line, ui.inks.back, 0.4);
-        ui.outline(rect, 12.0, faint, 2.0);
-        ui.label(words, rect, 15.0, mix(ui.inks.dim, ui.inks.back, 0.5));
-    }
+    ui.key([left, top, 110.0, KEY], "Remove", true, Spot::SongRemove);
 }
 
 /// Every sequence as a key that adds it to the song, after the chosen part.

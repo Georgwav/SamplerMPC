@@ -223,6 +223,7 @@ impl App {
             chosen,
             grid,
             sample,
+            sound_list: self.os_sound_list(tab),
             rec: self.os_rec(),
             pointer: self.os_pointer,
             window: self.big_screen,
@@ -269,6 +270,7 @@ impl App {
             project: self.os_project(),
             project_name: self.project.name.clone(),
             saved: self.unsaved.is_none(),
+            banner: self.banner(),
         }
     }
 
@@ -294,6 +296,11 @@ impl App {
             self.finish_typing();
         }
         if self.project_press(hit) || self.export_press(hit) {
+            return Ask::Nothing;
+        }
+        // The mode banner's key, over every tab.
+        if hit.spot == Spot::LeaveMode {
+            self.leave_mode();
             return Ask::Nothing;
         }
         if self.os == Some(Tab::Sounds)

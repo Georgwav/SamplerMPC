@@ -230,9 +230,13 @@ pub fn help(control: Control) -> &'static str {
             Key::Repeat => {
                 "REPEAT: hold a pad and it repeats; the knobs pick how fast. SHIFT: it keeps going"
             }
-            Key::Levels => "SOFT TO HARD: the 16 pads play this sound, from soft to hard",
+            Key::Levels => {
+                "16 LEVELS: spreads this sound over all 16 pads, softer to harder (or pitch, \
+                 filter, length). Press again: off"
+            }
             Key::Notes => {
-                "NOTES: the pads play a scale; the knobs pick scale, key, octave. SHIFT: chords"
+                "NOTES: the pads play this sound up and down a scale; knobs pick scale, key, \
+                 octave. Press again: off. SHIFT: chords"
             }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
             Key::Erase => "ERASE: press a pad to erase its hits. SHIFT: clear the pad itself",

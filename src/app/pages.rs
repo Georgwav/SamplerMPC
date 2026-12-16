@@ -357,6 +357,7 @@ impl App {
             back: self.screen != Screen::Home,
             zoomed: self.zoomed,
             pointer: self.pointer,
+            banner: self.banner(),
         }
     }
 

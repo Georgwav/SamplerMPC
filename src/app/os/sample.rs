@@ -2,8 +2,13 @@
 
 use super::*;
 use crate::app::pages::PARTS;
-use crate::project::model::{Layer, SoundId};
-use crate::screen::os::{Sample, Stems};
+use crate::project::model::{Layer, Origin, SoundId};
+use crate::screen::os::{Sample, SoundChoice, SoundList, Stems};
+
+/// Bars in the outline of all of a sound, for the strip under a zoomed wave.
+const OVERVIEW_BARS: usize = 240;
+/// Frames looked at in each of those bars: enough to see its shape, few enough for every frame.
+const PROBES: usize = 96;
 
 impl App {
     /// The part of the selected sound the wave shows, as shares of it: all of it unless zoomed.
@@ -42,9 +47,19 @@ impl App {
         let (start, end) = (layer.start as f32 / length, layer.end as f32 / length);
         let (cuts, parts) = self.cuts_shown();
         let beats = self.beat_shares(&sound, start, end);
+        // Unzoomed, the wave's own outline is all of it.
+        let all = if (from, to) == (0.0, 1.0) {
+            std::sync::Arc::clone(&peaks)
+        } else {
+            std::sync::Arc::new(self.whole_outline(layer.sound))
+        };
         Some(Sample {
             name: self.name(),
             seconds: sound.seconds(),
+            whole: all,
+            fitted: self
+                .fit_window()
+                .is_none_or(|fit| close_to(fit, (from, to))),
             peaks: std::sync::Arc::new(as_heard(
                 &peaks,
                 layer,
@@ -111,7 +126,30 @@ impl App {
             }
             Spot::BeatSnap => self.snap = !self.snap,
             Spot::Zoom(by) => self.zoom_by(by as f32, 0.5),
-            Spot::ZoomBar => self.pan_to(hit, x),
+            Spot::ZoomFit => self.zoom_fit(),
+            Spot::ZoomBar => self.overview_press(hit.across(x)),
+            Spot::SoundMenu => {
+                self.sample_tab.0 = match self.sample_tab.0 {
+                    Some(_) => None,
+                    // Opened where the sound shown is in sight.
+                    None => Some(
+                        self.sound_choices()
+                            .iter()
+                            .position(|(_, row)| row.shown)
+                            .filter(|place| *place >= 6)
+                            .map_or(0, |place| place - 2),
+                    ),
+                };
+            }
+            Spot::SoundPick(place) => {
+                let picked = self.sound_choices().get(place).map(|(id, _)| *id);
+                if let Some(id) = picked {
+                    self.sample_tab.0 = None;
+                    self.pick_sound(id);
+                }
+            }
+            Spot::SoundListCard => {}
+            Spot::SoundListBy(by) => self.page_sound_list(by),
             Spot::KeepEdit => self.keep_edit(),
             Spot::SplitHere => {
                 let sound = self.selection.layer_of(&self.project).map(|one| one.sound);
@@ -140,7 +178,7 @@ impl App {
                 let along = Hit { rect: wave, ..hit };
                 self.trim_snapped(end, self.unzoom(along.across(x)));
             }
-            Spot::ZoomBar => self.pan_to(hit, x),
+            Spot::ZoomBar => self.overview_drag(hit.across(x)),
             _ => return false,
         }
         true
@@ -149,6 +187,15 @@ impl App {
     /// The wheel over the wave: up zooms in around the pointer, down zooms out.
     pub fn sample_wheel(&mut self, hit: Hit, x: f32, steps: f32) {
         let wave = match hit.spot {
+            // Over the open list of sounds the wheel moves along it, three rows a step.
+            Spot::SoundListCard | Spot::SoundPick(_) | Spot::SoundListBy(_) => {
+                self.page_sound_list((-steps * 3.0).round() as i32);
+                return;
+            }
+            Spot::ZoomBar => {
+                self.zoom_by(steps, 0.5);
+                return;
+            }
             Spot::Wave => hit.rect,
             Spot::Trim { wave, .. } | Spot::CutAdd { wave } | Spot::CutMove { wave, .. } => wave,
             _ => return,
@@ -178,15 +225,180 @@ impl App {
         self.changed = true;
     }
 
-    /// Moves what is shown so the bar under the wave is centred on the pointer.
-    fn pan_to(&mut self, hit: Hit, x: f32) {
-        let Some((sound, from, to)) = self.zoom else {
+    /// Shows the part of the selected sound between two shares of it, or all of it.
+    fn show(&mut self, from: f32, to: f32) {
+        let Some(sound) = self.selection.layer_of(&self.project).map(|one| one.sound) else {
             return;
         };
-        let wide = to - from;
-        let from = (hit.across(x) - wide / 2.0).clamp(0.0, 1.0 - wide);
-        self.zoom = Some((sound, from, from + wide));
+        self.zoom = (to - from < 0.999).then_some((sound, from, to));
         self.changed = true;
+    }
+
+    /// The fewest shares of the selected sound the wave may show: about a thousand frames.
+    fn least_span(&self) -> f32 {
+        let frames = self
+            .selection
+            .sound_of(&self.project)
+            .map_or(1, |one| one.frames);
+        (1_000.0 / frames.max(1) as f32).min(1.0)
+    }
+
+    /// Just the part that plays with a little either side, as shares of the whole sound;
+    /// None when that is all of it.
+    fn fit_window(&self) -> Option<(f32, f32)> {
+        let sound = self.selection.sound_of(&self.project)?;
+        let layer = self.selection.layer_of(&self.project)?;
+        let length = sound.frames.max(1) as f32;
+        let (start, end) = (layer.start as f32 / length, layer.end as f32 / length);
+        let room = (end - start) * 0.04;
+        let (from, to) = ((start - room).max(0.0), (end + room).min(1.0));
+        let least = self.least_span();
+        let (from, to) = if to - from < least {
+            let from = ((from + to - least) / 2.0).clamp(0.0, 1.0 - least);
+            (from, from + least)
+        } else {
+            (from, to)
+        };
+        (to - from < 0.999).then_some((from, to))
+    }
+
+    /// Zooms to just the part that plays, or back out to all of it once the wave shows that.
+    fn zoom_fit(&mut self) {
+        match self.fit_window() {
+            Some(fit) if !close_to(fit, self.view_window()) => self.show(fit.0, fit.1),
+            _ => self.show(0.0, 1.0),
+        }
+    }
+
+    /// A press on the strip under the wave, at a share of the whole sound: on the box round
+    /// what is in sight it takes hold of it; elsewhere it moves the box there, and a drag
+    /// from there chooses the part to look at.
+    fn overview_press(&mut self, at: f32) {
+        let (from, to) = self.view_window();
+        let zoomed = to - from < 0.999;
+        if zoomed && (from..=to).contains(&at) {
+            self.sample_tab.1 = Some((true, at - from));
+            return;
+        }
+        if zoomed {
+            let wide = to - from;
+            let from = (at - wide / 2.0).clamp(0.0, 1.0 - wide);
+            self.show(from, from + wide);
+        }
+        self.sample_tab.1 = Some((false, at));
+    }
+
+    /// A drag along the strip under the wave, as its press began it.
+    fn overview_drag(&mut self, at: f32) {
+        match self.sample_tab.1 {
+            Some((true, held)) => {
+                let (from, to) = self.view_window();
+                let wide = to - from;
+                let from = (at - held).clamp(0.0, 1.0 - wide);
+                self.show(from, from + wide);
+            }
+            // A sweep wider than a sliver: the wave shows just that.
+            Some((false, anchor)) if (at - anchor).abs() > 0.01 => {
+                let (from, to) = (anchor.min(at), anchor.max(at));
+                let least = self.least_span();
+                let to = to.max(from + least).min(1.0);
+                self.show((to - least).min(from), to);
+            }
+            _ => {}
+        }
+    }
+
+    /// The project's sounds as the Sample tab lists them: each song followed by its stems.
+    fn sound_choices(&self) -> Vec<(SoundId, SoundChoice)> {
+        let shown = self.selection.layer_of(&self.project).map(|one| one.sound);
+        let pads = self.pads();
+        let row = |id: SoundId, stem: bool| {
+            let sound = &self.project.sounds[&id];
+            let pad = pads
+                .iter()
+                .position(|pad| pad.layers.iter().any(|layer| layer.sound == id))
+                .map(super::sounds::pad_label);
+            let choice = SoundChoice {
+                name: sound.name.clone(),
+                stem,
+                pad,
+                shown: shown == Some(id),
+            };
+            (id, choice)
+        };
+        let sounds = &self.project.sounds;
+        let song_of = |id: &SoundId| match sounds[id].origin {
+            Origin::Stem { song, .. } if sounds.contains_key(&song) => Some(song),
+            _ => None,
+        };
+        let mut rows = Vec::with_capacity(sounds.len());
+        for id in sounds.keys().filter(|id| song_of(id).is_none()) {
+            rows.push(row(*id, false));
+            for stem in sounds.keys().filter(|stem| song_of(stem) == Some(*id)) {
+                rows.push(row(*stem, true));
+            }
+        }
+        rows
+    }
+
+    /// What the Sample tab's list of sounds shows. It shuts when another tab is shown.
+    pub(super) fn os_sound_list(&mut self, tab: Tab) -> SoundList {
+        if tab != Tab::Sample {
+            self.sample_tab.0 = None;
+            return SoundList::default();
+        }
+        let rows: Vec<SoundChoice> = self
+            .sound_choices()
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect();
+        let open = self
+            .sample_tab
+            .0
+            .map(|from| from.min(rows.len().saturating_sub(1)));
+        SoundList { open, rows }
+    }
+
+    /// Moves the open list of sounds on (or back) by this many rows.
+    fn page_sound_list(&mut self, by: i32) {
+        let Some(from) = self.sample_tab.0 else {
+            return;
+        };
+        let last = self.project.sounds.len().saturating_sub(1);
+        let from = (from as i64 + i64::from(by)).clamp(0, last as i64) as usize;
+        self.sample_tab.0 = Some(from);
+        self.changed = true;
+    }
+
+    /// Shuts the Sample tab's list of sounds, as Esc does. True if it was open.
+    pub fn shut_sound_list(&mut self) -> bool {
+        self.changed |= self.sample_tab.0.is_some();
+        self.sample_tab.0.take().is_some()
+    }
+
+    /// The outline of all of a sound, looking at a few frames of each bar so it is quick
+    /// enough to draw every frame, however long the sound.
+    fn whole_outline(&self, sound: SoundId) -> Vec<f32> {
+        let Some(audio) = self.audio.get(&sound) else {
+            return Vec::new();
+        };
+        let frames = &audio.frames;
+        let bar = (frames.len() / OVERVIEW_BARS).max(1);
+        let step = (bar / PROBES).max(1);
+        let mut peaks: Vec<f32> = frames
+            .chunks(bar)
+            .take(OVERVIEW_BARS)
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .step_by(step)
+                    .flatten()
+                    .fold(0.0f32, |peak, x| peak.max(x.abs()))
+            })
+            .collect();
+        let loudest = peaks.iter().copied().fold(0.001, f32::max);
+        peaks.iter_mut().for_each(|peak| *peak /= loudest);
+        peaks
     }
 
     /// The beats of the sound's own tempo (or the sequence's), as shares of it, from its start.
@@ -370,6 +582,11 @@ impl App {
     }
 }
 
+/// Two windows on a sound are the same, near enough.
+fn close_to(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4
+}
+
 /// The outline as the pad plays it: the part that plays is drawn reversed, faded and as loud
 /// as it sounds, so every switch and slider shows on the wave. `start` and `end` are shares of
 /// what the peaks cover, and may lie outside it; `seconds` is how long the peaks cover.
@@ -475,6 +692,109 @@ mod tests {
         app.sample_wheel(wave, 25.0, -1.0);
         assert_eq!(app.view_window(), (0.0, 1.0));
         assert!(app.zoom.is_none());
+    }
+
+    #[test]
+    fn fit_zooms_to_the_part_that_plays_and_the_overview_moves_and_chooses() {
+        let mut app = with_tone();
+        app.trim(false, 0.25);
+        app.trim(true, 0.5);
+        let press = |app: &mut App, spot: Spot, x: f32| {
+            let hit = Hit {
+                rect: [0.0, 0.0, 100.0, 10.0],
+                spot,
+            };
+            app.sample_press(hit, x);
+        };
+        press(&mut app, Spot::ZoomFit, 0.0);
+        let (from, to) = app.view_window();
+        assert!(
+            from < 0.25 && from > 0.2 && to > 0.5 && to < 0.55,
+            "{from} {to}"
+        );
+        let layer = app.selection.layer_of(&app.project).unwrap().clone();
+        assert!(app.os_sample(&layer).unwrap().fitted);
+        // Again: back out to all of it.
+        press(&mut app, Spot::ZoomFit, 0.0);
+        assert_eq!(app.view_window(), (0.0, 1.0));
+        // Unzoomed, a sweep along the overview shows just what it swept.
+        press(&mut app, Spot::ZoomBar, 10.0);
+        let drag = Hit {
+            rect: [0.0, 0.0, 100.0, 10.0],
+            spot: Spot::ZoomBar,
+        };
+        app.sample_drag(drag, 30.0);
+        let (from, to) = app.view_window();
+        assert!((from - 0.1).abs() < 1e-4 && (to - 0.3).abs() < 1e-4);
+        // Taking hold of the box moves it without a jump.
+        press(&mut app, Spot::ZoomBar, 15.0);
+        app.sample_drag(drag, 55.0);
+        let (from, to) = app.view_window();
+        assert!((from - 0.5).abs() < 1e-4 && (to - 0.7).abs() < 1e-4);
+        // A press beside the box moves it there.
+        press(&mut app, Spot::ZoomBar, 20.0);
+        let (from, to) = app.view_window();
+        assert!((from - 0.1).abs() < 1e-4 && (to - 0.3).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_list_of_sounds_puts_stems_under_their_song() {
+        let mut app = with_tone();
+        let sound = |name: &str, origin: crate::project::model::Origin| Sound {
+            name: name.into(),
+            file: String::new(),
+            frames: 48_000,
+            rate: 48_000,
+            bpm: None,
+            key: None,
+            origin,
+        };
+        let song = app.project.add_sound(sound("Song", Origin::Song));
+        let stem = |part| Origin::Stem { song, part };
+        use crate::project::model::Part;
+        app.project.add_sound(sound("Song B", Origin::Song));
+        app.project
+            .add_sound(sound("Vocals - Song", stem(Part::Vocals)));
+        app.os = Some(Tab::Sample);
+        let list = app.os_sound_list(Tab::Sample);
+        // After the kit the app starts with.
+        let tone = list.rows.iter().position(|row| row.name == "Tone").unwrap();
+        let names: Vec<(&str, bool)> = list.rows[tone..]
+            .iter()
+            .map(|row| (row.name.as_str(), row.stem))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Tone", false),
+                ("Song", false),
+                ("Vocals - Song", true),
+                ("Song B", false)
+            ]
+        );
+        assert!(list.rows[tone].shown && list.rows[tone].pad.is_some());
+        assert_eq!(list.rows[tone + 2].pad, None);
+        assert_eq!(list.open, None);
+        let press = |app: &mut App, spot| {
+            app.sample_press(
+                Hit {
+                    rect: [0.0; 4],
+                    spot,
+                },
+                0.0,
+            )
+        };
+        press(&mut app, Spot::SoundMenu);
+        // Open where the sound shown is in sight.
+        assert_eq!(app.os_sound_list(Tab::Sample).open, Some(tone - 2));
+        assert!(app.shut_sound_list());
+        press(&mut app, Spot::SoundMenu);
+        press(&mut app, Spot::SoundPick(tone + 2));
+        assert_eq!(app.os_sound_list(Tab::Sample).open, None);
+        // Another tab shuts it.
+        press(&mut app, Spot::SoundMenu);
+        app.os_sound_list(Tab::Main);
+        assert_eq!(app.os_sound_list(Tab::Sample).open, None);
     }
 
     #[test]

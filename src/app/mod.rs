@@ -384,6 +384,8 @@ pub struct App {
     marks: Option<(SoundId, Vec<u64>)>,
     /// The part of this sound the Sample tab's wave shows, as shares, when zoomed in.
     zoom: Option<(SoundId, f32, f32)>,
+    /// The Sample tab's list of sounds, open from this row; and how a drag along its overview began.
+    sample_tab: (Option<usize>, Option<(bool, f32)>),
     /// Trims pull to the beats of the sound's tempo.
     snap: bool,
     /// The trim handle the arrow keys move: the end one if true.
@@ -553,6 +555,7 @@ impl App {
             sense: crate::media::chop::SENSE,
             marks: None,
             zoom: None,
+            sample_tab: (None, None),
             snap: false,
             nudging: None,
             recording: Recording::Off,

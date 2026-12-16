@@ -30,7 +30,7 @@ pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
 pub use project::{ProjectSpot, ProjectView};
 pub use record::{LENGTHS, Rec, RecState};
-pub use sample::{BY_HAND, Sample, Stems};
+pub use sample::{BY_HAND, Sample, SoundChoice, SoundList, Stems};
 pub use song::{SongPart, SongView};
 pub use sounds::{Browser, SoundRow};
 
@@ -104,6 +104,8 @@ pub struct View {
     pub chosen: Chosen,
     pub grid: Grid,
     pub sample: Option<Sample>,
+    /// The Sample tab's list of the project's sounds, to choose one to work on.
+    pub sound_list: SoundList,
     /// Recording: its choices, and the take while one runs.
     pub rec: Rec,
     /// Where the pointer is, in points.
@@ -131,6 +133,9 @@ pub struct View {
     pub project: Option<ProjectView>,
     /// The open project's name, and whether all of it is saved.
     pub project_name: String,
+    /// A mode that changes what the pads do is on: what it is, and how to leave it. A strip in
+    /// the accent colour over every tab, with a key that leaves it.
+    pub banner: Option<(String, String)>,
     pub saved: bool,
 }
 
@@ -377,6 +382,19 @@ pub enum Spot {
     Remove,
     /// Chooses the folder of your own samples, for the Library.
     SamplesFolder,
+    /// The mode banner's key: leaves the mode it names.
+    LeaveMode,
+    /// The sound's name on the Sample tab, or its Choose a sound key: opens the list of the
+    /// project's sounds, or shuts it. Also everything round the open list.
+    SoundMenu,
+    /// A sound in that list, by its place in it.
+    SoundPick(usize),
+    /// The open list itself, so presses between its rows don't reach the page beneath.
+    SoundListCard,
+    /// Shows rows of that list further on or back, by this many.
+    SoundListBy(i32),
+    /// Zooms the wave to the part that plays, or back out to all of it.
+    ZoomFit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -773,12 +791,18 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     ui.canvas.pixels.fill(ui.inks.back);
     let (wide, tall) = (size.0 as f32 / scale, size.1 as f32 / scale);
     top_bar(&mut ui, view, wide);
-    let area = [
+    let mut area = [
         EDGE,
         TOP_BAR + 6.0,
         wide - EDGE * 2.0,
         tall - TOP_BAR - STATUS - 10.0,
     ];
+    if let Some((what, leave)) = &view.banner {
+        // The page moves down under it, so nothing of the page is hidden.
+        let tall = mode_banner(&mut ui, what, leave, area);
+        area[1] += tall + GAP;
+        area[3] -= tall + GAP;
+    }
     match view.tab {
         Tab::Main => main_page(&mut ui, view, area),
         Tab::Grid => grid_page(&mut ui, view, area),
@@ -799,6 +823,32 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
         project::sheet(&mut ui, project, wide, tall);
     }
     (ui.canvas.pixels.take(), ui.hits)
+}
+
+/// A mode that changes what the pads do, across the top of the page in the accent colour:
+/// what it is, how to leave it, and a key that does. Gives back how tall it is.
+fn mode_banner(ui: &mut Ui, what: &str, leave: &str, [x, y, w, _]: [f32; 4]) -> f32 {
+    let tall = KEY_H.medium + 12.0;
+    ui.fill([x, y, w, tall], RADIUS.medium, ui.inks.accent);
+    let key = [x + w - 96.0 - 6.0, y + 6.0, 96.0, KEY_H.medium];
+    let room = key[0] - x - 32.0;
+    let middle = y + tall / 2.0 + 5.0;
+    let title = what.to_uppercase();
+    ui.text(&title, x + 16.0, middle, 15.0, ui.inks.on_accent, 0.0, room);
+    let used = measure(&TEXT, &title, on_scale(&TEXT_SIZES, 15.0)).min(room) + 20.0;
+    if room - used > 60.0 {
+        ui.text(
+            leave,
+            x + 16.0 + used,
+            middle,
+            13.0,
+            ui.inks.on_accent,
+            0.0,
+            room - used,
+        );
+    }
+    ui.button(key, "Leave", true, Spot::LeaveMode);
+    tall
 }
 
 /// While the pads are FX pads, a card over the page shows them as the square they are:
@@ -1178,6 +1228,33 @@ mod tests {
             }),
             pointer: Some((300.0, 300.0)),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_mode_banner_has_a_key_to_leave_it_on_every_tab() {
+        for (tab, _) in TABS {
+            let mut shown = view(tab);
+            let (_, plain) = draw(&shown, (1080, 800), 1.0);
+            assert!(!plain.iter().any(|hit| hit.spot == Spot::LeaveMode));
+            shown.banner = Some((
+                "16 Levels: pitch".into(),
+                "Press 16 LEVELS again to leave".into(),
+            ));
+            let (_, hits) = draw(&shown, (1080, 800), 1.0);
+            let leave = hits
+                .iter()
+                .find(|hit| hit.spot == Spot::LeaveMode)
+                .expect("a Leave key");
+            // Nothing of the page is under the banner: the page moved down.
+            let bottom = leave.rect[1] + leave.rect[3];
+            assert!(
+                hits.iter()
+                    .filter(|hit| !matches!(hit.spot, Spot::LeaveMode | Spot::Tab(_)))
+                    .filter(|hit| hit.rect[1] > TOP_BAR)
+                    .all(|hit| hit.rect[1] >= bottom),
+                "{tab:?}"
+            );
         }
     }
 

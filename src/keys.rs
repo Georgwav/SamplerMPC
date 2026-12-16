@@ -39,10 +39,13 @@ pub fn velocity(soft: bool) -> u8 {
 pub struct Shortcut {
     pub code: KeyCode,
     pub key: Key,
-    /// What is printed on the computer key.
+    /// What to press on the computer keyboard, the modifier included.
     pub label: &'static str,
     /// What the device key is called in the menu bar.
     pub name: &'static str,
+    /// Whether Alt (Option on a Mac) must be held too. The keys that change what the pads do sit
+    /// among the pad keys, so a stray press while drumming must not switch them on.
+    pub alt: bool,
 }
 
 const fn one(code: KeyCode, key: Key, label: &'static str, name: &'static str) -> Shortcut {
@@ -51,7 +54,37 @@ const fn one(code: KeyCode, key: Key, label: &'static str, name: &'static str) -
         key,
         label,
         name,
+        alt: false,
     }
+}
+
+/// A device key that changes what the pads do, so it needs Alt (Option on a Mac) held.
+const fn held(code: KeyCode, key: Key, label: &'static str, name: &'static str) -> Shortcut {
+    Shortcut {
+        code,
+        key,
+        label,
+        name,
+        alt: true,
+    }
+}
+
+/// The modifier the pad-mode keys need, as it is named on this computer.
+pub const ALT: &str = if cfg!(target_os = "macos") {
+    "Option"
+} else {
+    "Alt"
+};
+
+/// The label of a key that needs `ALT` held, as "Option H" on a Mac and "Alt H" elsewhere.
+macro_rules! alt {
+    ($letter:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("Option ", $letter)
+        } else {
+            concat!("Alt ", $letter)
+        }
+    };
 }
 
 /// The device keys, grouped as they are listed in the menu bar.
@@ -84,11 +117,11 @@ pub const GROUPS: [(&str, &[Shortcut]); 4] = [
         "Pads",
         &[
             one(KeyCode::KeyB, Key::Bank, "B", "Next Bank"),
-            one(KeyCode::KeyG, Key::Repeat, "G", "Repeat"),
-            one(KeyCode::KeyH, Key::Levels, "H", "Soft to Hard"),
-            one(KeyCode::KeyN, Key::Notes, "N", "Notes"),
-            one(KeyCode::Semicolon, Key::Full, ";", "Always Hard"),
-            one(KeyCode::KeyM, Key::Mute, "M", "Mute"),
+            held(KeyCode::KeyG, Key::Repeat, alt!("G"), "Repeat"),
+            held(KeyCode::KeyH, Key::Levels, alt!("H"), "Soft to Hard"),
+            held(KeyCode::KeyN, Key::Notes, alt!("N"), "Notes"),
+            held(KeyCode::Semicolon, Key::Full, alt!(";"), "Always Hard"),
+            held(KeyCode::KeyM, Key::Mute, alt!("M"), "Mute"),
             one(KeyCode::Backspace, Key::Erase, "Delete", "Erase"),
             one(KeyCode::Slash, Key::Copy, "/", "Copy"),
         ],
@@ -98,7 +131,7 @@ pub const GROUPS: [(&str, &[Shortcut]); 4] = [
         &[
             one(KeyCode::Quote, Key::Tc, "'", "Snap"),
             one(KeyCode::Comma, Key::Seq, ",", "Next Sequence"),
-            one(KeyCode::BracketLeft, Key::Fx, "[", "FX Pads"),
+            held(KeyCode::BracketLeft, Key::Fx, alt!("["), "FX Pads"),
             one(KeyCode::BracketRight, Key::Auto, "]", "Knob Rec"),
         ],
     ),
@@ -109,9 +142,17 @@ pub fn all() -> impl Iterator<Item = &'static Shortcut> {
     GROUPS.iter().flat_map(|(_, keys)| keys.iter())
 }
 
-/// The device key a computer key presses.
-pub fn key(code: KeyCode) -> Option<Key> {
-    all().find(|one| one.code == code).map(|one| one.key)
+/// The device key on a computer key, whether or not its modifier is held.
+pub fn shortcut(code: KeyCode) -> Option<&'static Shortcut> {
+    all().find(|one| one.code == code)
+}
+
+/// The device key a computer key presses, with Alt (Option on a Mac) held or not. A key that
+/// changes what the pads do presses nothing without it.
+pub fn key(code: KeyCode, alt: bool) -> Option<Key> {
+    shortcut(code)
+        .filter(|one| alt || !one.alt)
+        .map(|one| one.key)
 }
 
 /// The pad a computer key plays.
@@ -232,5 +273,21 @@ mod tests {
             "[U] SOUNDS: everything"
         );
         assert_eq!(hint(Control::Fader, "PAD LEVEL"), "PAD LEVEL");
+    }
+
+    #[test]
+    fn pad_modes_need_alt_so_drumming_cannot_switch_them() {
+        assert_eq!(key(KeyCode::KeyH, false), None);
+        assert_eq!(key(KeyCode::KeyH, true), Some(Key::Levels));
+        assert_eq!(key(KeyCode::KeyN, false), None);
+        assert_eq!(key(KeyCode::KeyN, true), Some(Key::Notes));
+        for code in [KeyCode::KeyG, KeyCode::Semicolon, KeyCode::BracketLeft] {
+            assert_eq!(key(code, false), None, "{code:?}");
+            assert!(key(code, true).is_some(), "{code:?}");
+        }
+        // Keys that only start or open things still need nothing held.
+        assert_eq!(key(KeyCode::Space, false), Some(Key::Play));
+        let levels = label(Control::Key(Key::Levels)).unwrap();
+        assert_eq!(levels, format!("{ALT} H"));
     }
 }

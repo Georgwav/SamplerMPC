@@ -432,7 +432,7 @@ fn the_extra_keys_do_their_jobs() {
     assert_ne!(player.app.page().hint, "TC: what recorded hits snap to");
     // TC goes round the timings and back to as played.
     assert!(lit(&player, "led-tc"));
-    for _ in 0..4 {
+    for _ in 0..3 {
         player.app.press(Key::Tc);
     }
     assert!(!lit(&player, "led-tc"));

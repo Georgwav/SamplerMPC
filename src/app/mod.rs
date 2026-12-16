@@ -116,13 +116,14 @@ const REPEATS: [(&str, u32); 4] = [
     ("1/32", PPQ / 8),
     ("1/16 triplet", PPQ / 6),
 ];
-/// What recorded hits snap to; the first one means as played.
-const TIMINGS: [(&str, u32); 5] = [
-    ("as played", 0),
-    ("1/16", PPQ / 4),
+/// What the grid's cells and recorded hits snap to, coarse to fine, as the Grid tab
+/// shows them; the last one leaves hits as played.
+pub(crate) const TIMINGS: [(&str, u32); 5] = [
     ("1/8", PPQ / 2),
-    ("1/32", PPQ / 8),
+    ("1/16", PPQ / 4),
     ("1/16 triplet", PPQ / 6),
+    ("1/32", PPQ / 8),
+    ("as played", 0),
 ];
 const SWINGS: [f64; 5] = [0.5, 0.54, 0.58, 0.62, 0.66];
 

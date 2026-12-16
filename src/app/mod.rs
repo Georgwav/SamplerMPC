@@ -109,9 +109,7 @@ const SCALES: [(&str, &[i8]); 12] = [
     ("Chromatic", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
 ];
 /// The key the scale starts on. A sound as recorded counts as C.
-const ROOTS: [&str; 12] = [
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-];
+use crate::media::tempo::NOTES as ROOTS;
 /// How often a held pad repeats, slowest first.
 pub(crate) const REPEATS: [(&str, u32); 7] = [
     ("1/4", PPQ),
@@ -924,6 +922,11 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        // Typing a BPM only shows on the touch screen and the Tempo page; leaving both ends it.
+        if self.typing_tempo.is_some() && self.os.is_none() && self.screen != Screen::Tempo {
+            self.typing_tempo = None;
+            self.changed = true;
+        }
         self.follow_midi();
         while let Some(done) = self.worker.next() {
             match done {
@@ -1035,7 +1038,7 @@ impl App {
                 track.events.push(event);
                 true
             }
-            Report::Release { pad, clock } => {
+            Report::Release { pad, clock, .. } => {
                 let Some((tick, since)) = self.sounding.remove(&pad) else {
                     return false;
                 };
@@ -1853,8 +1856,8 @@ impl App {
             return;
         }
         let beat = (now - self.taps[0]).as_secs_f64() / gaps as f64;
-        let tempo = (60.0 / beat).clamp(40.0, 240.0).round();
-        self.edit_sequence("tempo", |sequence| sequence.tempo = tempo);
+        let tempo = (60.0 / beat).round();
+        self.set_tempo(tempo);
     }
 
     /// Fits the selected sound to the sequence's tempo.

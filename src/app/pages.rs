@@ -183,7 +183,7 @@ impl App {
                     ),
                     None => (
                         format!("{} BPM", bpm_words(sequence.tempo)),
-                        "Type a BPM, step it with the arrows (SHIFT for tenths), or TAP in time",
+                        "SELECT to type a BPM, arrows to step it (SHIFT for tenths), or TAP in time",
                     ),
                 };
                 ("Tempo".into(), Body::Words { big, small }, hint)
@@ -889,7 +889,7 @@ impl App {
         let swing = 0.5 + (share * 25.0).round() / 100.0;
         if self.shift && !matches!(self.screen, Screen::Steps | Screen::Sounds) {
             match index {
-                0 => self.edit_sequence("tempo", |one| one.tempo = tempo),
+                0 => self.set_tempo(tempo),
                 1 => self.edit_sequence("swing", |one| one.swing = swing),
                 _ => {
                     self.click = share > 0.5;
@@ -935,14 +935,14 @@ impl App {
             }
             (Screen::Pad, _) => self.set_pad_dial(index, share),
             (Screen::Tempo, _) => match index {
-                0 => self.edit_sequence("tempo", |one| one.tempo = tempo),
+                0 => self.set_tempo(tempo),
                 1 => self.edit_sequence("swing", |one| one.swing = swing),
                 _ => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
             },
             (Screen::Steps, _) if self.shift => match index {
                 0 => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
                 1 => self.edit_sequence("swing", |one| one.swing = swing),
-                _ => self.edit_sequence("tempo", |one| one.tempo = tempo),
+                _ => self.set_tempo(tempo),
             },
             (Screen::Steps, 0) => {
                 self.edit_step(|step| step.velocity = (share * 127.0).round().max(1.0) as u8);
@@ -957,7 +957,7 @@ impl App {
                 let send = if share < 0.015 { 0.0 } else { share as f32 };
                 self.edit_pad("echo", |pad| pad.send = send);
             }
-            (Screen::Song, 0) => self.edit_sequence("tempo", |one| one.tempo = tempo),
+            (Screen::Song, 0) => self.set_tempo(tempo),
             (Screen::Song, 1) => {
                 let meter = METERS[choice(share, METERS.len())];
                 self.edit_sequence("meter", |one| one.meter = meter);

@@ -1166,6 +1166,8 @@ impl Desk {
         };
         if self.app.typed_tempo().is_some() {
             return match typed {
+                // A pad held when typing began still lets go.
+                Some(TypeKey::Digit(_)) if !down => false,
                 Some(key) => {
                     if down {
                         self.app.type_tempo(key);
@@ -1175,7 +1177,7 @@ impl Desk {
                 // SHIFT and the like don't end typing; any other key sets what was typed, then works as usual.
                 None if is_modifier(code) => false,
                 None => {
-                    self.app.finish_typing_tempo();
+                    self.app.leave_typing_tempo();
                     false
                 }
             };
@@ -1183,18 +1185,11 @@ impl Desk {
         if self.app.os.is_some() || self.app.screen != Screen::Tempo {
             return false;
         }
+        // Number keys stay pads and knobs here: SELECT (Enter) starts typing the BPM.
         let by = match code {
             KeyCode::ArrowUp | KeyCode::ArrowRight => 1,
             KeyCode::ArrowDown | KeyCode::ArrowLeft => -1,
-            code => {
-                // A number on the Tempo page starts typing the BPM.
-                let Some(digit) = digit(code).filter(|_| down) else {
-                    return false;
-                };
-                self.app.start_typing_tempo();
-                self.app.type_tempo(TypeKey::Digit(digit));
-                return true;
-            }
+            _ => return false,
         };
         if down {
             self.app.step_tempo(by, self.modifiers.shift_key());

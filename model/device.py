@@ -328,7 +328,7 @@ def body(name):
     return o
 
 
-FOOT = mat("foot", BODY_COLORS["pocket"], rough=0.92)
+FOOT = mat("foot", BODY_COLORS["keyAccent"], rough=0.92)
 BASE = mat("base", BODY_COLORS["keyAccent"], rough=0.45)
 NUT = mat("nut", BODY_COLORS["nut"], rough=0.35, metal=1.0)
 PRINT_RED = mat("print_red", BODY_COLORS["keyAccent"], rough=0.55)
@@ -478,46 +478,54 @@ def extrude(name, outline, z0, z1, material, edge=0.0, edge_segments=4):
     return o
 
 
+def pocket(outline, depth):
+    """A milled pocket: its walls bare milled metal; its floor dark like the pockets the keys sit in on top, or bare too."""
+    cut = extrude("pocket", outline, COVER_LOW - 1, COVER_LOW + depth, MILLED, edge=UNDER["deep"]["fillet"], edge_segments=4)
+    under_cuts.append(cut)
+
+
 def corner_feet():
     for sx in (-1, 1):
         for sy in (-1, 1):
             foot(sx * (W / 2 - FEET["inset"]), sy * (H / 2 - FEET["inset"]))
 
 
-# A sample's waveform drawn across the cover in drilled dots, filled with the device's red: the same dot
-# matrix as the beat on the sides and the screen's type, so the underside reads as part of one design.
-WAVE = UNDER["wave"]
-wall = WAVE["wall"]
-
-
-def waveform(columns):
-    """A chopped break's loudness per column, 0 to 1: sharp hits that ring out, quieter hits between."""
-    wave_rng = random.Random(WAVE["seed"])
-    out, ring = [], 0.0
-    for c in range(columns):
-        step = c % 12
-        hit = 1.0 if step == 0 else 0.7 if step == 6 else 0.4 if step in (3, 9) else 0.0
-        ring = max(hit, ring * 0.8)
-        out.append(max(0.08, min(1.0, ring * (0.8 + 0.35 * wave_rng.random()))))
-    return out
-
-
-pitch, half_rows = WAVE["pitch"], WAVE["rows"] // 2
-levels = waveform(WAVE["columns"])
-span = (len(levels) - 1) * pitch
-for c, loud in enumerate(levels):
-    x = -span / 2 + c * pitch
-    reach = max(0, round(loud * half_rows))
-    for r in range(-reach, reach + 1):
-        # Dots shrink towards the tips of each hit, as a halftone fades.
-        fade = 1.0 - 0.45 * (abs(r) / max(1, half_rows))
-        under_cuts.append(cylinder("wave_dot", x, CMID + WAVE["lift"] + r * pitch, WAVE["radius"] * fade, COVER_LOW - 1, COVER_LOW + WAVE["depth"], BASE, edge=0, verts=16))
+# A unibody chassis milled out from below: an even grid of deep filleted pockets, like the pads, between straight ribs.
+# The middle is a solid island for the name; the corners stay solid under the feet.
+dp = UNDER["deep"]
+rib, wall = dp["rib"], dp["wall"]
+cols, rows = dp["grid"]
+x0, x1, y0, y1 = CX0 + wall, CX1 - wall, CY0 + wall, CY1 - wall
+cw, ch = (x1 - x0 - (cols - 1) * rib) / cols, (y1 - y0 - (rows - 1) * rib) / rows
+boss = dp["boss"]
+for c in range(cols):
+    for r in range(rows):
+        if c in boss["cols"] and r in boss["rows"]:
+            continue
+        if c in (0, cols - 1) and r in (0, rows - 1):
+            continue
+        px, py = x0 + c * (cw + rib), y0 + r * (ch + rib)
+        pocket(rounded_outline(px, py, px + cw, py + ch, dp["corner"], 10), dp["depth"])
+        lip = dp["lip"]
+        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + cw + lip, py + ch + lip, dp["corner"] + lip, 10), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
+bx0, by0 = x0 + min(boss["cols"]) * (cw + rib), y0 + min(boss["rows"]) * (ch + rib)
+bx1, by1 = x0 + (max(boss["cols"]) + 1) * (cw + rib) - rib, y0 + (max(boss["rows"]) + 1) * (ch + rib) - rib
+mx, my = (bx0 + bx1) / 2, (by0 + by1) / 2
+lip = dp["lip"]
+# The pad grid again, small: four by four little pockets in the middle.
+n, small_rib = 4, rib * 0.7
+sw, sh = (bx1 - bx0 - (n - 1) * small_rib) / n, (by1 - by0 - (n - 1) * small_rib) / n
+for c in range(n):
+    for r in range(n):
+        px, py = bx0 + c * (sw + small_rib), by0 + r * (sh + small_rib)
+        pocket(rounded_outline(px, py, px + sw, py + sh, dp["corner"] * 0.5, 8), dp["depth"] * 0.7)
+        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + sw + lip, py + sh + lip, dp["corner"] * 0.5 + lip, 8), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
 # A screw in each solid corner, inside the foot.
 for sx in (-1, 1):
     for sy in (-1, 1):
         screw(sx * (W / 2 - FEET["inset"] - 1.55), sy * (H / 2 - FEET["inset"] - 1.55))
 # The name, small, along the front edge.
-name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, WAVE["nameSize"], COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
+name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, 0.3, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
 # Its cut is filled light, so it reads on the dark metal.
 name_cut.data.materials.clear()
 name_cut.data.materials.append(PRINT_ON_METAL)

@@ -276,4 +276,16 @@ mod tests {
         assert_eq!(bpm_words(120.0), "120");
         assert_eq!(bpm_words(92.5), "92.5");
     }
+
+    #[test]
+    fn shift_and_metronome_open_the_tempo_page() {
+        let mut app = app();
+        let click = app.click;
+        app.press(super::super::Key::Shift);
+        app.press(super::super::Key::Click);
+        assert_eq!(app.screen, super::super::Screen::Tempo);
+        assert_eq!(app.click, click, "SHIFT leaves the click as it was");
+        let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
+        assert_eq!(names, ["Tempo", "Swing", "Bars"]);
+    }
 }

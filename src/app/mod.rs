@@ -60,6 +60,8 @@ pub enum Screen {
     Notes,
     /// How a held pad repeats with REPEAT on.
     Repeat,
+    /// Writing the beat out as a file, from the last row of SONG.
+    Export,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1561,6 +1563,10 @@ impl App {
                     Screen::Song => self.selection.sequence,
                     _ => 0,
                 };
+                // The Library is looked through again each time Sounds opens.
+                if self.screen == Screen::Sounds {
+                    self.fill_shelf();
+                }
             }
             (Key::Back, _) => self.back(),
             (Key::Undo, shift) => self.undo(!shift),
@@ -1606,7 +1612,14 @@ impl App {
                 self.copy = !self.copy;
                 (self.erase, self.mute) = (false, false);
             }
-            (Key::Click, _) => {
+            (Key::Click, true) => {
+                self.screen = if self.screen == Screen::Tempo {
+                    Screen::Home
+                } else {
+                    Screen::Tempo
+                };
+            }
+            (Key::Click, false) => {
                 self.click = !self.click;
                 self.say(if self.click {
                     "The click is on while you record"
@@ -1845,7 +1858,11 @@ impl App {
             self.solo.clear();
             self.sync();
         } else if self.screen != Screen::Home {
-            self.screen = Screen::Home;
+            self.screen = if self.screen == Screen::Export {
+                Screen::Song
+            } else {
+                Screen::Home
+            };
         } else {
             self.stop();
             self.send(Command::Silence);

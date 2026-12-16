@@ -20,7 +20,7 @@ mod sounds;
 
 pub use grid::{Grid, GridTool, Keys, SNAP_NAMES};
 pub use main::pad_velocity;
-pub use mixer::MixStrip;
+pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
 pub use sample::Sample;
 pub use sounds::{Browser, SoundRow};
@@ -98,6 +98,7 @@ pub struct View {
     /// Mixer: the sixteen pads of the bank, and the live effects on everything.
     pub strips: Vec<MixStrip>,
     pub master: Vec<Knob>,
+    pub out: Out,
     pub browser: Browser,
 }
 
@@ -250,6 +251,8 @@ pub enum Spot {
     Strip(usize),
     TrackLevel(usize),
     Master(usize),
+    /// The device's output level, on the Mixer's Master strip.
+    Volume,
     Folder(usize),
     Sound(usize),
     /// Shows rows further on or back, by this many.

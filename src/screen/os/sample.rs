@@ -195,7 +195,7 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
         let room = iw * (to - from);
         if room > 26.0 {
             ui.fill([cx - 13.0, iy + 8.0, 26.0, 26.0], 13.0, ui.inks.accent);
-            triangle(ui, cx + 1.0, iy + 21.0, 5.5, ui.inks.back);
+            triangle(ui, cx + 1.0, iy + 21.0, 5.5, ui.inks.on_accent);
         }
     }
     ui.hit(inner, Spot::Wave);

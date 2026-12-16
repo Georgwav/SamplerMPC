@@ -47,6 +47,10 @@ pub enum Job {
         sound: SoundId,
         path: PathBuf,
     },
+    /// Reads a file outside the project, to hear it.
+    Hear {
+        path: PathBuf,
+    },
     Clip {
         key: String,
         audio: Arc<Audio>,
@@ -101,6 +105,7 @@ pub enum Done {
     /// The mix, and how many files were written.
     Exported(Result<(PathBuf, usize), String>),
     Read(SoundId, Result<Arc<Audio>, String>),
+    Heard(PathBuf, Result<Arc<Audio>, String>),
     Clip(String, Arc<Clip>),
 }
 
@@ -179,6 +184,10 @@ fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
         Job::Import { old, home } => Done::Imported(import::import(&old, &home)),
         Job::Export(export) => Done::Exported(write_out(&export)),
         Job::Read { sound, path } => Done::Read(sound, files::read(&path).map(Arc::new)),
+        Job::Hear { path } => {
+            let audio = files::read(&path).map(Arc::new);
+            Done::Heard(path, audio)
+        }
         Job::Clip {
             key,
             audio,

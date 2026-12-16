@@ -9,9 +9,11 @@ mod program;
 mod project;
 mod record;
 mod sample;
+mod shelf;
 mod sounds;
 
 pub(super) use export::ExportChoice;
+pub(super) use shelf::Shelf;
 pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
@@ -42,6 +44,8 @@ pub enum Ask {
     ChooseFile,
     /// Where the missing file of this sound is now.
     FindFile(SoundId),
+    /// A folder of your own samples, for the Library.
+    ChooseFolder,
 }
 
 impl App {
@@ -239,7 +243,15 @@ impl App {
         if self.text.is_some() && !typing_here {
             self.finish_typing();
         }
-        if self.project_press(hit) || self.export_press(hit) || self.tab_press(hit, (x, y), true) {
+        if self.project_press(hit) || self.export_press(hit) {
+            return Ask::Nothing;
+        }
+        if self.os == Some(Tab::Sounds)
+            && let Some(ask) = self.shelf_press(hit)
+        {
+            return ask;
+        }
+        if self.tab_press(hit, (x, y), true) {
             return Ask::Nothing;
         }
         match hit.spot {
@@ -419,6 +431,28 @@ mod tests {
     pub(super) fn middle(hit: Hit) -> (f32, f32) {
         let [x, y, w, h] = hit.rect;
         (x + w / 2.0, y + h / 2.0)
+    }
+
+    #[test]
+    fn shift_repeat_keeps_a_pad_going_until_it_is_pressed_again() {
+        use crate::app::Key;
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Repeat);
+        assert!(app.latch && app.repeat.is_some());
+        app.press_pad(2, 100);
+        app.release_pad(2);
+        assert_eq!(app.latched.len(), 1);
+        app.press_pad(2, 100);
+        app.release_pad(2);
+        assert!(app.latched.is_empty());
+        app.press_pad(3, 100);
+        app.release_pad(3);
+        // Repeat off lets go of everything.
+        while app.repeat.is_some() {
+            app.press(Key::Repeat);
+        }
+        assert!(!app.latch && app.latched.is_empty());
     }
 
     #[test]

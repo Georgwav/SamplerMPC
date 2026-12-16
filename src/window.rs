@@ -50,6 +50,8 @@ const DETENT_GAP: Duration = Duration::from_millis(28);
 struct Prefs {
     volume: f32,
     settings: Vec<bool>,
+    /// The folder of your own samples, shown in the Library.
+    samples: Option<PathBuf>,
 }
 
 const SETTINGS_AT_FIRST: [bool; 5] = [true, true, true, false, false];
@@ -59,6 +61,7 @@ impl Default for Prefs {
         Self {
             volume: 0.8,
             settings: SETTINGS_AT_FIRST.to_vec(),
+            samples: None,
         }
     }
 }
@@ -81,6 +84,7 @@ impl Prefs {
             settings: (0..SETTINGS_AT_FIRST.len())
                 .map(|which| app.setting(which))
                 .collect(),
+            samples: app.samples().cloned(),
         }
     }
 
@@ -217,6 +221,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.listen_midi();
     let prefs = Prefs::load();
     app.set_volume(prefs.volume);
+    app.set_samples(prefs.samples.clone());
     let setting = |which: usize| {
         prefs
             .settings
@@ -703,6 +708,7 @@ impl Desk {
                         match self.app.os_press(hit, point) {
                             Ask::ChooseFile => self.choose_file(),
                             Ask::FindFile(sound) => self.find_file(sound),
+                            Ask::ChooseFolder => self.choose_samples(),
                             Ask::Nothing => {}
                         }
                     }
@@ -1039,6 +1045,22 @@ impl Desk {
         self.mouse_up();
         if let Some(path) = dialog.pick_file() {
             self.app.find_file(sound, path);
+        }
+    }
+
+    /// Asks for the folder of your own samples, for the Library.
+    fn choose_samples(&mut self) {
+        let mut dialog = rfd::FileDialog::new().set_title("Choose your samples folder");
+        if let Some(folder) = self.app.samples() {
+            dialog = dialog.set_directory(folder);
+        }
+        if let Some(shown) = &self.shown {
+            dialog = dialog.set_parent(&*shown.window);
+        }
+        self.mouse_up();
+        if let Some(folder) = dialog.pick_folder() {
+            self.app.set_samples(Some(folder));
+            Prefs::of(&self.app).save();
         }
     }
 

@@ -13,12 +13,14 @@ use crate::design;
 
 mod export;
 mod grid;
+mod kit;
 mod main;
 mod mixer;
 mod program;
 mod project;
 mod record;
 mod sample;
+mod song;
 mod sounds;
 
 pub use export::{ExportSpot, ExportView};
@@ -29,13 +31,16 @@ pub use program::{Card, Control};
 pub use project::{ProjectSpot, ProjectView};
 pub use record::{LENGTHS, Rec, RecState};
 pub use sample::{BY_HAND, Sample, Stems};
+pub use song::{SongPart, SongView};
 pub use sounds::{Browser, SoundRow};
 
 use grid::grid_page;
+use kit::{KEY_H, KEY_TEXT, key_radius};
 use main::main_page;
 use mixer::mixer_page;
 use program::program_page;
 use sample::sample_page;
+use song::song_page;
 use sounds::sounds_page;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,15 +48,17 @@ pub enum Tab {
     #[default]
     Main,
     Grid,
+    Song,
     Sample,
     Program,
     Mixer,
     Sounds,
 }
 
-pub const TABS: [(Tab, &str); 6] = [
+pub const TABS: [(Tab, &str); 7] = [
     (Tab::Main, "Main"),
     (Tab::Grid, "Grid"),
+    (Tab::Song, "Song"),
     (Tab::Sample, "Sample"),
     (Tab::Program, "Program"),
     (Tab::Mixer, "Mixer"),
@@ -90,6 +97,10 @@ pub struct View {
     pub pad: Option<usize>,
     /// Which of the eight banks have a sound on any pad.
     pub banks: [bool; 8],
+    /// How often a held pad repeats, while Repeat is on.
+    pub repeat: Option<String>,
+    /// Every hit at full strength.
+    pub full: bool,
     pub chosen: Chosen,
     pub grid: Grid,
     pub sample: Option<Sample>,
@@ -113,6 +124,7 @@ pub struct View {
     pub xy: Option<[f32; 2]>,
     pub echo_time: u8,
     pub browser: Browser,
+    pub song: SongView,
     /// The export sheet, over everything, while it is open.
     pub export: Option<ExportView>,
     /// The project sheet, over everything, while it is open.
@@ -140,6 +152,8 @@ pub struct Sequence {
     pub meter: (u8, u8),
     pub swing: f64,
     pub seconds: f64,
+    /// The new name typed so far, while the sequence is being renamed.
+    pub naming: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -158,6 +172,10 @@ pub struct PadCell {
     pub mute: bool,
     /// How brightly it shows a hit right now, 0 to 1.
     pub lit: f32,
+    /// With Notes or 16 Levels on, what this pad plays of the selected sound.
+    pub plays: Option<String>,
+    /// With 16 Levels on, how hard it plays, 0 to 1.
+    pub level: Option<f32>,
 }
 
 /// The selected pad's main values.
@@ -210,6 +228,21 @@ pub enum Spot {
     Undo(bool),
     Sequence(i32),
     NewSequence,
+    /// Type a new name for the sequence.
+    RenameSequence,
+    CopySequence,
+    DeleteSequence,
+    /// A part of the song: chooses it.
+    SongPart(usize),
+    /// The chosen part earlier or later in the song.
+    SongMove(i32),
+    /// Two points less or more swing.
+    SwingBy(i32),
+    /// The chosen part plays fewer or more times.
+    SongRepeats(i32),
+    SongRemove,
+    /// Adds a sequence, by its place in the project, after the chosen part.
+    SongAdd(usize),
     Bars(i32),
     Meter,
     Track(usize),
@@ -453,6 +486,23 @@ static RADIUS: LazyLock<Radius> = LazyLock::new(|| Radius {
     medium: design::number("os.radius.medium"),
 });
 
+/// The design's type scale (`os.size` in model/design.json), smallest first.
+static TEXT_SIZES: LazyLock<Vec<f32>> = LazyLock::new(|| design::numbers("os.size.text"));
+static VALUE_SIZES: LazyLock<Vec<f32>> = LazyLock::new(|| design::numbers("os.size.value"));
+
+/// The step of a scale nearest to `size`, so every page draws from the same few sizes.
+/// Bigger than the last step is a display size and stays as asked.
+fn on_scale(scale: &[f32], size: f32) -> f32 {
+    match scale.last() {
+        Some(&last) if size <= last => scale
+            .iter()
+            .copied()
+            .min_by(|a, b| (a - size).abs().total_cmp(&(b - size).abs()))
+            .unwrap_or(size),
+        _ => size,
+    }
+}
+
 const TOP_BAR: f32 = 64.0;
 const STATUS: f32 = 34.0;
 const EDGE: f32 = 18.0;
@@ -509,6 +559,7 @@ impl Ui {
         room: f32,
     ) {
         let s = self.scale;
+        let size = on_scale(&TEXT_SIZES, size);
         self.canvas.write(
             &TEXT,
             words,
@@ -533,6 +584,7 @@ impl Ui {
         room: f32,
     ) {
         let s = self.scale;
+        let size = on_scale(&VALUE_SIZES, size);
         self.canvas.write(
             &DOTS,
             words,
@@ -551,6 +603,7 @@ impl Ui {
 
     /// Text centred in a box.
     fn label(&mut self, words: &str, [x, y, w, h]: [f32; 4], size: f32, color: Color) {
+        let size = on_scale(&TEXT_SIZES, size);
         self.text(
             words,
             x + w / 2.0,
@@ -611,7 +664,7 @@ impl Ui {
     /// A key on the screen, drawn like a row of the device's lists: a thin outline, filled in when chosen.
     fn button(&mut self, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
         let ink = self.face(rect, on);
-        self.label(words, rect, 15.0, ink);
+        self.key_words(words, rect, KEY_TEXT, ink);
         self.hit(rect, spot);
     }
 
@@ -633,14 +686,15 @@ impl Ui {
 
     /// Draws a key's face and gives back the colour for what goes on it.
     fn face(&mut self, rect: [f32; 4], on: bool) -> Color {
+        let radius = key_radius(rect);
         if on {
-            self.fill(rect, RADIUS.medium, self.inks.ink);
+            self.fill(rect, radius, self.inks.ink);
             return self.inks.back;
         }
         if self.over(rect) {
-            self.fill(rect, RADIUS.medium, self.inks.line);
+            self.fill(rect, radius, self.inks.line);
         }
-        self.outline(rect, RADIUS.medium, self.inks.line, 2.0);
+        self.outline(rect, radius, self.inks.line, 2.0);
         self.inks.ink
     }
 
@@ -653,7 +707,16 @@ impl Ui {
         share: f32,
         which: (Value, usize),
     ) {
-        self.slide(rect, name, value, share, which.1, Spot::Value(which.0));
+        // Pan's middle is "nothing": it fills out from there, as on every other tab.
+        let middle = which.0 == Value::Pan;
+        self.slider_line(
+            rect,
+            (name, value),
+            share,
+            which.1,
+            (middle, true),
+            Spot::Value(which.0),
+        );
     }
 
     fn slide(
@@ -665,34 +728,7 @@ impl Ui {
         color: usize,
         spot: Spot,
     ) {
-        let [x, y, w, h] = rect;
-        let over = self.over(rect);
-        let color = dial_color(color, self.inks.light);
-        self.text(name, x, y + 16.0, 14.0, self.inks.dim, 0.0, w * 0.5);
-        self.dots(value, x + w, y + 18.0, 22.0, self.inks.ink, 1.0, w * 0.5);
-        let thick = if over { 7.0 } else { 4.5 };
-        let middle = y + h - 10.0;
-        self.fill(
-            [x, middle - thick / 2.0, w, thick],
-            thick / 2.0,
-            self.inks.line,
-        );
-        let share = share.clamp(0.0, 1.0);
-        if share > 0.0 {
-            self.fill(
-                [x, middle - thick / 2.0, w * share, thick],
-                thick / 2.0,
-                color,
-            );
-        }
-        let knob = if over { 9.0 } else { 6.5 };
-        let at = x + w * share;
-        self.fill(
-            [at - knob, middle - knob, knob * 2.0, knob * 2.0],
-            knob,
-            color,
-        );
-        self.hit(rect, spot);
+        self.slider_line(rect, (name, value), share, color, (false, true), spot);
     }
 }
 
@@ -746,6 +782,7 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     match view.tab {
         Tab::Main => main_page(&mut ui, view, area),
         Tab::Grid => grid_page(&mut ui, view, area),
+        Tab::Song => song_page(&mut ui, view, area),
         Tab::Sample => sample_page(&mut ui, view, area),
         Tab::Program => program_page(&mut ui, view, area),
         Tab::Mixer => mixer_page(&mut ui, view, area),
@@ -774,7 +811,7 @@ fn xy_card(ui: &mut Ui, [filter, echo]: [f32; 2], [x, y, w, h]: [f32; 4]) {
     ui.outline(card, RADIUS.medium, ui.inks.accent, 2.0);
     ui.hit(card, Spot::XyCard);
     ui.caption("FX PADS", cx + 14.0, cy + 22.0, cw - 80.0);
-    let done = [cx + cw - 64.0, cy + 8.0, 52.0, 22.0];
+    let done = [cx + cw - 64.0, cy + 8.0, 52.0, KEY_H.small];
     if ui.over(done) {
         ui.fill(done, RADIUS.small, ui.inks.line);
     }
@@ -870,7 +907,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         .map(|(_, name)| measure(&TEXT, name, 22.0) + 24.0)
         .sum();
     let room = wide - left - EDGE - RIGHT_KEYS - 16.0;
-    let fit = (room / natural).clamp(0.72, 1.0);
+    let fit = (room / natural).clamp(0.6, 1.0);
     let mut x = left;
     for (tab, name) in TABS {
         let size = 22.0 * fit;
@@ -890,7 +927,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         x += width + 24.0 * fit;
     }
     // From the right: the zoom button that leads back, the transport, then the tempo.
-    let (y, h) = (12.0, 42.0);
+    let (y, h) = (12.0, KEY_H.large);
     let mut right = wide - EDGE;
     let close = [right - h, y, h, h];
     zoom_button(ui, close);
@@ -989,8 +1026,13 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         let ink = if can {
             ui.face(rect, false)
         } else {
-            ui.outline(rect, 12.0, ui.inks.line, 2.0);
-            ui.inks.line
+            ui.outline(
+                rect,
+                key_radius(rect),
+                mix(ui.inks.line, ui.inks.back, 0.4),
+                2.0,
+            );
+            ui.off_ink()
         };
         turn_arrow(ui, rect, back, ink);
         if can {
@@ -1073,6 +1115,8 @@ mod tests {
                 used: index % 3 == 0,
                 mute: index == 3,
                 lit: if index == 6 { 1.0 } else { 0.0 },
+                plays: None,
+                level: None,
             })
             .collect();
         View {
@@ -1149,6 +1193,8 @@ mod tests {
             shown.cards = (0..8)
                 .map(|number| Card {
                     note: String::new(),
+                    ranges: Vec::new(),
+                    range_at: 0,
                     name: "Tone".into(),
                     shared: number >= 6,
                     controls: ["Filter", "Tilt", "Pan"]
@@ -1187,6 +1233,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sizes_snap_to_the_type_scale() {
+        assert_eq!(on_scale(&[11.5, 13.0, 15.0], 10.0), 11.5);
+        assert_eq!(on_scale(&[11.5, 13.0, 15.0], 12.5), 13.0);
+        assert_eq!(on_scale(&[11.5, 13.0, 15.0], 15.0), 15.0);
+        assert_eq!(on_scale(&[11.5, 13.0, 15.0], 40.0), 40.0);
+        assert!(TEXT_SIZES.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(VALUE_SIZES.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]

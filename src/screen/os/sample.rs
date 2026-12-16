@@ -92,19 +92,20 @@ pub(super) fn sample_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 fn empty(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let room = w.min(680.0);
     let left = x + (w - room) / 2.0;
-    let top = y + (h - 330.0).max(0.0) / 2.0;
-    let big = format!("{} has no sound yet", view.chosen.label);
-    ui.text(&big, left, top + 28.0, 28.0, ui.inks.ink, 0.0, room);
-    let small = "Record one here, or add a file. You can also drop one on the device";
-    ui.text(small, left, top + 56.0, 15.0, ui.inks.dim, 0.0, room);
-    record_button(ui, [left, top + 78.0, 150.0, 42.0], "Record");
+    let top = y + (h - 310.0).max(0.0) / 2.0;
+    let keys = ui.empty_state(
+        [left, top, room],
+        &format!("{} has no sound yet", view.chosen.label),
+        "Record one here, or add a file. You can also drop one on the device",
+    );
+    record_button(ui, [left, keys, 150.0, KEY_H.medium], "Record");
     ui.button(
-        [left + 158.0, top + 78.0, 150.0, 42.0],
+        [left + 158.0, keys, 150.0, KEY_H.medium],
         "Add a file",
         false,
         Spot::AddFile,
     );
-    record_settings(ui, &view.rec, [left, top + 160.0, room]);
+    record_settings(ui, &view.rec, [left, keys + KEY_H.medium + 40.0, room]);
 }
 
 /// The name, how long it plays, and what acts on the whole sound.
@@ -119,18 +120,18 @@ fn header(ui: &mut Ui, sample: &Sample, [x, y, w]: [f32; 3]) {
     };
     let mut right = x + w;
     // Play first, at the right edge where the eye ends; then the two switches; then the file.
-    let play = [right - 92.0, y + 4.0, 92.0, 38.0];
+    let play = [right - 92.0, y + 4.0, 92.0, KEY_H.medium];
     play_button(ui, play);
     right -= 92.0 + 8.0;
     for (words, on, spot, wide) in [
         ("Reverse", sample.reverse, Spot::Reverse, 112.0),
         ("Normalise", sample.normalize, Spot::Normalize, 124.0),
     ] {
-        switch(ui, [right - wide, y + 4.0, wide, 38.0], words, on, spot);
+        ui.toggle([right - wide, y + 4.0, wide, KEY_H.medium], words, on, spot);
         right -= wide + 8.0;
     }
     ui.button(
-        [right - 110.0, y + 4.0, 110.0, 38.0],
+        [right - 110.0, y + 4.0, 110.0, KEY_H.medium],
         "Replace",
         false,
         Spot::AddFile,
@@ -139,7 +140,7 @@ fn header(ui: &mut Ui, sample: &Sample, [x, y, w]: [f32; 3]) {
     // How the wave is looked at: closer or further, and whether trims pull to the beats.
     let zoomed = sample.sight() != (0.0, 1.0);
     ui.button(
-        [right - 38.0, y + 4.0, 38.0, 38.0],
+        [right - 38.0, y + 4.0, 38.0, KEY_H.medium],
         "+",
         false,
         Spot::Zoom(1),
@@ -147,21 +148,18 @@ fn header(ui: &mut Ui, sample: &Sample, [x, y, w]: [f32; 3]) {
     right -= 38.0 + 4.0;
     if zoomed {
         ui.button(
-            [right - 38.0, y + 4.0, 38.0, 38.0],
+            [right - 38.0, y + 4.0, 38.0, KEY_H.medium],
             "-",
             false,
             Spot::Zoom(-1),
         );
     } else {
         // Nothing to zoom out of: shown, but faint.
-        let rect = [right - 38.0, y + 4.0, 38.0, 38.0];
-        ui.outline(rect, 10.0, ui.inks.line, 1.5);
-        ui.text("-", rect[0] + 19.0, y + 28.0, 15.0, ui.inks.line, 0.5, 30.0);
+        ui.off_key([right - 38.0, y + 4.0, 38.0, KEY_H.medium], "-");
     }
     right -= 38.0 + 8.0;
-    switch(
-        ui,
-        [right - 92.0, y + 4.0, 92.0, 38.0],
+    ui.toggle(
+        [right - 92.0, y + 4.0, 92.0, KEY_H.medium],
         "Snap",
         sample.snap,
         Spot::BeatSnap,
@@ -212,12 +210,16 @@ fn chip(ui: &mut Ui, words: &str, share: Option<f32>, spot: Spot, [x, y, room]: 
     if wide > room {
         return 0.0;
     }
-    let rect = [x, y, wide, 24.0];
+    let rect = [x, y, wide, KEY_H.small];
     let over = ui.over(rect);
     if let Some(share) = share {
         ui.fill(rect, 12.0, ui.inks.tile);
         let done = mix(ui.inks.back, ui.inks.accent, 0.5);
-        ui.fill([x, y, wide * share.clamp(0.0, 1.0), 24.0], 12.0, done);
+        ui.fill(
+            [x, y, wide * share.clamp(0.0, 1.0), KEY_H.small],
+            KEY_H.small / 2.0,
+            done,
+        );
     }
     let ink = if over { ui.inks.ink } else { ui.inks.dim };
     ui.outline(rect, 12.0, ink, 1.2);
@@ -234,24 +236,6 @@ fn play_button(ui: &mut Ui, rect: [f32; 4]) {
     triangle(ui, cx, cy, 7.0, ink);
     ui.text("Play", bx + 38.0, cy + 15.0 * 0.36, 15.0, ink, 0.0, 50.0);
     ui.hit(rect, Spot::Preview);
-}
-
-/// A key that stays on or off: a small light at its left says which, like the device's keys.
-fn switch(ui: &mut Ui, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
-    let ink = ui.face(rect, false);
-    let [bx, by, bw, bh] = rect;
-    let light = if on { ui.inks.accent } else { ui.inks.line };
-    ui.fill([bx + 14.0, by + bh / 2.0 - 4.0, 8.0, 8.0], 4.0, light);
-    ui.text(
-        words,
-        bx + 30.0,
-        by + bh / 2.0 + 15.0 * 0.36,
-        15.0,
-        ink,
-        0.0,
-        bw - 38.0,
-    );
-    ui.hit(rect, spot);
 }
 
 /// A play mark pointing right, centred on a point.
@@ -519,7 +503,7 @@ fn chop_row(ui: &mut Ui, sample: &Sample, [x, top, w]: [f32; 3]) {
             _ => 46.0,
         };
         ui.button(
-            [cx, top, wide, 36.0],
+            [cx, top, wide, KEY_H.medium],
             name,
             sample.chop == index,
             Spot::Chop(index),
@@ -556,7 +540,7 @@ fn chop_row(ui: &mut Ui, sample: &Sample, [x, top, w]: [f32; 3]) {
         parts => format!("Put {parts} parts on pads"),
     };
     ui.button(
-        [x + w - 210.0, top, 210.0, 36.0],
+        [x + w - 210.0, top, 210.0, KEY_H.medium],
         &send,
         false,
         Spot::SendParts,

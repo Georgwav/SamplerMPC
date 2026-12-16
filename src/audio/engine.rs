@@ -67,6 +67,8 @@ pub struct KitPad {
     pub snap: bool,
     /// Hit again, it rings on under the new hit instead of making way for it.
     pub ring: bool,
+    /// How much softer a soft hit is, 0 to 1.
+    pub dynamics: f32,
     pub level: f32,
     pub pan: f32,
     pub send: f32,
@@ -81,6 +83,7 @@ impl Default for KitPad {
             choke: None,
             snap: false,
             ring: false,
+            dynamics: 1.0,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -137,6 +140,13 @@ pub enum Command {
         tune: i8,
     },
     Play,
+    /// Clicks `beats` beats `every` so many frames apart, the first one accented each `bar`
+    /// beats, then plays from the start.
+    CountIn {
+        beats: u32,
+        every: u64,
+        bar: u32,
+    },
     Stop,
     /// Cuts every voice, and the sequence with them.
     Silence,
@@ -238,6 +248,7 @@ pub enum Report {
     },
     Release {
         pad: u8,
+        tune: i8,
         clock: u64,
     },
 }
@@ -347,6 +358,9 @@ pub struct Engine {
     clock: u64,
     repeat: Repeat,
     repeat_from: u64,
+    /// While counting in: frames into it, how long it is, frames between clicks, and beats
+    /// in a bar, whose first is accented.
+    count_in: (u64, u64, u64, u32),
     luck: u32,
     touches: Vec<(Arc<Clip>, usize)>,
     master: Chain,
@@ -451,6 +465,7 @@ pub fn engine(rate: u32) -> (Remote, Engine) {
         clock: 0,
         repeat: Repeat::default(),
         repeat_from: 0,
+        count_in: (0, 0, 1, 4),
         luck: 1,
         touches: Vec::with_capacity(TOUCHES),
         master: Chain::new(rate as f32),
@@ -500,6 +515,14 @@ impl Engine {
         let mut done = 0;
         while done < output.len() {
             let mut block = (output.len() - done).min(self.repeat_held());
+            if self.playing && self.count_in.0 < self.count_in.1 {
+                block = block.min(self.count());
+                self.render(&mut output[done..done + block]);
+                done += block;
+                self.clock += block as u64;
+                self.count_in.0 += block as u64;
+                continue;
+            }
             if self.playing {
                 block = block.min(self.start_due_hits());
                 block = block.min(self.start_waiting());
@@ -628,6 +651,24 @@ impl Engine {
         wait
     }
 
+    /// Clicks the count-in when a click is due; returns the frames until the next one,
+    /// or until the sequence starts after the last.
+    fn count(&mut self) -> usize {
+        let (into, length, every, bar) = self.count_in;
+        let every = every.max(1);
+        if into.is_multiple_of(every) {
+            let beat = into / every;
+            let pad = if beat.is_multiple_of(u64::from(bar.max(1))) {
+                CLICK_ACCENT
+            } else {
+                CLICK
+            };
+            self.hit(pad, 127, 0, Some(1), LIVE);
+        }
+        let to_click = every - into % every;
+        to_click.min(length - into).max(1) as usize
+    }
+
     /// Starts the hits waiting for the beat once it comes; returns the frames until it does.
     fn start_waiting(&mut self) -> usize {
         let beat = self.pattern.beat;
@@ -742,7 +783,7 @@ impl Engine {
                     *held = still.map_or((0, 0), |note| (note.1, note.2));
                 }
                 let clock = self.clock;
-                let _ = self.reports.push(Report::Release { pad, clock });
+                let _ = self.reports.push(Report::Release { pad, tune, clock });
                 for voice in &mut self.voices {
                     if voice.pad == pad && voice.tune == tune && voice.held {
                         voice.fading = true;
@@ -755,6 +796,11 @@ impl Engine {
                 self.next_hit = 0;
                 self.clock = 0;
                 self.repeat_from = 0;
+                self.count_in = (0, 0, 1, 4);
+            }
+            Command::CountIn { beats, every, bar } => {
+                self.apply(Command::Play);
+                self.count_in = (0, u64::from(beats) * every, every.max(1), bar);
             }
             Command::Stop => {
                 self.playing = false;
@@ -869,7 +915,8 @@ impl Engine {
                 continue;
             }
             self.make_room();
-            let level = sound.level * track_level * layer.gain * f32::from(velocity) / 127.0;
+            let soft = 1.0 - f32::from(velocity) / 127.0;
+            let level = sound.level * track_level * layer.gain * (1.0 - sound.dynamics * soft);
             let side = |share: f32| level * share * std::f32::consts::SQRT_2;
             let looped = sound.mode == PadMode::Loop;
             let (copy, step) = higher(&layer.clip, (f64::from(tune) / 12.0).exp2(), looped);
@@ -1089,6 +1136,7 @@ mod tests {
             choke,
             snap: false,
             ring: false,
+            dynamics: 1.0,
             level: 1.0,
             pan: 0.0,
             send: 0.0,
@@ -1196,6 +1244,40 @@ mod tests {
                 [0, 301, 999, 1000, 1301, 1999, 2000, 2301],
                 "{block}"
             );
+        }
+    }
+
+    #[test]
+    fn a_count_in_holds_the_sequence_back_by_its_beats() {
+        for block in [1, 64, 333] {
+            let (mut remote, mut engine) = with(vec![pad(1, PadMode::OneShot, None)]);
+            remote.send(Command::Pattern(Arc::new(Pattern {
+                hits: vec![Hit {
+                    frame: 0,
+                    pad: 0,
+                    velocity: 127,
+                    tune: 0,
+                    length: 10,
+                    after: 0,
+                    chance: 100,
+                    gain: 1.0,
+                    pan: 0.0,
+                }],
+                length: 1000,
+                beat: 0.0,
+            })));
+            remote.send(Command::CountIn {
+                beats: 4,
+                every: 100,
+                bar: 4,
+            });
+            let found: Vec<usize> = run(&mut engine, 2500, block)
+                .iter()
+                .enumerate()
+                .filter(|(_, sample)| **sample > 0.1)
+                .map(|(frame, _)| frame)
+                .collect();
+            assert_eq!(found, [400, 1400, 2400], "{block}");
         }
     }
 
@@ -1518,6 +1600,21 @@ mod tests {
         assert!(due);
         assert_eq!(wait, 333);
         assert_eq!(repeat.due(2001), (false, 332));
+    }
+
+    #[test]
+    fn with_no_dynamics_a_soft_hit_is_as_loud_as_a_hard_one() {
+        for (dynamics, soft) in [(1.0, 0.25), (0.0, 0.5)] {
+            let flat = pad(100, PadMode::OneShot, None).map(|pad| KitPad { dynamics, ..pad });
+            let (mut remote, mut engine) = with(vec![flat]);
+            remote.send(Command::Hit {
+                pad: 0,
+                velocity: 64,
+                tune: 0,
+            });
+            let sound = run(&mut engine, 10, 10);
+            assert!((sound[5] - soft).abs() < 0.01, "{dynamics}: {}", sound[5]);
+        }
     }
 
     #[test]

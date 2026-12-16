@@ -1,7 +1,7 @@
-//! Typing words: searching the sounds, and naming a sound or the project.
+//! Typing words: searching the sounds, and naming a sound, a sequence or the project.
 
 use super::App;
-use crate::project::model::SoundId;
+use crate::project::model::{SequenceId, SoundId};
 
 /// What the typed words go into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +12,8 @@ pub enum Field {
     Sound(SoundId),
     /// A new name for the project.
     Project,
+    /// A new name for a sequence.
+    Sequence(SequenceId),
 }
 
 /// A key pressed while words are being typed.
@@ -47,6 +49,12 @@ impl App {
                 .get(&id)
                 .map_or_else(String::new, |sound| sound.name.clone()),
             Field::Project => self.project.name.clone(),
+            Field::Sequence(id) => self
+                .project
+                .sequences
+                .iter()
+                .find(|one| one.id == id)
+                .map_or_else(String::new, |one| one.name.clone()),
         };
         self.text = Some((field, now));
         self.changed = true;
@@ -93,7 +101,7 @@ impl App {
         let words = words.trim().to_owned();
         match field {
             Field::Search => self.search = words,
-            Field::Sound(_) | Field::Project if words.is_empty() => {}
+            Field::Sound(_) | Field::Project | Field::Sequence(_) if words.is_empty() => {}
             Field::Sound(id) => {
                 self.edit("rename", |project, _| {
                     if let Some(sound) = project.sounds.get_mut(&id) {
@@ -102,6 +110,13 @@ impl App {
                 });
             }
             Field::Project => self.rename_project(&words),
+            Field::Sequence(id) => {
+                self.edit("rename", |project, _| {
+                    if let Some(one) = project.sequences.iter_mut().find(|one| one.id == id) {
+                        one.name = words;
+                    }
+                });
+            }
         }
     }
 }

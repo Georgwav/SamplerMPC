@@ -8,9 +8,7 @@ use crate::screen::os::{Grid, GridTool, Keys};
 
 /// Keys of the piano roll the grid shows at once.
 pub(super) const KEYS: i8 = 16;
-const NOTE_NAMES: [&str; 12] = [
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-];
+use crate::media::tempo::NOTES as NOTE_NAMES;
 /// The lowest and highest note the piano roll can show, from the sound itself.
 const LOWEST: i32 = -36;
 const HIGHEST: i32 = 36;
@@ -124,7 +122,14 @@ impl App {
             if let Some(row) = row {
                 let here = &mut hits[row][step - from];
                 if level >= *here {
-                    late[row][step - from] = (event.tick % cell) as f32 / cell as f32;
+                    // Swing plays every second sixteenth later; it shows that way too.
+                    let swung = if cell == STEP && (event.tick / STEP) % 2 == 1 {
+                        ((sequence.swing - 0.5) * 2.0) as f32
+                    } else {
+                        0.0
+                    };
+                    late[row][step - from] =
+                        ((event.tick % cell) as f32 / cell as f32 + swung).min(1.0);
                     marks[row][step - from] = (f32::from(event.chance) / 100.0, event.ratchet);
                     if self.os_notes.is_some() {
                         lengths[row][step - from] = event.length as f32 / cell as f32;
@@ -156,6 +161,7 @@ impl App {
             marks,
             lengths,
             lane_kind,
+            swing: sequence.swing,
         }
     }
 
@@ -212,6 +218,12 @@ impl App {
                 self.say(format!("The grid and recording snap to {name}"));
             }
             Spot::Tool(tool) => self.grid_tool(tool),
+            Spot::SwingBy(by) => {
+                let swing = ((self.sequence().swing * 100.0).round() + f64::from(by) * 2.0)
+                    .clamp(50.0, 75.0)
+                    / 100.0;
+                self.edit_sequence("swing", |one| one.swing = swing);
+            }
             Spot::Page(by) => {
                 let total = (self.sequence().ticks() / self.cell_ticks()).max(1) as i32;
                 let per = self.per_page() as i32;
@@ -391,7 +403,7 @@ impl App {
     }
 
     /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
-    fn grid_tool(&mut self, tool: GridTool) {
+    pub(in crate::app) fn grid_tool(&mut self, tool: GridTool) {
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
         let (cell, snap) = (self.cell_ticks(), self.grid);
         let ticks = self.sequence().ticks().max(1);

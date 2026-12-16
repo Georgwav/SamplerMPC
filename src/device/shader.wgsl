@@ -32,13 +32,18 @@ struct Surface {
   @location(2) uv: vec2f,
   @location(3) local: vec3f,
   @location(4) @interpolate(flat) ids: u32,
+  /// How open the studio is to this point: 1 out in the open, less down in gaps and wells.
+  @location(5) open: f32,
 }
 
 @vertex fn device_vertex(@location(0) position: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,
-                         @builtin(instance_index) ids: u32) -> Surface {
+                         @location(3) occlusion: f32, @builtin(instance_index) ids: u32) -> Surface {
   let world = parts[ids >> 8u].world * vec4f(position, 1.0);
   let turned = (parts[ids >> 8u].world * vec4f(normal, 0.0)).xyz;
-  return Surface(scene.view * world, world.xyz, turned, uv, position, ids);
+  // Only on faces that do not look up: flat tops are spanned by long triangles, which would smear
+  // the bake, while sides and walls go down into the gaps where the shade belongs.
+  let side = 1.0 - smoothstep(0.5, 0.85, normal.y);
+  return Surface(scene.view * world, world.xyz, turned, uv, position, ids, mix(1.0, occlusion, OCCLUSION * side));
 }
 
 @vertex fn shadow_vertex(@location(0) position: vec3f, @builtin(instance_index) ids: u32) -> @builtin(position) vec4f {
@@ -48,7 +53,7 @@ struct Surface {
 @vertex fn table_vertex(@builtin(vertex_index) index: u32) -> Surface {
   let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0 - 1.0;
   let world = vec3f(corner.x * 4.0, 0.0, -corner.y * 4.0);
-  return Surface(scene.view * vec4f(world, 1.0), world, vec3f(0.0, 1.0, 0.0), world.xz, world, 0u);
+  return Surface(scene.view * vec4f(world, 1.0), world, vec3f(0.0, 1.0, 0.0), world.xz, world, 0u, 1.0);
 }
 
 fn hash3(p: vec3f) -> vec3f {
@@ -87,8 +92,9 @@ fn covered(at: f32, half: f32, spread: f32) -> f32 {
   return 0.5 * (tanh(clamp((at + half) * k, -9.0, 9.0)) - tanh(clamp((at - half) * k, -9.0, 9.0)));
 }
 
-const ROOM = vec3f(0.36, 0.362, 0.37);
+const ROOM = vec3f(ROOM_TONE, ROOM_TONE * 1.005, ROOM_TONE * 1.028);
 const FLOOR = vec3f(0.87, 0.86, 0.83);
+const FILL = vec3f(0.36, 0.362, 0.37);
 
 /// The studio as seen along a ray, blurred by how rough the surface is.
 fn studio(origin: vec3f, ray: vec3f, blur: f32) -> vec3f {
@@ -110,14 +116,15 @@ fn studio(origin: vec3f, ray: vec3f, blur: f32) -> vec3f {
 fn ambient(n: vec3f) -> vec3f {
   let lamps = dot(scene.soft[0], vec4f(1.0, n)) + dot(scene.soft[1], vec4f(n.x * n.y, n.y * n.z, 3.0 * n.z * n.z - 1.0, n.x * n.z))
     + scene.soft[2].x * (n.x * n.x - n.y * n.y);
-  return mix(ROOM, FLOOR, 0.5 - 0.5 * n.y) + max(lamps, 0.0);
+  // The walls' light, kept brighter than they look in a reflection: they bounce the lamps.
+  return mix(FILL, FLOOR, 0.5 - 0.5 * n.y) + max(lamps, 0.0);
 }
 
 fn sunlight(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
   let at = scene.light * vec4f(world + normal * 0.0005, 1.0);
   let uv = at.xy * vec2f(0.5, -0.5) + 0.5;
   if (any(abs(at.xy) > vec2f(0.99))) { return 1.0; }
-  let turn = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) * 2.0 * PI;
+  let turn = (fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) + scene.eye.w * 0.618034) * 2.0 * PI;
   var lit = 0.0;
   for (var index = 0; index < 12; index++) {
     let angle = f32(index) * 2.39996323 + turn;
@@ -173,8 +180,13 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
   var color = material.color;
   var metal = material.metal;
   if (material.kind == 1.0) {
-    let glass = shade(in.world, normal, vec3f(0.0), 0.0, 0.25, 0.15, 1.0, in.clip.xy);
-    return vec4f(screen.rgb * 1.15 + glass * 0.5, 0.0);
+    // A black panel under coated glass: the glass only shows the studio where it catches it,
+    // most at a glancing angle, sharp enough that the lamps read as streaks.
+    let view = normalize(scene.eye.xyz - in.world);
+    let facing = clamp(dot(normal, view), 0.0, 1.0);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+    let mirror = studio(in.world, reflect(-view, normal), 0.004) * fresnel * SCREEN_GLASS;
+    return vec4f(screen.rgb * 1.15 * (1.0 - fresnel) + mirror, 0.0);
   }
   if (material.kind == 2.0) {
     if (cut < 0.02) { discard; }
@@ -190,7 +202,7 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
     normal = normalize(normal + grain * GRAIN_STRENGTH * fine);
     rough = clamp(rough + grain.x * GRAIN_JITTER * fine, 0.05, 1.0);
   }
-  var light = shade(in.world, normal, color, metal, rough, material.coat, 1.0, in.clip.xy);
+  var light = shade(in.world, normal, color, metal, rough, material.coat, in.open, in.clip.xy);
   var glow = part.glow.rgb * part.glow.a;
   if (part.ring.w > 0.0) {
     let away = in.local.xz - part.ring.xy;
@@ -238,5 +250,8 @@ fn pits(p: vec2f, share: f32) -> f32 {
   let local = (scene.device * vec4f(in.world, 1.0)).xyz;
   let outside = length(max(abs(local) - scene.half_size.xyz, vec3f(0.0)));
   let open = 1.0 - 0.6 * exp(-outside / 0.007) - 0.14 * exp(-outside / 0.05);
-  return vec4f(shade(in.world, vec3f(0.0, 1.0, 0.0), color, 0.0, TABLE_ROUGHNESS, 0.0, open, in.clip.xy), 0.0);
+  // The lamps make a pool of light round the device; the table falls off into the room past it.
+  let reach = length(local.xz) / POOL_SIZE;
+  let pool = mix(POOL_EDGE, 1.0, exp(-reach * reach));
+  return vec4f(pool * shade(in.world, vec3f(0.0, 1.0, 0.0), color, 0.0, TABLE_ROUGHNESS, 0.0, open, in.clip.xy), 0.0);
 }

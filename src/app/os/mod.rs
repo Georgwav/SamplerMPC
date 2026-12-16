@@ -10,6 +10,7 @@ mod project;
 mod record;
 mod sample;
 mod shelf;
+mod song;
 mod sounds;
 
 pub(super) use export::ExportChoice;
@@ -58,6 +59,8 @@ impl App {
 
     pub fn close_os(&mut self) {
         self.os = None;
+        // The BPM being typed is on the screen that just closed.
+        self.typing_tempo = None;
         self.os_pointer = None;
         self.changed = true;
     }
@@ -78,8 +81,38 @@ impl App {
         let grid = self.os_grid(&sequence);
         let first = self.bank * PADS_PER_BANK;
         let pads = self.pads().to_vec();
+        let chosen_pad = self.pad().cloned().unwrap_or_default();
+        let chosen_name = self.name();
         let cells = (first..first + PADS_PER_BANK)
             .map(|index| {
+                let key = index - first;
+                // Notes and 16 Levels: every pad plays the selected sound, its own way.
+                let plays = match self.scale {
+                    Some(scale) => Some((crate::app::note_name(self.pad_note(scale, key)), None)),
+                    None if self.levels => {
+                        let velocity = crate::app::level_velocity(key);
+                        Some((
+                            format!("Level {velocity}"),
+                            Some(f32::from(velocity) / 127.0),
+                        ))
+                    }
+                    None => None,
+                };
+                if let Some((plays, level)) = plays {
+                    return PadCell {
+                        name: chosen_name.clone(),
+                        color: chosen_pad.color,
+                        used: !chosen_pad.layers.is_empty(),
+                        mute: chosen_pad.mute,
+                        lit: if self.held.contains_key(&key) {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                        plays: Some(plays),
+                        level,
+                    };
+                }
                 let pad = pads.get(index).cloned().unwrap_or_default();
                 let name = pad
                     .layers
@@ -95,6 +128,8 @@ impl App {
                     used: !pad.layers.is_empty(),
                     mute: pad.mute,
                     lit,
+                    plays: None,
+                    level: None,
                 }
             })
             .collect();
@@ -152,6 +187,10 @@ impl App {
                 meter: sequence.meter,
                 swing: sequence.swing,
                 seconds: sequence.seconds(),
+                naming: match self.typing() {
+                    Some((crate::app::Field::Sequence(_), words)) => Some(words.to_owned()),
+                    _ => None,
+                },
             },
             tracks: sequence
                 .tracks
@@ -168,6 +207,15 @@ impl App {
             pads: cells,
             pad: (self.selection.pad / PADS_PER_BANK == self.bank)
                 .then_some(self.selection.pad % PADS_PER_BANK),
+            repeat: self.repeat.map(|repeat| {
+                let rate = crate::app::REPEATS[repeat].0.replace(" triplet", "T");
+                if self.latch {
+                    format!("{rate} kept")
+                } else {
+                    rate
+                }
+            }),
+            full: self.full,
             banks: std::array::from_fn(|bank| {
                 self.pads()
                     .iter()
@@ -215,6 +263,11 @@ impl App {
             } else {
                 Default::default()
             },
+            song: if tab == Tab::Song {
+                self.os_song()
+            } else {
+                Default::default()
+            },
             export: self.os_export(),
             project: self.os_project(),
             project_name: self.project.name.clone(),
@@ -238,7 +291,7 @@ impl App {
         // A press anywhere else keeps what was typed, as a field does.
         let typing_here = matches!(
             hit.spot,
-            Spot::Search | Spot::Rename | Spot::Project(ProjectSpot::Name)
+            Spot::Search | Spot::Rename | Spot::RenameSequence | Spot::Project(ProjectSpot::Name)
         );
         if self.text.is_some() && !typing_here {
             self.finish_typing();
@@ -305,6 +358,7 @@ impl App {
             // Each tab answers its own.
             _ => {
                 let _ = self.main_press(hit)
+                    || self.song_press(hit)
                     || self.grid_press(hit, (x, y))
                     || self.sample_press(hit, x)
                     || self.record_press(hit);
@@ -328,8 +382,8 @@ impl App {
         match hit.spot {
             Spot::Tempo => {
                 let tempo = self.os_from + f64::from(by.0 - by.1) * 0.2;
-                let tempo = (tempo.clamp(40.0, 240.0) * 2.0).round() / 2.0;
-                self.edit_sequence("tempo", |one| one.tempo = tempo);
+                let tempo = (tempo * 2.0).round() / 2.0;
+                self.set_tempo(tempo);
             }
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             _ => {
@@ -453,6 +507,91 @@ mod tests {
             app.press(Key::Repeat);
         }
         assert!(!app.latch && app.latched.is_empty());
+    }
+
+    #[test]
+    fn the_pads_say_what_they_play_with_notes_or_levels_on() {
+        use crate::app::Key;
+        let mut app = app();
+        assert!(app.os_view().pads.iter().all(|pad| pad.plays.is_none()));
+        app.press(Key::Notes);
+        let pads = app.os_view().pads;
+        // Minor from C: the first pad is the sound as recorded, the eighth an octave up.
+        assert_eq!(pads[0].plays.as_deref(), Some("C3"));
+        assert_eq!(pads[2].plays.as_deref(), Some("D#3"));
+        assert_eq!(pads[7].plays.as_deref(), Some("C4"));
+        app.press(Key::Levels);
+        let pads = app.os_view().pads;
+        assert_eq!(pads[0].plays.as_deref(), Some("Level 7"));
+        assert_eq!(pads[15].level, Some(1.0));
+        app.press(Key::Repeat);
+        assert_eq!(app.os_view().repeat.as_deref(), Some("1/16"));
+    }
+
+    #[test]
+    fn layers_split_soft_to_hard_without_gaps() {
+        use crate::app::pages::PAD_PAGES;
+        use crate::project::model::{Layer, Origin, Sound, SoundId};
+        let mut app = app();
+        let sound = Sound {
+            name: String::new(),
+            file: String::new(),
+            frames: 100,
+            rate: 48_000,
+            bpm: None,
+            key: None,
+            origin: Origin::File,
+        };
+        app.select(40);
+        app.edit_pad("test", |pad| {
+            pad.layers = vec![Layer::whole(SoundId(99), &sound); 3];
+        });
+        // All play together until split.
+        let card = &app.os_cards()[5];
+        assert_eq!(card.ranges, [(1, 127); 3]);
+        app.os = Some(Tab::Program);
+        app.set_card(5, 3, 1.0);
+        let ranges = app.os_cards()[5].ranges.clone();
+        assert_eq!(ranges, [(1, 42), (43, 84), (85, 127)]);
+        // Moving where the second starts moves where the first ends.
+        app.selection.layer = 1;
+        app.set_pad_dial_at(PAD_PAGES.len() - 1, 1, 60.0 / 126.0);
+        let ranges = app.os_cards()[5].ranges.clone();
+        assert_eq!(ranges[0], (1, 60));
+        assert_eq!(ranges[1], (61, 84));
+        // Clicking a band picks its layer.
+        let band = find_on(&mut app, Tab::Program, |spot| {
+            *spot
+                == Spot::Choose {
+                    card: 5,
+                    index: 0,
+                    pick: 2,
+                }
+        });
+        app.os_press(band, middle(band));
+        assert_eq!(app.selection.layer, 2);
+    }
+
+    #[test]
+    fn the_octave_moves_every_pad_and_its_name() {
+        let mut app = app();
+        app.press(crate::app::Key::Notes);
+        app.set_card(crate::app::pages::PAD_PAGES.len(), 4, 1.0);
+        assert_eq!(app.octave, 2);
+        assert_eq!(app.os_view().pads[0].plays.as_deref(), Some("C5"));
+        assert_eq!(app.pad_note(0, 0), 24);
+    }
+
+    #[test]
+    fn dynamics_is_set_on_the_shape_card() {
+        let mut app = app();
+        app.select(0);
+        if app.selection.layer_of(&app.project).is_none() {
+            return;
+        }
+        app.set_card(1, 3, 0.0);
+        assert_eq!(app.pad().map(|pad| pad.dynamics), Some(0.0));
+        assert_eq!(app.os_cards()[1].controls[3].value, "Off");
     }
 
     #[test]
@@ -663,6 +802,7 @@ mod tests {
         for tab in [
             Tab::Main,
             Tab::Grid,
+            Tab::Song,
             Tab::Sample,
             Tab::Program,
             Tab::Mixer,
@@ -868,5 +1008,89 @@ mod tests {
         let view = app.os_view();
         assert_eq!(view.grid.lane_kind, 2);
         assert_eq!(view.grid.marks[0][0].1, 4);
+    }
+
+    #[test]
+    fn play_while_armed_counts_in_before_it_records() {
+        let mut app = app();
+        app.press(Key::Record);
+        assert_eq!(app.recording, Recording::Armed);
+        app.press(Key::Play);
+        assert_eq!(app.recording, Recording::On);
+        assert!(app.counting_in());
+        assert!(app.record_progress().unwrap().1.starts_with("Count-in"));
+        let before = app.sequence().tracks[0].events.len();
+        hit(&mut app, 3, 0);
+        assert_eq!(app.sequence().tracks[0].events.len(), before);
+    }
+
+    #[test]
+    fn a_sequence_is_renamed_copied_and_deleted_from_the_main_tab() {
+        let mut app = app();
+        let delete = |app: &mut App| {
+            app.open_os();
+            app.os = Some(Tab::Main);
+            let (_, hits) = draw(&app.os_view(), (1080, 800), 1.0);
+            hits.into_iter()
+                .find(|hit| hit.spot == Spot::DeleteSequence)
+        };
+        // One sequence can't be deleted.
+        assert!(delete(&mut app).is_none());
+        let rename = find_on(&mut app, Tab::Main, |spot| *spot == Spot::RenameSequence);
+        app.os_press(rename, middle(rename));
+        assert!(app.os_view().sequence.naming.is_some());
+        for _ in 0..20 {
+            app.type_text(crate::app::TextKey::Erase);
+        }
+        app.type_text(crate::app::TextKey::Text("Verse".into()));
+        app.type_text(crate::app::TextKey::Done);
+        assert_eq!(app.sequence().name, "Verse");
+        let copy = find_on(&mut app, Tab::Main, |spot| *spot == Spot::CopySequence);
+        app.os_press(copy, middle(copy));
+        assert_eq!(app.project.sequences.len(), 2);
+        assert_eq!(app.sequence().name, "Verse copy");
+        assert_eq!(
+            app.sequence().tracks[0].events,
+            app.project.sequences[0].tracks[0].events
+        );
+        app.project.song = vec![crate::project::model::SongStep {
+            sequence: app.sequence().id,
+            repeats: 2,
+        }];
+        app.show_sequence(0);
+        let delete = delete(&mut app).expect("two can lose one");
+        app.os_press(delete, middle(delete));
+        assert_eq!(app.project.sequences.len(), 1);
+        assert_eq!(app.sequence().name, "Verse copy");
+        assert!(app.project.song.is_empty() || app.project.song[0].sequence == app.sequence().id);
+        app.undo(true);
+        assert_eq!(app.project.sequences.len(), 2);
+    }
+
+    #[test]
+    fn swing_is_set_on_the_grid_and_off_beats_lean_with_it() {
+        let mut app = app();
+        app.sequence_mut_for_test().swing = 0.5;
+        app.sequence_mut_for_test().tracks[0].events = vec![crate::project::model::Event {
+            tick: STEP,
+            pad: 0,
+            velocity: 100,
+            tune: 0,
+            length: STEP,
+            chance: 100,
+            ratchet: 1,
+        }];
+        let more = find_on(&mut app, Tab::Grid, |spot| *spot == Spot::SwingBy(1));
+        for _ in 0..4 {
+            app.os_press(more, middle(more));
+        }
+        assert!((app.sequence().swing - 0.58).abs() < 1e-9);
+        let sequence = app.sequence().clone();
+        let grid = app.os_grid(&sequence);
+        assert!((grid.late[0][1] - 0.16).abs() < 1e-4, "{}", grid.late[0][1]);
+        // Straight has no key to go lower.
+        app.sequence_mut_for_test().swing = 0.5;
+        let (_, hits) = draw(&app.os_view(), (1270, 600), 1.2);
+        assert!(!hits.iter().any(|hit| hit.spot == Spot::SwingBy(-1)));
     }
 }

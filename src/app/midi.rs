@@ -15,12 +15,18 @@ use crate::audio::midi::{self, Message, Order, Out, Target, Tempo, route};
 use crate::project::model::PPQ;
 use crate::project::store;
 
+/// What a MIDI key held down is known by, apart from the pads and the piano roll.
+const MIDI_KEYS: usize = 2000;
+
 /// The device's knobs a controller can turn, in the order they are learned:
 /// the three above the screen, then VOLUME.
 const LEARNED: usize = 4;
 
 /// The tempo is written no more often than this while it follows a clock.
 const FOLLOW_EVERY: Duration = Duration::from_millis(100);
+
+/// A note heard this soon after MIDI OUT sent it is MIDI OUT's own, come back.
+const ECHO: Duration = Duration::from_millis(30);
 
 /// What is kept of MIDI between runs.
 #[derive(Default, Serialize, Deserialize)]
@@ -56,7 +62,11 @@ impl Saved {
         }
         if let Ok(text) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::create_dir_all(store::support());
-            let _ = std::fs::write(Self::path(), text);
+            // Written beside and swapped in, so a crash never leaves half a file.
+            let part = Self::path().with_extension("part");
+            if std::fs::write(&part, text).is_ok() {
+                let _ = std::fs::rename(part, Self::path());
+            }
         }
     }
 
@@ -88,6 +98,8 @@ pub struct Link {
     started: bool,
     /// The notes each pad held by hand has sent.
     held: HashMap<u8, Vec<u8>>,
+    /// When MIDI OUT last sent each note, to know it if a loop sends it straight back.
+    sent: HashMap<u8, Instant>,
 }
 
 impl App {
@@ -150,15 +162,40 @@ impl App {
     /// One message from MIDI IN, which arrived `at`.
     fn heard(&mut self, at: Instant, message: Message) {
         match message {
-            Message::Note((on, note, velocity)) => {
-                if let Some(pad) = midi::pad(note) {
+            // MIDI OUT to a port that loops back (such as the IAC bus) would otherwise
+            // play each note again, forever.
+            Message::Note((_, note, _))
+                if self
+                    .link
+                    .saved
+                    .out
+                    .as_deref()
+                    .is_some_and(|out| !out.is_empty())
+                    && self
+                        .link
+                        .sent
+                        .get(&note)
+                        .is_some_and(|sent| at.saturating_duration_since(*sent) < ECHO) => {}
+            // Pads 36 to 51 play the pads, unless Notes is on: then, as every other key,
+            // they play the selected pad at that pitch, with 60 the sound as recorded.
+            Message::Note((on, note, velocity)) => match midi::pad(note) {
+                Some(pad) if self.scale.is_none() => {
                     if on {
                         self.press_pad(pad, velocity);
                     } else {
                         self.release_pad(pad);
                     }
                 }
-            }
+                _ => {
+                    let key = MIDI_KEYS + usize::from(note);
+                    if on {
+                        let velocity = if self.full { 127 } else { velocity };
+                        self.play_tune(key, note as i8 - 60, velocity);
+                    } else {
+                        self.release_pad(key);
+                    }
+                }
+            },
             Message::Control(channel, number, value) => self.controlled(channel, number, value),
             _ if !self.link.saved.follow => {}
             Message::Clock => {
@@ -223,7 +260,10 @@ impl App {
                 .is_none_or(|wrote| now - wrote >= FOLLOW_EVERY)
         {
             self.link.wrote = Some(now);
-            self.edit_sequence("tempo", |one| one.tempo = tempo);
+            // The clock's tempo is not an edit: it would fill undo ten times a second.
+            self.project.sequences[self.selection.sequence].tempo = tempo;
+            self.sync();
+            self.touched();
         }
     }
 
@@ -292,17 +332,37 @@ impl App {
                 // Hits of the sequence sound a sixteenth; pads held by hand until let go.
                 let sixteenth = 15.0 / self.sequence().tempo.max(1.0);
                 if live {
-                    self.link.held.entry(pad).or_default().push(note);
+                    // Note repeat hits a held pad again and again: its note is held once.
+                    let held = self.link.held.entry(pad).or_default();
+                    if !held.contains(&note) {
+                        held.push(note);
+                    }
                 }
+                self.link.sent.insert(note, Instant::now());
                 out.send(Order::Note {
                     note,
                     velocity,
                     gate: (!live).then(|| Duration::from_secs_f64(sixteenth)),
                 });
             }
-            Report::Release { pad, .. } => {
-                for note in self.link.held.remove(&pad).unwrap_or_default() {
-                    out.send(Order::Release(note));
+            // One note of a chord let go stops only that note.
+            Report::Release { pad, tune, .. } => {
+                let Some(held) = self.link.held.get_mut(&pad) else {
+                    return;
+                };
+                let note = midi::pad_note(pad, tune);
+                held.retain(|one| {
+                    let stops = Some(*one) == note;
+                    if stops {
+                        out.send(Order::Release(*one));
+                    }
+                    !stops
+                });
+                if held.is_empty() {
+                    self.link.held.remove(&pad);
+                }
+                if let Some(note) = note {
+                    self.link.sent.insert(note, Instant::now());
                 }
             }
         }
@@ -312,7 +372,10 @@ impl App {
     pub(super) fn midi_port(&mut self, port: &str) {
         match port {
             "midi-in" => match self.midi.clone() {
-                None => self.say("MIDI IN  nothing plugged in"),
+                None => {
+                    self.link.learning = None;
+                    self.say("MIDI IN  nothing plugged in");
+                }
                 Some(names) if self.link.learning.is_some() => {
                     self.link.learning = None;
                     self.say(format!("MIDI IN  {names}"));
@@ -356,6 +419,11 @@ impl App {
         });
     }
 
+    /// True while SYNC follows a clock that is running, so the tempo is the clock's.
+    pub(super) fn following_clock(&self) -> bool {
+        self.link.saved.follow && self.link.tempo.bpm().is_some()
+    }
+
     fn sync_words(&self) -> String {
         if !self.link.saved.follow {
             let out = if self.link.out.is_some() {
@@ -392,6 +460,30 @@ mod tests {
         let wake: crate::app::worker::Wake = Arc::new(|| {});
         let (remote, engine) = engine(48_000);
         (App::new(&home, Some(remote), 48_000, &wake), engine)
+    }
+
+    #[test]
+    fn a_keyboard_plays_the_selected_pad_at_its_pitch() {
+        let (mut app, _) = app();
+        let now = Instant::now();
+        // Outside the pads' notes: the selected pad, middle C as recorded.
+        app.heard(now, Message::Note((true, 64, 100)));
+        assert_eq!(
+            app.held.get(&(MIDI_KEYS + 64)),
+            Some(&(app.selection.pad, vec![4]))
+        );
+        app.heard(now, Message::Note((false, 64, 0)));
+        assert!(app.held.is_empty());
+        // The pads' notes play pads, until Notes is on.
+        app.heard(now, Message::Note((true, 37, 100)));
+        assert!(app.held.contains_key(&1));
+        app.heard(now, Message::Note((false, 37, 0)));
+        app.press(crate::app::Key::Notes);
+        app.heard(now, Message::Note((true, 48, 100)));
+        assert_eq!(
+            app.held.get(&(MIDI_KEYS + 48)).map(|held| held.1[0]),
+            Some(-12)
+        );
     }
 
     #[test]
@@ -447,6 +539,34 @@ mod tests {
         app.heard(start, Message::Stop);
         engine.process(&mut [[0.0; 2]; 64]);
         assert!(!app.playing());
+    }
+
+    #[test]
+    fn learning_ends_when_nothing_is_plugged_in() {
+        let (mut app, _) = app();
+        app.midi = Some("Knobs".into());
+        app.midi_port("midi-in");
+        assert_eq!(app.link.learning, Some(0));
+        app.midi = None;
+        app.midi_port("midi-in");
+        assert_eq!(app.link.learning, None);
+    }
+
+    #[test]
+    fn a_followed_clock_leaves_undo_alone_and_wins_over_a_typed_tempo() {
+        let (mut app, _) = app();
+        app.midi_port("sync");
+        let undo = app.past.len();
+        let start = Instant::now();
+        let pulse = Duration::from_secs_f64(60.0 / 100.0 / 24.0);
+        for at in 0..48 {
+            app.heard(start + pulse * at, Message::Clock);
+        }
+        app.follow_clock();
+        assert!((app.sequence().tempo - 100.0).abs() < 0.5);
+        assert_eq!(app.past.len(), undo);
+        app.set_tempo(150.0);
+        assert!((app.sequence().tempo - 100.0).abs() < 0.5);
     }
 
     #[test]

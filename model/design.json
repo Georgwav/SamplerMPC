@@ -42,6 +42,86 @@
       "warm": "#FFD9A8"
     }
   },
+  "system": {
+    "$comment": "The device's visual language: what a cap, a light colour, a legend and a place on the face mean. One meaning each, so a person learns the device by looking. device.py builds from it and the app lights from it.",
+    "caps": {
+      "$comment": "What a control is made of says what kind of control it is.",
+      "pad": "white pad: plays a sound",
+      "key": "grey key: a function",
+      "accent": "orange key: RECORD only, the one key that writes",
+      "metal": "metal plate: a continuous level (fader, meter)",
+      "knob": "white round knob: shapes the sound, or picks (SELECT, with a push dish)",
+      "setting": "orange ridge knob on the front wall: a setting of the device itself",
+      "trim": "black knob on the back: input trim",
+      "orange": "on the top face orange means only RECORD and the SHIFT layer; the walls keep it as the brand edge"
+    },
+    "light": {
+      "$comment": "A key's light colour says what it is doing; every key light is the same slim bar above its name. Round dots are only pads (in the pad's own colour) and level scales. Values name a color.glow colour.",
+      "roles": {
+        "here": "white",
+        "time": "green",
+        "pads": "navy",
+        "write": "red"
+      },
+      "meaning": {
+        "here": "where you are or what you hold: the screen showing, SHIFT, COPY waiting for a pad",
+        "time": "time runs: PLAY, METRONOME, SNAP, REPEAT",
+        "pads": "the pads play differently: BANK, NOTES, FX PADS, ALWAYS HARD, SOFT TO HARD, MUTE",
+        "write": "recording or removing: RECORD, OVERDUB, KNOB REC, ERASE"
+      },
+      "ring": "warm",
+      "keys": {
+        "led-sounds": "here",
+        "led-sample": "here",
+        "led-chop": "here",
+        "led-pad": "here",
+        "led-steps": "here",
+        "led-mix": "here",
+        "led-song": "here",
+        "led-shift": "here",
+        "led-copy": "here",
+        "led-play": "time",
+        "led-click": "time",
+        "led-tc": "time",
+        "led-repeat": "time",
+        "led-bank": "pads",
+        "led-notes": "pads",
+        "led-fx": "pads",
+        "led-full": "pads",
+        "led-levels": "pads",
+        "led-mute": "pads",
+        "led-record": "write",
+        "led-overdub": "write",
+        "led-auto": "write",
+        "led-erase": "write"
+      }
+    },
+    "legend": {
+      "$comment": "One face (Inter, Blender's built-in text face), upper case, three sizes (cm). The name sits in the same place on every key of a size; what SHIFT does sits right under it in SHIFT's orange. A long name wraps to two lines and never shrinks below name.",
+      "font": "Inter",
+      "name": 0.28,
+      "second": 0.21,
+      "plate": 0.2,
+      "lineGap": 1.15
+    },
+    "icons": {
+      "$comment": "Glyphs only where they are universal: the transport. Everything else is a word.",
+      "record": "ring",
+      "overdub": "ring and plus",
+      "stop": "square",
+      "play": "triangle"
+    },
+    "groups": {
+      "$comment": "Left column, top to bottom: each job in one place.",
+      "left": [
+        "volume",
+        "undo / redo",
+        "screens: sounds sample chop pad steps mix song + next seq",
+        "this pad: pad level, copy, mute, erase",
+        "shift"
+      ]
+    }
+  },
   "os": {
     "$comment": "The screen's own small OS: monochrome, dot-matrix headings, one red accent, in light and dark. The screen takes the pads' and values' colours from its own theme (accent for red, then navy, green, white), so each reads on its background: text at least 4.5:1, marks at least 3:1.",
     "light": {
@@ -76,6 +156,17 @@
       "small": 6,
       "medium": 14,
       "large": 22
+    },
+    "size": {
+      "$comment": "The screen's type scale in points: every word is drawn at one of these steps, the nearest to what a page asks for. text: caption, small, body, title, heading; value: the dot-matrix numbers, small, medium, large. Anything bigger than the last step is a display size and is left as asked.",
+      "text": [11.5, 13, 15, 20, 26],
+      "value": [15, 22, 32],
+      "key": {
+        "$comment": "Heights of keys in points: small inside a strip or a card, medium for every ordinary key, large for the top bar and a page's main action.",
+        "small": 24,
+        "medium": 36,
+        "large": 42
+      }
     }
   },
   "print": {
@@ -120,6 +211,7 @@
     "engrave": 0.08,
     "engraveLip": 0.03,
     "engraveBold": 0.03,
+    "rimMark": 0.26,
     "signature": {
       "$comment": "The maker's signature, engraved left of the SAMPLER MPC logo with its baseline on the logo's. The image is drawn once and kept in device/signature.png; baseline is where the name sits, from the image's top.",
       "image": "signature.png",
@@ -209,7 +301,7 @@
         "corner": 0.22,
         "depth": 0.05
       },
-      "labelSize": 0.15,
+      "labelSize": 0.19,
       "labelUp": 0.4,
       "portDown": 0.17
     },
@@ -271,8 +363,8 @@
       "sweep": 240,
       "knobShift": -0.5,
       "nameFrom": 0.8,
-      "nameSize": 0.14,
-      "endsSize": 0.085
+      "nameSize": 0.18,
+      "endsSize": 0.11
     },
     "speaker": {
       "$comment": "The speaker at the left end of the front wall: a pill of drilled holes, largest in the middle, finer towards the ends. cm, x in grid steps.",
@@ -286,6 +378,10 @@
   "material": {
     "cap": {
       "roughness": 0.55
+    },
+    "foot": {
+      "$comment": "Soft rubber feet: a dull sheen, not flat black.",
+      "roughness": 0.62
     },
     "frame": {
       "$comment": "Bead-blasted anodised aluminium: a satin sheen that shows the studio's soft lights as gradients, with a fine even sparkle of grain.",
@@ -312,7 +408,9 @@
     },
     "glass": {
       "roughness": 0.35,
-      "coat": 0.15
+      "coat": 0.15,
+      "$comment": "The screen's cover glass: reflection is how strongly it mirrors the studio (by Fresnel, so mostly at glancing angles); the panel under it stays black.",
+      "reflection": 0.6
     },
     "table": {
       "$comment": "Poured concrete, painted by the shader: tile is how many metres before the pattern repeats; tone its mean grey; clouds and mottle how strongly the large and middle patches show. Kept quiet, so it reads as stone at low angles rather than rippling.",
@@ -321,6 +419,12 @@
       "tone": 0.6,
       "clouds": 0.09,
       "mottle": 0.08
+    },
+    "occlusion": {
+      "$comment": "Contact shade baked into the model's vertices: how dark the gaps between caps, the wells round knobs and the sockets get. distance: how far round a point is looked at for something blocking the studio, m; strength: how much of the bake the app shows, 0 to 1.",
+      "distance": 0.012,
+      "samples": 256,
+      "strength": 0.85
     },
     "satin": {
       "roughness": 0.42,
@@ -395,8 +499,15 @@
       }
     ],
     "environmentIntensity": 1.0,
-    "exposure": 0.82,
-    "keyLight": 1.4,
-    "fillLight": 0.15
+    "exposure": 0.87,
+    "keyLight": 1.8,
+    "fillLight": 0.15,
+    "room": 0.22,
+    "pool": {
+      "$comment": "The pool of light the lamps make on the table: size in metres from the device's centre, edge how bright the table stays far away.",
+      "size": 0.8,
+      "edge": 0.5
+    },
+    "contrast": 0.35
   }
 }

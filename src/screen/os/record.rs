@@ -104,7 +104,7 @@ pub(super) fn record_settings(ui: &mut Ui, rec: &Rec, [x, y, w]: [f32; 3]) {
         if cx + wide > x + w {
             break;
         }
-        ui.button([cx, row(0.0), wide, 36.0], &name, on, spot);
+        ui.button([cx, row(0.0), wide, KEY_H.medium], &name, on, spot);
         cx += wide + 6.0;
     }
     // When it starts: a slider from at once to only a loud sound.
@@ -129,7 +129,7 @@ pub(super) fn record_settings(ui: &mut Ui, rec: &Rec, [x, y, w]: [f32; 3]) {
         };
         let wide = if bars == 0 { 130.0 } else { 74.0 };
         ui.button(
-            [cx, row(2.0), wide, 36.0],
+            [cx, row(2.0), wide, KEY_H.medium],
             &name,
             rec.bars == bars,
             Spot::RecLength(bars),

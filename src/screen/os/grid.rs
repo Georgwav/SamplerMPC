@@ -35,6 +35,8 @@ pub struct Grid {
     pub lengths: Vec<Vec<f32>>,
     /// What the lane under the grid shows and sets, by its place in LANES.
     pub lane_kind: usize,
+    /// Where the off-beat sixteenth falls: 0.5 is straight, 0.75 the most swing.
+    pub swing: f64,
 }
 
 /// What the lane under the grid can show and set for the selected pad's hits.
@@ -76,8 +78,7 @@ pub struct Keys {
 }
 
 /// The row of keys above the grid: a caption over each group, as on the Main tab.
-const HEAD: f32 = 52.0;
-const KEY: f32 = 34.0;
+const HEAD: f32 = 54.0;
 /// The edit row under it: the snap, then keys for the selected pad's hits.
 const TOOLS: f32 = 30.0;
 
@@ -100,10 +101,20 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         .filter(|now| (grid.from..grid.from + grid.steps).contains(now))
     {
         let sx = cells[0] + (now - grid.from) as f32 * step_w;
+        // Brighter while recording, so it's plain that what is played is written down.
+        let strength = if view.recording { 0.6 } else { 0.3 };
         ui.fill(
             [sx, top - 4.0, step_w, tall + lane + 14.0],
             3.0,
-            mix(ui.inks.back, ui.inks.accent, 0.3),
+            mix(ui.inks.back, ui.inks.accent, strength),
+        );
+    }
+    if view.recording {
+        ui.outline(
+            [cells[0] - 4.0, top - 4.0, cells[2] + 8.0, tall + 8.0],
+            8.0,
+            ui.inks.accent,
+            2.0,
         );
     }
     let light = ui.inks.light;
@@ -326,11 +337,17 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     // Pads or Notes: both shown, the one on screen filled in.
     let switch_w = if narrow { 112.0 } else { 136.0 };
     ui.caption("ROWS", x, caption, switch_w);
-    switch(ui, [x, top, switch_w, KEY], grid.keys.is_some());
+    ui.segments(
+        [x, top, switch_w, KEY_H.medium],
+        &["Pads", "Notes"],
+        usize::from(grid.keys.is_some()),
+        (true, 14.0),
+        |pick| (pick != usize::from(grid.keys.is_some())).then_some(Spot::Notes),
+    );
     let left = x + switch_w + GAP;
     // From the right: the length, then the bars shown.
     let right = x + w;
-    let length = [right - 152.0, top, 152.0, KEY];
+    let length = [right - 152.0, top, 152.0, KEY_H.medium];
     ui.caption("LENGTH", length[0], caption, length[2]);
     let bars = view.sequence.bars;
     let words = match bars {
@@ -345,12 +362,23 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
         (bars != Some(1), Spot::Bars(-1)),
         (bars != Some(64), Spot::Bars(1)),
     );
-    let mut end = length[0] - GAP;
+    // Swing, between a key for less and one for more; the off-beat hits lean later with it.
+    let swing_w = if narrow { 112.0 } else { 136.0 };
+    let swing = [length[0] - GAP - swing_w, top, swing_w, KEY_H.medium];
+    ui.caption("SWING", swing[0], caption, swing_w);
+    stepper(
+        ui,
+        swing,
+        &format!("{:.0}%", grid.swing * 100.0),
+        (grid.swing > 0.505, Spot::SwingBy(-1)),
+        (grid.swing < 0.745, Spot::SwingBy(1)),
+    );
+    let mut end = swing[0] - GAP;
     if grid.total > grid.steps && grid.bar > 0 {
         let first = grid.from / grid.bar + 1;
         let last = (grid.from + grid.steps).div_ceil(grid.bar);
         let wide = if narrow { 72.0 } else { 152.0 };
-        let shown = [end - wide, top, wide, KEY];
+        let shown = [end - wide, top, wide, KEY_H.medium];
         ui.caption("BARS SHOWN", shown[0], caption, wide);
         let words = if narrow {
             String::new()
@@ -371,7 +399,7 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     match &grid.keys {
         Some(keys) => {
             // The octave shown, lowest to highest note, with a key either side to move it.
-            let octave = [left, top, 34.0 * 2.0 + 104.0, KEY];
+            let octave = [left, top, 34.0 * 2.0 + 104.0, KEY_H.medium];
             ui.caption("NOTES SHOWN", left, caption, octave[2]);
             let range = match (keys.names.last(), keys.names.first()) {
                 (Some(low), Some(high)) => format!("{low}–{high}"),
@@ -387,9 +415,9 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
         }
         None => {
             ui.caption("BANK", left, caption, 60.0);
-            let each = ((end - left) / 8.0 - 4.0).clamp(16.0, KEY);
+            let each = ((end - left) / 8.0 - 4.0).clamp(16.0, KEY_H.medium);
             for bank in 0..8 {
-                let rect = [left + bank as f32 * (each + 4.0), top, each, KEY];
+                let rect = [left + bank as f32 * (each + 4.0), top, each, KEY_H.medium];
                 ui.bank_key(rect, bank, view);
             }
         }
@@ -455,62 +483,21 @@ fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
             ui.label(name, rect, size, ink);
             ui.hit(rect, Spot::Tool(tool));
         } else {
-            let faint = mix(ui.inks.line, ui.inks.back, 0.4);
-            ui.outline(rect, 12.0, faint, 2.0);
-            ui.label(name, rect, size, mix(ui.inks.dim, ui.inks.back, 0.5));
+            ui.off_key(rect, name);
         }
     }
 }
 
-/// Pads or Notes as two halves of one key: the half shown is filled in, the other one switches.
-fn switch(ui: &mut Ui, rect: [f32; 4], notes: bool) {
-    let [x, y, w, h] = rect;
-    ui.outline(rect, RADIUS.medium, ui.inks.line, 2.0);
-    let half = w / 2.0;
-    for (index, name) in ["Pads", "Notes"].into_iter().enumerate() {
-        let side = [x + half * index as f32, y, half, h];
-        let on = (index == 1) == notes;
-        let inner = [side[0] + 3.0, y + 3.0, half - 6.0, h - 6.0];
-        let ink = if on {
-            ui.fill(inner, RADIUS.medium - 3.0, ui.inks.ink);
-            ui.inks.back
-        } else {
-            if ui.over(side) {
-                ui.fill(inner, RADIUS.medium - 3.0, ui.inks.line);
-            }
-            ui.hit(side, Spot::Notes);
-            ui.inks.ink
-        };
-        ui.label(name, side, 14.0, ink);
-    }
-}
-
-/// A value between a key to lower it and a key to raise it.
-/// A key that can't move the value any further is drawn faint and does nothing.
+/// A value between a key to lower it and a key to raise it; bars shown page with arrows.
 fn stepper(
     ui: &mut Ui,
-    [x, y, w, h]: [f32; 4],
+    rect: [f32; 4],
     words: &str,
     (down, lower): (bool, Spot),
     (up, higher): (bool, Spot),
 ) {
-    let (less, more) = match lower {
-        Spot::Page(_) => ("<", ">"),
-        _ => ("-", "+"),
-    };
-    step_key(ui, [x, y, KEY, h], less, down, lower);
-    ui.label(words, [x + KEY, y, w - KEY * 2.0, h], 15.0, ui.inks.ink);
-    step_key(ui, [x + w - KEY, y, KEY, h], more, up, higher);
-}
-
-fn step_key(ui: &mut Ui, rect: [f32; 4], words: &str, enabled: bool, spot: Spot) {
-    if enabled {
-        ui.button(rect, words, false, spot);
-    } else {
-        let faint = mix(ui.inks.line, ui.inks.back, 0.4);
-        ui.outline(rect, RADIUS.medium, faint, 2.0);
-        ui.label(words, rect, 15.0, mix(ui.inks.dim, ui.inks.back, 0.5));
-    }
+    let paging = matches!(lower, Spot::Page(_));
+    ui.stepper(rect, words, paging, (down, lower), (up, higher));
 }
 
 /// The selected pad's hits, one value each: how hard, how likely, or how many times it plays.
@@ -520,7 +507,7 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
     let grid = &view.grid;
     let [lx, ly, lw, lh] = lane;
     let step_w = lw / grid.steps.max(1) as f32;
-    ui.outline(lane, 8.0, ui.inks.line, 1.5);
+    ui.outline(lane, RADIUS.medium, ui.inks.line, 1.5);
     let each = (lh - 8.0) / LANES.len() as f32;
     for (index, name) in LANES.iter().enumerate() {
         let rect = [

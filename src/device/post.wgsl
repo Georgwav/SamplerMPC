@@ -58,7 +58,15 @@ fn tone(light: vec3f) -> vec3f {
   let light = textureSample(image, smooth_sampler, in.uv).rgb + textureSample(glow, smooth_sampler, in.uv).rgb * 0.22;
   // A breath of noise, so soft gradients never show bands.
   let grain = fract(52.9829189 * fract(dot(in.clip.xy, vec2f(0.06711056, 0.00583715)))) - 0.5;
-  return vec4f(tone(light * 0.82) + grain / 400.0, 1.0);
+  let toned = clamp(tone(light * EXPOSURE), vec3f(0.0), vec3f(1.0));
+  // A gentle S-curve, like a print: deeper shadows, brighter highlights, the middle kept.
+  let curved = mix(toned, toned * toned * (3.0 - 2.0 * toned), CONTRAST);
+  return vec4f(curved + grain / 400.0, 1.0);
+}
+
+/// The newest picture, weighed into the average by the blend.
+@fragment fn keep(in: Page) -> @location(0) vec4f {
+  return textureLoad(image, vec2i(in.clip.xy), 0);
 }
 
 /// The full-window screen, pixel for pixel.

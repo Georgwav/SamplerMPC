@@ -36,8 +36,15 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let new = 52.0;
     ui.button([x, top, 36.0, row], "<", false, Spot::Sequence(-1));
     let name = [x + 42.0, top, w - 42.0 * 2.0 - new - 6.0, row];
+    // The name is a field: clicking it lets you type a new one.
+    let typed = one.naming.as_ref().map(|typed| format!("{typed}|"));
+    if typed.is_some() {
+        ui.outline(name, RADIUS.medium, ui.inks.accent, 2.0);
+    } else if ui.over(name) {
+        ui.fill(name, RADIUS.medium, ui.inks.line);
+    }
     ui.text(
-        &one.name,
+        typed.as_deref().unwrap_or(&one.name),
         name[0] + 6.0,
         top + 18.0,
         16.0,
@@ -45,6 +52,7 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         0.0,
         name[2] - 12.0,
     );
+    ui.hit(name, Spot::RenameSequence);
     ui.text(
         &format!("{} of {}", one.index + 1, one.count),
         name[0] + 6.0,
@@ -66,27 +74,55 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         false,
         Spot::NewSequence,
     );
-    top += row + 14.0;
+    top += row + 8.0;
+    // What can be done to this sequence, each key saying it in a word.
+    let third = (w - GAP * 2.0) / 3.0;
+    let naming = one.naming.is_some();
+    let keys = [
+        (
+            if naming { "Done" } else { "Rename" },
+            true,
+            Spot::RenameSequence,
+        ),
+        ("Copy", true, Spot::CopySequence),
+        ("Delete", one.count > 1, Spot::DeleteSequence),
+    ];
+    for (index, (words, enabled, spot)) in keys.into_iter().enumerate() {
+        let rect = [x + index as f32 * (third + GAP), top, third, KEY_H.medium];
+        if enabled {
+            ui.button(rect, words, naming && index == 0, spot);
+        } else {
+            let faint = mix(ui.inks.line, ui.inks.back, 0.4);
+            ui.outline(rect, 12.0, faint, 2.0);
+            ui.label(words, rect, 15.0, mix(ui.inks.dim, ui.inks.back, 0.5));
+        }
+    }
+    top += 30.0 + 12.0;
     // Bars and the meter side by side.
     let half = (w - GAP) / 2.0;
     ui.caption("LENGTH", x, top + 10.0, half);
     ui.caption("METER", x + half + GAP, top + 10.0, half);
     top += 18.0;
-    ui.button([x, top, 34.0, 36.0], "-", false, Spot::Bars(-1));
+    ui.button([x, top, 34.0, KEY_H.medium], "-", false, Spot::Bars(-1));
     let bars = match one.bars {
         Some(1) => "1 bar".to_owned(),
         Some(bars) => format!("{bars} bars"),
         None => "Free".to_owned(),
     };
-    ui.label(&bars, [x + 34.0, top, half - 68.0, 36.0], 15.0, ui.inks.ink);
+    ui.label(
+        &bars,
+        [x + 34.0, top, half - 68.0, KEY_H.medium],
+        15.0,
+        ui.inks.ink,
+    );
     ui.button(
-        [x + half - 34.0, top, 34.0, 36.0],
+        [x + half - 34.0, top, 34.0, KEY_H.medium],
         "+",
         false,
         Spot::Bars(1),
     );
     ui.button(
-        [x + half + GAP, top, half, 36.0],
+        [x + half + GAP, top, half, KEY_H.medium],
         &format!("{}/{}", one.meter.0, one.meter.1),
         false,
         Spot::Meter,
@@ -111,14 +147,14 @@ fn sequence_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         if top + 36.0 > y + h {
             break;
         }
-        let rect = [x, top, w - 62.0, 36.0];
+        let rect = [x, top, w - 62.0, KEY_H.medium];
         let ink = ui.face(rect, index == view.track);
         ui.text(&track.name, x + 12.0, top + 23.5, 15.0, ink, 0.0, w * 0.45);
         let hits = format!("{} hits", track.hits);
         ui.text(&hits, x + w - 74.0, top + 23.5, 12.5, ink, 1.0, w * 0.3);
         ui.hit(rect, Spot::Track(index));
         ui.button(
-            [x + w - 56.0, top, 56.0, 36.0],
+            [x + w - 56.0, top, 56.0, KEY_H.medium],
             "Mute",
             track.mute,
             Spot::TrackMute(index),
@@ -142,20 +178,16 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     );
     if !chosen.used {
         // An empty pad offers the one thing to do with it.
+        let keys = ui.empty_state(
+            [x, y + 52.0, w],
+            "No sound yet",
+            "Choose one, or drop a file on the pad",
+        );
         ui.button(
-            [x, y + 58.0, w, 40.0],
+            [x, keys, w, KEY_H.medium],
             "Choose a sound",
             false,
             Spot::Tab(Tab::Sounds),
-        );
-        ui.text(
-            "or drop a file on the pad",
-            x + w / 2.0,
-            y + 120.0,
-            13.0,
-            ui.inks.dim,
-            0.5,
-            w,
         );
         return;
     }
@@ -195,11 +227,18 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     // How the pad plays: one of three.
     ui.caption("PLAYS", x, top + 10.0, w);
     top += 18.0;
-    let third = (w - 12.0) / 3.0;
-    for (index, mode) in ["Once", "Hold", "Loop"].into_iter().enumerate() {
-        let rect = [x + index as f32 * (third + 6.0), top, third, 36.0];
-        ui.button(rect, mode, chosen.mode == mode, Spot::Mode(index));
-    }
+    let modes = ["Once", "Hold", "Loop"];
+    let at = modes
+        .iter()
+        .position(|mode| *mode == chosen.mode)
+        .unwrap_or(0);
+    ui.segments(
+        [x, top, w, KEY_H.medium],
+        &modes,
+        at,
+        (true, 15.0),
+        |index| Some(Spot::Mode(index)),
+    );
     top += 36.0 + 12.0;
     // Whether it is heard at all: a switch of its own, not a fourth way to play.
     if top + 54.0 > y + h {
@@ -212,7 +251,7 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     } else {
         "Mute this pad"
     };
-    ui.button([x, top, w, 36.0], words, chosen.mute, Spot::Mute);
+    ui.button([x, top, w, KEY_H.medium], words, chosen.mute, Spot::Mute);
 }
 
 /// The sixteen pads of a bank, with the bank keys above.
@@ -224,7 +263,12 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let left = x + (w - wide) / 2.0;
     let bank_wide = (wide - 7.0 * 5.0) / 8.0;
     for bank in 0..8 {
-        let rect = [left + bank as f32 * (bank_wide + 5.0), y, bank_wide, 34.0];
+        let rect = [
+            left + bank as f32 * (bank_wide + 5.0),
+            y,
+            bank_wide,
+            KEY_H.medium,
+        ];
         ui.bank_key(rect, bank, view);
     }
     let top = y + 36.0 + GAP;
@@ -245,28 +289,64 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             ui.inks.tile
         };
         ui.fill(rect, RADIUS.medium, mix(base, color, pad.lit * 0.8));
-        if pad.used && !pad.mute {
-            ui.fill([px + 10.0, py + 10.0, 14.0, 4.0], 2.0, color);
-            velocity_cue(ui, rect, color, pad.lit);
+        // 16 Levels: each pad is filled as far up as it plays hard.
+        if let Some(level) = pad.level.filter(|_| pad.used) {
+            let tall = ph * level;
+            let fill = mix(base, color, 0.22 + pad.lit * 0.5);
+            ui.fill(
+                [px, py + ph - tall, pw, tall],
+                RADIUS.medium.min(tall / 2.0),
+                fill,
+            );
+            if tall > RADIUS.medium * 2.0 && tall < ph - 1.0 {
+                ui.fill([px, py + ph - tall, pw, RADIUS.medium], 0.0, fill);
+            }
         }
-        if view.pad == Some(index) {
+        if pad.used && !pad.mute {
+            // With Repeat on, the mark says how often a held pad repeats.
+            match &view.repeat {
+                Some(rate) => {
+                    let small = (size * 0.12).clamp(10.0, 12.0);
+                    ui.text(
+                        rate,
+                        px + 10.0,
+                        py + 10.0 + small,
+                        small,
+                        color,
+                        0.0,
+                        pw * 0.5,
+                    );
+                }
+                None => ui.fill([px + 10.0, py + 10.0, 14.0, 4.0], 2.0, color),
+            }
+            if pad.level.is_none() {
+                velocity_cue(ui, rect, color, pad.lit, view.full);
+            }
+        }
+        // With Notes or Levels on, every pad plays the selected sound: no pad is picked out,
+        // and the pad numbers give way to what each one plays.
+        let own = pad.plays.is_none();
+        if own && view.pad == Some(index) {
             ui.outline(rect, RADIUS.medium, ui.inks.ink, 2.5);
         }
         let label = format!("{}{:02}", char::from(b'A' + view.bank as u8), index + 1);
         let small = (size * 0.13).clamp(10.0, 13.0);
-        ui.text(
-            &label,
-            px + pw - 10.0,
-            py + 10.0 + small,
-            small,
-            ui.inks.dim,
-            1.0,
-            pw,
-        );
+        if own {
+            ui.text(
+                &label,
+                px + pw - 10.0,
+                py + 10.0 + small,
+                small,
+                ui.inks.dim,
+                1.0,
+                pw,
+            );
+        }
         let ink = if pad.used { ui.inks.ink } else { ui.inks.dim };
-        let name = match (pad.used, pad.mute) {
-            (false, _) => "Empty",
-            (true, true) => "Muted",
+        let name = match (pad.used, pad.mute, &pad.plays) {
+            (false, _, _) => "Empty",
+            (true, true, _) => "Muted",
+            (_, _, Some(plays)) => plays.as_str(),
             _ => pad.name.as_str(),
         };
         let size_name = (size * 0.15).clamp(11.0, 15.0);
@@ -283,7 +363,7 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         if let Some((_, key)) = crate::keys::PADS.get(index) {
             let cap = (size * 0.2).clamp(18.0, 24.0);
             let rect = [px + pw - cap - 8.0, py + ph - cap - 8.0, cap, cap];
-            ui.outline(rect, 6.0, ui.inks.line, 1.5);
+            ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
             ui.label(key, rect, cap * 0.55, ui.inks.dim);
         }
         ui.hit(rect, Spot::Pad(index));
@@ -292,11 +372,17 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 
 /// Under the pointer, a pad fills up to where it would be hit and says how hard:
 /// higher up plays harder, which the pad now shows instead of a line of help.
-fn velocity_cue(ui: &mut Ui, [px, py, pw, ph]: [f32; 4], color: Color, lit: f32) {
+/// With Always Hard on, every spot plays full.
+fn velocity_cue(ui: &mut Ui, [px, py, pw, ph]: [f32; 4], color: Color, lit: f32, full: bool) {
     let Some((_, at)) = ui.pointer.filter(|_| ui.over([px, py, pw, ph])) else {
         return;
     };
-    let up = (1.0 - (at - py) / ph).clamp(0.0, 1.0);
+    let up = if full {
+        1.0
+    } else {
+        (1.0 - (at - py) / ph).clamp(0.0, 1.0)
+    };
+    let at = if full { py } else { at };
     let tall = ph * up;
     if tall > 1.0 {
         let fill = mix(ui.inks.line, color, 0.35 + lit * 0.45);

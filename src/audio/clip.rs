@@ -102,49 +102,69 @@ pub fn resample(audio: &[Frame], step: f64) -> Vec<Frame> {
 /// where 1 is everything up to it.
 pub fn resample_below(audio: &[Frame], step: f64, top: f64) -> Vec<Frame> {
     const REACH: f64 = 16.0;
-    // Points of the kernel worked out per frame of the original; between them it is
-    // drawn straight, far closer than anyone could hear.
-    const FINE: f64 = 1024.0;
     let cutoff = (1.0 / step).min(1.0) * top;
     let reach = REACH / cutoff;
-    let kernel: Vec<f32> = (0..=(reach * FINE).ceil() as usize + 1)
-        .map(|index| {
-            let x = index as f64 / FINE;
-            if x > reach {
-                return 0.0;
-            }
-            let angle = PI * x * cutoff;
-            let sinc = if angle < 1e-9 {
-                1.0
-            } else {
-                angle.sin() / angle
-            };
-            let window = (PI * x / reach / 2.0).cos().powi(2);
-            (sinc * window * cutoff) as f32
-        })
-        .collect();
-    let weight = |x: f64| {
-        let at = x.abs() * FINE;
-        let index = at as usize;
-        let between = (at - index as f64) as f32;
-        let (near, far) = (kernel[index], kernel[index + 1]);
-        near + (far - near) * between
-    };
+    let kernel = Kernel::new(cutoff, reach);
     let length = (audio.len() as f64 / step).round() as usize;
     (0..length)
         .map(|index| {
             let at = index as f64 * step;
             let from = (at - reach).ceil().max(0.0) as usize;
             let to = ((at + reach).floor() as usize + 1).min(audio.len());
-            let mut sum = [0.0f32; 2];
+            let mut sum = [0.0f64; 2];
             for (offset, frame) in audio[from.min(to)..to].iter().enumerate() {
-                let weight = weight((from + offset) as f64 - at);
-                sum[0] += frame[0] * weight;
-                sum[1] += frame[1] * weight;
+                let weight = kernel.at((from + offset) as f64 - at);
+                sum[0] += f64::from(frame[0]) * weight;
+                sum[1] += f64::from(frame[1]) * weight;
             }
-            sum
+            sum.map(|x| x as f32)
         })
         .collect()
+}
+
+/// The windowed sinc, worked out once at fine steps: a sine per tap made long sounds
+/// slow to tune.
+struct Kernel {
+    table: Vec<f64>,
+    reach: f64,
+}
+
+impl Kernel {
+    /// Table points per frame; read between them in a straight line.
+    const FINE: f64 = 512.0;
+
+    fn new(cutoff: f64, reach: f64) -> Self {
+        let points = (reach * Self::FINE).ceil() as usize + 2;
+        let table = (0..points)
+            .map(|point| {
+                let x = point as f64 / Self::FINE;
+                if x > reach {
+                    return 0.0;
+                }
+                let angle = PI * x * cutoff;
+                let sinc = if angle < 1e-9 {
+                    1.0
+                } else {
+                    angle.sin() / angle
+                };
+                let window = (PI * x / reach / 2.0).cos().powi(2);
+                sinc * window * cutoff
+            })
+            .collect();
+        Self { table, reach }
+    }
+
+    fn at(&self, x: f64) -> f64 {
+        let x = x.abs();
+        if x > self.reach {
+            return 0.0;
+        }
+        let place = x * Self::FINE;
+        let index = place as usize;
+        let between = place - index as f64;
+        let (a, b) = (self.table[index], self.table[index + 1]);
+        a + (b - a) * between
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +204,27 @@ mod tests {
             .filter(|pair| pair[0][0] < 0.0 && pair[1][0] >= 0.0)
             .count();
         turns as f64 * f64::from(rate) / middle.len() as f64
+    }
+
+    #[test]
+    fn the_kernel_table_matches_the_sinc_it_stands_for() {
+        let (cutoff, reach) = (0.8, 20.0);
+        let kernel = Kernel::new(cutoff, reach);
+        for step in 0..4000 {
+            let x = -21.0 + f64::from(step) * 0.0105;
+            let exact = if x.abs() > reach {
+                0.0
+            } else {
+                let angle = PI * x * cutoff;
+                let sinc = if angle.abs() < 1e-9 {
+                    1.0
+                } else {
+                    angle.sin() / angle
+                };
+                sinc * (PI * x / reach / 2.0).cos().powi(2) * cutoff
+            };
+            assert!((kernel.at(x) - exact).abs() < 1e-5, "{x}");
+        }
     }
 
     #[test]

@@ -154,7 +154,10 @@ fn split(song: &Path, folder: &Path) -> Result<(), String> {
     }
     tell(&format!("ready {}", song.len()));
     // Each of these networks is trained for one part.
-    let [_, _, _, vocals] = first;
+    // `_` would keep the other parts alive, hundreds of MB for a long song, while three
+    // more networks run.
+    let [drums, bass, other, vocals] = first;
+    drop((drums, bass, other));
     let [drums, ..] = run(1, "Cleaning the drums")?;
     store(folder, "Drums", &drums)?;
     let [_, bass, ..] = run(2, "Cleaning the bass")?;

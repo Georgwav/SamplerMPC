@@ -20,7 +20,7 @@ mod sample;
 mod sounds;
 
 pub use export::{ExportSpot, ExportView};
-pub use grid::{Grid, Keys};
+pub use grid::{Grid, GridTool, Keys, SNAP_NAMES};
 pub use main::pad_velocity;
 pub use mixer::MixStrip;
 pub use program::{Card, Control};
@@ -67,6 +67,12 @@ pub struct View {
     pub armed: bool,
     pub recording: bool,
     pub tempo: f64,
+    /// The metronome clicks while recording.
+    pub click: bool,
+    /// There is something to undo, and something to redo.
+    pub undo: (bool, bool),
+    /// While playing: where in the sequence, as "Bar 2  Beat 3".
+    pub counter: Option<String>,
     /// The BPM being typed into the tempo field, if it is.
     pub typing: Option<String>,
     pub hint: String,
@@ -175,6 +181,10 @@ pub enum Spot {
     /// One beat a minute slower or faster.
     TempoBy(i32),
     Tap,
+    /// The metronome on or off.
+    Click,
+    /// Undo, or redo with `false`.
+    Undo(bool),
     Sequence(i32),
     NewSequence,
     Bars(i32),
@@ -216,6 +226,10 @@ pub enum Spot {
     Notes,
     /// The notes an octave lower or higher.
     Octave(i32),
+    /// What the grid's cells and recorded hits snap to, by its place in SNAP_NAMES.
+    Snap(usize),
+    /// A key of the grid's edit row.
+    Tool(GridTool),
     /// A row of the piano roll: plays that note.
     Key(usize),
     /// The pad before or after the selected one.
@@ -247,6 +261,8 @@ pub enum Spot {
     Hear,
     Place,
     AddLayer,
+    /// The chosen sound in place of what the selected pad plays.
+    Replace,
     Split,
     /// Choose where the chosen sound's missing file is now.
     FindFile,
@@ -366,6 +382,8 @@ const EDGE: f32 = 18.0;
 const GAP: f32 = 14.0;
 /// Room for the window's own buttons at the top left.
 const WINDOW_BUTTONS: f32 = 76.0;
+/// How wide the keys on the right of the top bar are, from Undo to the zoom button.
+const RIGHT_KEYS: f32 = 654.0;
 
 struct Ui {
     canvas: Canvas,
@@ -688,15 +706,29 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
         );
         return;
     }
-    ui.text(&view.hint, EDGE, base, 14.0, ui.inks.dim, 0.0, wide * 0.72);
+    // What just happened, or else where the playing sequence is.
+    match (&view.counter, view.hint.is_empty()) {
+        (Some(counter), true) => {
+            ui.fill([EDGE, base - 11.0, 10.0, 10.0], 5.0, ui.inks.ink);
+            ui.text(counter, EDGE + 20.0, base, 14.0, ui.inks.ink, 0.0, 220.0);
+        }
+        _ => ui.text(&view.hint, EDGE, base, 14.0, ui.inks.dim, 0.0, wide * 0.72),
+    }
 }
 
 fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     let left = if view.window { WINDOW_BUTTONS } else { EDGE };
-    // The pages, named large like the device's titles; the one shown is underlined.
+    // The pages, named large like the device's titles; the one shown is underlined. Where the
+    // keys on the right need the room, the names close up a little rather than push them off.
+    let natural: f32 = TABS
+        .iter()
+        .map(|(_, name)| measure(&TEXT, name, 22.0) + 24.0)
+        .sum();
+    let room = wide - left - EDGE - RIGHT_KEYS - 16.0;
+    let fit = (room / natural).clamp(0.72, 1.0);
     let mut x = left;
     for (tab, name) in TABS {
-        let size = 22.0;
+        let size = 22.0 * fit;
         let width = measure(&TEXT, name, size);
         let rect = [x - 8.0, 10.0, width + 16.0, 46.0];
         let on = view.tab == tab;
@@ -710,7 +742,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
             ui.fill([x, 50.0, width, 3.5], 1.75, ui.inks.accent);
         }
         ui.hit(rect, Spot::Tab(tab));
-        x += width + 24.0;
+        x += width + 24.0 * fit;
     }
     // From the right: the zoom button that leads back, the transport, then the tempo.
     let (y, h) = (12.0, 42.0);
@@ -750,6 +782,12 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         right -= 56.0;
     }
     right -= 10.0;
+    // The metronome, lit while it clicks, beside the tempo it keeps.
+    let click = [right - 46.0, y, 46.0, h];
+    let ink = ui.face(click, view.click);
+    metronome(ui, click, ink);
+    ui.hit(click, Spot::Click);
+    right -= 52.0;
     // The tempo: tap it in, step it, or drag the number.
     let tap = [right - 56.0, y, 56.0, h];
     ui.button(tap, "Tap", false, Spot::Tap);
@@ -796,6 +834,63 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     ui.hit(number, Spot::Tempo);
     right -= 116.0;
     ui.button([right - 36.0, y, 36.0, h], "-", false, Spot::TempoBy(-1));
+    right -= 36.0 + 16.0;
+    // Undo and redo, as arrows turning back and on; dim when there is nothing to take back.
+    for (back, can) in [(false, view.undo.1), (true, view.undo.0)] {
+        let rect = [right - 42.0, y, 42.0, h];
+        if right - 42.0 < x + 8.0 {
+            break;
+        }
+        let ink = if can {
+            ui.face(rect, false)
+        } else {
+            ui.outline(rect, 12.0, ui.inks.line, 2.0);
+            ui.inks.line
+        };
+        turn_arrow(ui, rect, back, ink);
+        if can {
+            ui.hit(rect, Spot::Undo(back));
+        }
+        right -= 48.0;
+    }
+}
+
+/// A metronome: the case narrowing to the top, and its arm leaning over.
+fn metronome(ui: &mut Ui, [x, y, w, h]: [f32; 4], ink: Color) {
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    ui.path(
+        &[
+            (cx - 3.5, cy - 9.0),
+            (cx + 3.5, cy - 9.0),
+            (cx + 8.0, cy + 9.0),
+            (cx - 8.0, cy + 9.0),
+            (cx - 3.5, cy - 9.0),
+        ],
+        ink,
+        Some(1.8),
+    );
+    ui.path(&[(cx, cy + 5.0), (cx + 7.0, cy - 8.0)], ink, Some(1.8));
+}
+
+/// A curved arrow turning back (undo) or on (redo).
+fn turn_arrow(ui: &mut Ui, [x, y, w, h]: [f32; 4], back: bool, ink: Color) {
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0 + 2.0);
+    let side = if back { 1.0 } else { -1.0 };
+    // Half a circle over the top, from one side round to the other.
+    let arc: Vec<(f32, f32)> = (0..=10)
+        .map(|step| {
+            let angle = std::f32::consts::PI * step as f32 / 10.0;
+            (cx + side * 7.0 * angle.cos(), cy - 7.0 * angle.sin())
+        })
+        .collect();
+    ui.path(&arc, ink, Some(1.8));
+    // The head, where the arc ends.
+    let (ex, ey) = (cx - side * 7.0, cy);
+    ui.path(
+        &[(ex - 4.0, ey - 3.5), (ex, ey + 1.5), (ex + 4.0, ey - 3.5)],
+        ink,
+        Some(1.8),
+    );
 }
 
 /// The device screen's zoom button, corners pointing in: it leads back.
@@ -876,6 +971,10 @@ mod tests {
                 now: Some(5),
                 lane: vec![0.5; 32],
                 keys: None,
+                snap: 1,
+                pad_hits: 8,
+                can_double: true,
+                ..Grid::default()
             },
             sample: Some(Sample {
                 name: "Break".into(),

@@ -148,6 +148,9 @@ impl App {
             chosen: chosen.and_then(|id| ids.iter().position(|one| *one == id)),
             pad: pad_label(self.selection.pad),
             pad_full: self.pad().is_some_and(|pad| pad.layers.len() >= MAX_LAYERS),
+            pad_is_chosen: self
+                .pad()
+                .is_some_and(|pad| pad.layers.len() == 1 && Some(pad.layers[0].sound) == chosen),
             ..Browser::default()
         };
         let Some(id) = chosen.filter(|id| self.project.sounds.contains_key(id)) else {
@@ -219,6 +222,11 @@ impl App {
                     ));
                 }
             }
+            Spot::Replace if first => {
+                if let Some(id) = self.browse_chosen() {
+                    self.replace_sound(id);
+                }
+            }
             Spot::AddLayer if first => {
                 if let Some(id) = self.browse_chosen() {
                     self.add_layer(id);
@@ -240,6 +248,7 @@ impl App {
             | Spot::Hear
             | Spot::Place
             | Spot::AddLayer
+            | Spot::Replace
             | Spot::Split => {}
             _ => return false,
         }
@@ -275,6 +284,30 @@ mod tests {
         let row = find_on(&mut app, Tab::Sounds, |spot| *spot == Spot::Sound(0));
         app.os_press(row, middle(row));
         assert_eq!(app.os_browser().chosen, Some(0));
+    }
+
+    #[test]
+    fn replace_puts_the_chosen_sound_on_the_selected_pad_alone() {
+        let mut app = app();
+        if app.os_browser().rows.len() < 2 {
+            return;
+        }
+        // Choose a sound that is not the selected pad's.
+        let row = find_on(&mut app, Tab::Sounds, |spot| *spot == Spot::Sound(0));
+        app.os_press(row, middle(row));
+        let id = app.browse_chosen().unwrap();
+        if app
+            .pad()
+            .is_some_and(|pad| pad.layers.iter().any(|one| one.sound == id))
+        {
+            app.select(app.selection.pad + 1);
+        }
+        assert!(!app.os_browser().pad_is_chosen);
+        let replace = find_on(&mut app, Tab::Sounds, |spot| *spot == Spot::Replace);
+        app.os_press(replace, middle(replace));
+        let layers = &app.pad().unwrap().layers;
+        assert_eq!((layers.len(), layers[0].sound), (1, id));
+        assert!(app.os_browser().pad_is_chosen);
     }
 
     #[test]

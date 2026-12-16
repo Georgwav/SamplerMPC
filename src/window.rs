@@ -14,7 +14,7 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::app::{App, Ask, Key, Screen, TypeKey, worker::Wake};
-use crate::audio::output::Output;
+use crate::audio::output::{Output, Speakers};
 use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
 use crate::device::model::Model;
@@ -179,8 +179,11 @@ struct Desk {
     turning: Option<(Vec2, f32)>,
     last_detent: Instant,
     /// Sound lives as long as this does.
-    _output: Option<cpal::Stream>,
+    output: Output,
 }
+
+/// Said on the screen while nothing can be heard.
+const NO_SPEAKERS: &str = "No speakers: plug some in";
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let events = EventLoop::<Event>::with_user_event().build()?;
@@ -193,16 +196,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
     };
-    let (remote, rate, stream) = match Output::open() {
-        Ok(output) => (Some(output.remote), output.rate, Some(output.stream)),
-        Err(_) => (None, 48_000, None),
-    };
+    let (remote, output) = Output::open(Arc::clone(&wake));
+    let rate = output.rate;
     // A folder named on the command line keeps trials away from your own projects.
     let home = std::env::args_os()
         .nth(1)
         .map_or_else(store::home, PathBuf::from);
-    let mut app = App::new(&home, remote, rate, &wake);
+    let mut app = App::new(&home, Some(remote), rate, &wake);
     app.reveal = true;
+    if !output.sounding() {
+        app.say(NO_SPEAKERS);
+    }
     app.listen_midi();
     let prefs = Prefs::load();
     app.set_volume(prefs.volume);
@@ -249,7 +253,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         modifiers: ModifiersState::empty(),
         turning: None,
         last_detent: Instant::now(),
-        _output: stream,
+        output,
     };
     events.run_app(&mut desk)?;
     Ok(())
@@ -398,7 +402,13 @@ impl ApplicationHandler<Event> for Desk {
             self.app.add_files(dropped);
             self.frame();
         }
-        events.set_control_flow(match self.app.next_wake() {
+        let next = self
+            .app
+            .next_wake()
+            .into_iter()
+            .chain(self.output.next_look())
+            .min();
+        events.set_control_flow(match next {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
@@ -456,6 +466,11 @@ impl Desk {
 
     /// Moves everything on and paints, unless the last picture is still being painted.
     fn frame(&mut self) {
+        match self.output.check() {
+            Some(Speakers::Lost) => self.app.say(NO_SPEAKERS),
+            Some(Speakers::Back) => self.app.say("Speakers found"),
+            None => {}
+        }
         self.app.tick();
         if self.painting {
             return;

@@ -76,6 +76,8 @@ pub fn sequence(
                     length: (f64::from(event.length / ratchet) * per_tick) as u64,
                     after: fresh.map_or(0, |(_, clock)| *clock),
                     chance: event.chance,
+                    gain: track.level.clamp(0.0, 1.0),
+                    pan: track.pan.clamp(-1.0, 1.0),
                 });
             }
         }
@@ -92,6 +94,8 @@ pub fn sequence(
                 length: 1,
                 after: 0,
                 chance: 100,
+                gain: 1.0,
+                pan: 0.0,
             });
         }
     }

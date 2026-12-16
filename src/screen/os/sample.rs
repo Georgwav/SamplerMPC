@@ -24,6 +24,7 @@ pub struct Sample {
     pub normalize: bool,
     pub gain: f32,
     pub semitones: i8,
+    pub cents: i8,
     pub fade_in: f32,
     pub fade_out: f32,
     /// How far it has played, as a share of the whole sound.
@@ -218,7 +219,7 @@ fn wave_box(ui: &mut Ui, sample: &Sample, wave: [f32; 4]) {
             );
         }
         let seconds = f64::from(share) * sample.seconds;
-        let time = format!("{seconds:.2}");
+        let time = format!("{seconds:.2} s");
         let (tx, align) = if end {
             (at - gw / 2.0 - 6.0, 1.0)
         } else {
@@ -285,8 +286,8 @@ fn chop_row(ui: &mut Ui, sample: &Sample, [x, top, w]: [f32; 3]) {
 
 /// Loudness, pitch and fades, each a bar to drag.
 fn shape_row(ui: &mut Ui, sample: &Sample, [x, top, w]: [f32; 3]) {
-    let column = (w - GAP * 3.0) / 4.0;
-    let time = |seconds: f32| format!("{:.0}ms", seconds * 1000.0);
+    let column = (w - GAP * 4.0) / 5.0;
+    let time = |seconds: f32| format!("{:.0} ms", seconds * 1000.0);
     for (index, (name, value, share, which)) in [
         (
             "Gain",
@@ -296,9 +297,15 @@ fn shape_row(ui: &mut Ui, sample: &Sample, [x, top, w]: [f32; 3]) {
         ),
         (
             "Pitch",
-            format!("{:+}", sample.semitones),
+            format!("{:+} st", sample.semitones),
             (f32::from(sample.semitones) + 24.0) / 48.0,
             Value::Pitch,
+        ),
+        (
+            "Fine",
+            format!("{:+} ct", sample.cents),
+            (f32::from(sample.cents) + 50.0) / 100.0,
+            Value::Fine,
         ),
         (
             "Fade in",

@@ -163,6 +163,8 @@ pub enum Value {
     Level,
     Pan,
     Pitch,
+    /// Cents, finer than Pitch.
+    Fine,
     Swing,
     Gain,
     FadeIn,

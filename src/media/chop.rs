@@ -24,6 +24,21 @@ pub fn snap_to_zero(data: &[f32], frame: usize) -> usize {
         .unwrap_or(center)
 }
 
+/// The same, for stereo frames: looks only near `frame`, so it is cheap while dragging.
+pub fn snap_frames(frames: &[[f32; 2]], frame: usize) -> usize {
+    if frames.is_empty() {
+        return frame;
+    }
+    let center = frame.min(frames.len() - 1);
+    let from = center.saturating_sub(ZERO_RADIUS + 1);
+    let to = (center + ZERO_RADIUS + 1).min(frames.len());
+    let mono: Vec<f32> = frames[from..to]
+        .iter()
+        .map(|f| (f[0] + f[1]) / 2.0)
+        .collect();
+    from + snap_to_zero(&mono, center - from)
+}
+
 /// Frames where hits start: windows that jump well above the recent average.
 pub fn hits(data: &[f32], rate: u32) -> Vec<usize> {
     let window = ((f64::from(rate) * WINDOW).round() as usize).max(32);
@@ -104,6 +119,10 @@ mod tests {
         let data: Vec<f32> = (0..4800).map(|n| (n as f32 * 0.05).sin()).collect();
         assert!(data[snap_to_zero(&data, 1000)].abs() < 0.06);
         assert_eq!(snap_to_zero(&[], 7), 7);
+        let stereo: Vec<[f32; 2]> = data.iter().map(|x| [*x, *x]).collect();
+        let at = snap_frames(&stereo, 3000);
+        assert!(at.abs_diff(3000) <= ZERO_RADIUS && data[at].abs() < 0.06);
+        assert_eq!(snap_frames(&[], 7), 7);
     }
 
     #[test]

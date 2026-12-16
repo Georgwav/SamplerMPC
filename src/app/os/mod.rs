@@ -329,6 +329,10 @@ impl App {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
                 self.edit_layer("pitch", |layer| layer.semitones = semitones);
             }
+            Value::Fine => {
+                let cents = (share * 100.0 - 50.0).round() as i8;
+                self.edit_layer("fine", |layer| layer.cents = cents);
+            }
             Value::Swing => {
                 let swing = 0.5 + (share * 25.0).round() / 100.0;
                 self.edit_sequence("swing", |one| one.swing = swing);

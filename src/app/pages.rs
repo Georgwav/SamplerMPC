@@ -423,9 +423,10 @@ impl App {
                 .iter()
                 .map(|f| (f[0] + f[1]) / 2.0)
                 .collect();
+            // Each cut on a quiet zero crossing, so no part starts with a click.
             let markers: Vec<usize> = chop::hits(&mono, audio.rate)
                 .into_iter()
-                .map(|hit| start + hit)
+                .map(|hit| chop::snap_frames(&audio.frames, start + hit).clamp(start, end))
                 .collect();
             chop::slices(&markers, start, end, audio.rate)
         };
@@ -912,7 +913,17 @@ impl App {
             .selection
             .sound_of(&self.project)
             .map_or(1, |one| one.frames);
-        let frame = (share.clamp(0.0, 1.0) * length as f64) as u64;
+        let mut frame = (share.clamp(0.0, 1.0) * length as f64) as u64;
+        // On a quiet zero crossing, so the trimmed sound does not click.
+        if let Some(audio) = self
+            .selection
+            .layer_of(&self.project)
+            .and_then(|layer| self.audio.get(&layer.sound))
+            && frame > 0
+            && frame < length
+        {
+            frame = chop::snap_frames(&audio.frames, frame as usize) as u64;
+        }
         let least = 480.min(length);
         self.edit_layer("trim", |layer| {
             if end {

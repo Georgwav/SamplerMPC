@@ -21,6 +21,13 @@ pub struct Browser {
     pub splitting: Option<(f32, String)>,
     /// The selected pad, for "Add as a layer of A01".
     pub pad: String,
+    /// The selected pad holds as many layers as a pad can.
+    pub pad_full: bool,
+    /// Where "Put on" puts the chosen sound: the pad it is on already, or the next empty one.
+    /// None when every pad is full.
+    pub place: Option<String>,
+    /// The chosen sound is on that pad already.
+    pub placed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,83 +39,134 @@ pub struct SoundRow {
     pub pad: Option<String>,
 }
 
+/// Height of a folder, a sound and a key on this tab.
+const ROW: f32 = 36.0;
+const KEY: f32 = 38.0;
+
 pub(super) fn sounds_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let browser = &view.browser;
     let folders_w = 150.0;
     let about_w = (w * 0.34).clamp(260.0, 380.0);
-    // Folders, and a way to bring in more.
+    folders(ui, browser, [x, y, folders_w, h]);
+    let lx = x + folders_w + GAP * 1.5;
+    let lw = w - folders_w - about_w - GAP * 3.0;
+    list(ui, browser, [lx, y, lw, h]);
+    about(ui, browser, [x + w - about_w, y, about_w, h]);
+}
+
+/// The folders down the left, each with how many sounds it holds, and a way to bring in more.
+fn folders(ui: &mut Ui, browser: &Browser, [x, y, w, h]: [f32; 4]) {
     let mut fy = y;
     for (index, (name, count)) in browser.folders.iter().enumerate() {
-        let rect = [x, fy, folders_w, 34.0];
+        let rect = [x, fy, w, ROW - 2.0];
         let on = browser.folder == index;
         let ink = ui.face(rect, on);
-        ui.text(name, x + 14.0, fy + 22.0, 15.0, ink, 0.0, folders_w - 50.0);
-        ui.dots(
+        // An empty folder can still be opened, it just reads quieter.
+        let ink = if *count == 0 && !on { ui.inks.dim } else { ink };
+        let dim = if on { ui.inks.back } else { ui.inks.dim };
+        ui.text(name, x + 14.0, fy + 22.0, 15.0, ink, 0.0, w - 50.0);
+        ui.text(
             &count.to_string(),
-            x + folders_w - 12.0,
-            fy + 23.0,
-            15.0,
-            ink,
+            x + w - 14.0,
+            fy + 22.0,
+            13.0,
+            dim,
             1.0,
             40.0,
         );
         ui.hit(rect, Spot::Folder(index));
-        fy += 40.0;
+        fy += ROW + 4.0;
     }
-    ui.button(
-        [x, y + h - 36.0, folders_w, 36.0],
+    add_file(ui, [x, y + h - KEY, w, KEY]);
+}
+
+/// The key that opens a file: a plus, then its name.
+fn add_file(ui: &mut Ui, rect: [f32; 4]) {
+    let ink = ui.face(rect, false);
+    let (cx, cy) = (rect[0] + 22.0, rect[1] + rect[3] / 2.0);
+    ui.fill([cx - 6.0, cy - 1.0, 12.0, 2.0], 1.0, ink);
+    ui.fill([cx - 1.0, cy - 6.0, 2.0, 12.0], 1.0, ink);
+    ui.text(
         "Add a file",
-        false,
-        Spot::AddFile,
+        rect[0] + 38.0,
+        cy + 5.4,
+        15.0,
+        ink,
+        0.0,
+        rect[2] - 44.0,
     );
-    // The sounds of the folder.
-    let lx = x + folders_w + GAP * 1.5;
-    let lw = w - folders_w - about_w - GAP * 3.0;
-    let row_h = 36.0;
-    let fit = (((h - 40.0) / row_h).floor() as usize).max(1);
+    ui.hit(rect, Spot::AddFile);
+}
+
+/// The sounds of the open folder. Each row plays when clicked, and says so with a play mark.
+fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
+    let fit = (((h - 40.0) / ROW).floor() as usize).max(1);
     if browser.rows.is_empty() {
+        let name = browser
+            .folders
+            .get(browser.folder)
+            .map_or("this folder", |(name, _)| name);
         ui.text(
-            "Nothing here yet. Drop a file on the window, or add one",
+            &format!("No sounds in {name} yet"),
             lx,
-            y + 24.0,
+            y + 22.0,
+            15.0,
+            ui.inks.ink,
+            0.0,
+            lw,
+        );
+        ui.text(
+            "Drop files on the window, or",
+            lx,
+            y + 46.0,
             14.0,
             ui.inks.dim,
             0.0,
             lw,
         );
+        add_file(ui, [lx, y + 62.0, 170.0_f32.min(lw), KEY]);
     }
     for (place, row) in browser.rows.iter().enumerate().skip(browser.from).take(fit) {
-        let ry = y + (place - browser.from) as f32 * row_h;
-        let rect = [lx, ry, lw, row_h - 4.0];
+        let ry = y + (place - browser.from) as f32 * ROW;
+        let rect = [lx, ry, lw, ROW - 4.0];
         let on = browser.chosen == Some(place);
-        let ink = if on {
-            ui.fill(rect, 10.0, ui.inks.ink);
-            ui.inks.back
-        } else {
-            if ui.over(rect) {
-                ui.fill(rect, 10.0, ui.inks.line);
-            }
-            ui.inks.ink
-        };
+        let over = ui.over(rect);
+        let ink = ui.face(rect, on);
         let dim = if on { ui.inks.back } else { ui.inks.dim };
-        ui.text(&row.name, lx + 12.0, ry + 21.0, 15.0, ink, 0.0, lw * 0.55);
-        let detail = match &row.pad {
-            Some(pad) => format!("{}  {:.1} s  {pad}", row.kind, row.seconds),
-            None => format!("{}  {:.1} s", row.kind, row.seconds),
-        };
+        // The play mark: always on the chosen row, and on the row under the pointer.
+        if on || over {
+            play_mark(ui, lx + 16.0, ry + (ROW - 4.0) / 2.0, 5.5, ink);
+        }
+        let tag_w = if row.pad.is_some() { 48.0 } else { 0.0 };
+        let detail = format!("{}  {:.1} s", row.kind, row.seconds);
+        ui.text(
+            &row.name,
+            lx + 30.0,
+            ry + 21.0,
+            15.0,
+            ink,
+            0.0,
+            lw * 0.55 - 30.0,
+        );
         ui.text(
             &detail,
-            lx + lw - 12.0,
+            lx + lw - 12.0 - tag_w,
             ry + 21.0,
             13.0,
             dim,
             1.0,
-            lw * 0.42,
+            lw * 0.42 - tag_w,
         );
+        // Which pad it is on, as a small tag in the pad's place.
+        if let Some(pad) = &row.pad {
+            let tag = [lx + lw - 8.0 - 44.0, ry + 7.0, 44.0, ROW - 18.0];
+            ui.outline(tag, 6.0, dim, 1.5);
+            ui.label(pad, tag, 12.0, ink);
+        }
         ui.hit(rect, Spot::Sound(place));
     }
-    let shown = browser.rows.len().saturating_sub(browser.from).min(fit);
     if browser.rows.len() > fit {
+        let shown = browser.rows.len().saturating_sub(browser.from).min(fit);
         let by = y + h - 32.0;
         let words = format!(
             "{} to {} of {}",
@@ -117,95 +175,186 @@ pub(super) fn sounds_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             browser.rows.len()
         );
         ui.text(&words, lx, by + 21.0, 13.0, ui.inks.dim, 0.0, lw - 90.0);
-        ui.button(
+        let back = browser.from > 0;
+        let on = browser.from + fit < browser.rows.len();
+        arrow(
+            ui,
             [lx + lw - 84.0, by, 40.0, 32.0],
-            "<",
-            false,
+            -1.0,
+            back,
             Spot::List(-(fit as i32)),
         );
-        ui.button(
+        arrow(
+            ui,
             [lx + lw - 40.0, by, 40.0, 32.0],
-            ">",
-            false,
+            1.0,
+            on,
             Spot::List(fit as i32),
         );
     }
-    // The chosen sound: its outline, and what to do with it.
-    let ax = x + w - about_w;
-    let Some(chosen) = browser.chosen.and_then(|at| browser.rows.get(at)) else {
+}
+
+/// The chosen sound: its name, its outline, and what to do with it.
+/// With nothing chosen the keys stay where they are, greyed, so it is clear what will be there.
+fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, _]: [f32; 4]) {
+    let chosen = browser.chosen.and_then(|at| browser.rows.get(at));
+    if let Some(chosen) = chosen {
+        ui.text(&chosen.name, ax, y + 22.0, 20.0, ui.inks.ink, 0.0, about_w);
         ui.text(
-            "Click a sound to hear it",
+            &browser.about,
             ax,
-            y + 24.0,
-            15.0,
+            y + 46.0,
+            13.0,
             ui.inks.dim,
             0.0,
             about_w,
         );
-        return;
-    };
-    ui.text(&chosen.name, ax, y + 22.0, 20.0, ui.inks.ink, 0.0, about_w);
-    ui.text(
-        &browser.about,
-        ax,
-        y + 46.0,
-        13.0,
-        ui.inks.dim,
-        0.0,
-        about_w,
-    );
-    let wave = [ax, y + 60.0, about_w, 110.0];
-    ui.outline(wave, 12.0, ui.inks.line, 1.5);
-    if let Some(peaks) = &browser.peaks {
-        let shape = outline(
-            peaks,
-            0.0,
-            1.0,
-            [ax + 10.0, wave[1] + 55.0, about_w - 20.0, 46.0],
-        );
-        ui.path(&shape, ui.inks.ink, None);
     } else {
-        ui.label("Reading", wave, 13.0, ui.inks.dim);
+        ui.text(
+            "No sound chosen",
+            ax,
+            y + 22.0,
+            20.0,
+            ui.inks.dim,
+            0.0,
+            about_w,
+        );
     }
-    ui.hit(wave, Spot::Hear);
+    let wave = [ax, y + 60.0, about_w, 110.0];
+    let live = chosen.is_some();
+    if live && ui.over(wave) {
+        ui.fill(wave, 12.0, ui.inks.tile);
+    }
+    ui.outline(wave, 12.0, ui.inks.line, 1.5);
+    match (&browser.peaks, live) {
+        (Some(peaks), true) => {
+            let shape = outline(
+                peaks,
+                0.0,
+                1.0,
+                [ax + 10.0, wave[1] + 55.0, about_w - 20.0, 46.0],
+            );
+            ui.path(&shape, ui.inks.ink, None);
+        }
+        (None, true) => ui.label("Reading", wave, 13.0, ui.inks.dim),
+        _ => ui.fill(
+            [ax + 10.0, wave[1] + 54.0, about_w - 20.0, 2.0],
+            1.0,
+            ui.inks.line,
+        ),
+    }
+    if live {
+        ui.hit(wave, Spot::Hear);
+    }
     let mut by = y + 182.0;
     let half = (about_w - 8.0) / 2.0;
-    ui.button([ax, by, half, 38.0], "Hear", false, Spot::Hear);
-    ui.button(
-        [ax + half + 8.0, by, half, 38.0],
-        "Put on a pad",
-        false,
-        Spot::Place,
-    );
-    by += 46.0;
-    ui.button(
-        [ax, by, about_w, 38.0],
-        &format!("Add as a layer of {}", browser.pad),
-        false,
-        Spot::AddLayer,
-    );
-    by += 46.0;
+    // Hear: a play mark and the word, like the play key.
+    let hear = [ax, by, half, KEY];
+    if live {
+        let ink = ui.face(hear, false);
+        play_mark(ui, ax + half / 2.0 - 26.0, by + KEY / 2.0, 6.0, ink);
+        ui.text(
+            "Hear",
+            ax + half / 2.0 - 14.0,
+            by + KEY / 2.0 + 5.4,
+            15.0,
+            ink,
+            0.0,
+            half,
+        );
+        ui.hit(hear, Spot::Hear);
+    } else {
+        off_key(ui, hear, "Hear");
+    }
+    // Put on a pad: names the pad it goes to, so it is clear before the click.
+    let put = [ax + half + 8.0, by, half, KEY];
+    match (&browser.place, live) {
+        (Some(pad), true) if browser.placed => {
+            ui.button(put, &format!("Go to {pad}"), false, Spot::Place)
+        }
+        (Some(pad), true) => ui.button(put, &format!("Put on {pad}"), false, Spot::Place),
+        (None, true) => off_key(ui, put, "Every pad is full"),
+        _ => off_key(ui, put, "Put on a pad"),
+    }
+    by += KEY + 8.0;
+    let layer = [ax, by, about_w, KEY];
+    if live && !browser.pad_full {
+        ui.button(
+            layer,
+            &format!("Add as a layer of {}", browser.pad),
+            false,
+            Spot::AddLayer,
+        );
+    } else if live {
+        off_key(ui, layer, &format!("{} has all its layers", browser.pad));
+    } else {
+        off_key(ui, layer, &format!("Add as a layer of {}", browser.pad));
+    }
+    by += KEY + 8.0;
     if let Some((share, words)) = &browser.splitting {
-        let bar = [ax, by, about_w - 86.0, 38.0];
+        let bar = [ax, by, about_w - 86.0, KEY];
         ui.outline(bar, 12.0, ui.inks.line, 1.5);
         ui.fill(
-            [ax, by, (about_w - 86.0) * share.clamp(0.0, 1.0), 38.0],
+            [ax, by, (about_w - 86.0) * share.clamp(0.0, 1.0), KEY],
             12.0,
             ui.inks.accent,
         );
         ui.label(words, bar, 13.0, ui.inks.ink);
         ui.button(
-            [ax + about_w - 78.0, by, 78.0, 38.0],
+            [ax + about_w - 78.0, by, 78.0, KEY],
             "Stop",
             false,
             Spot::Split,
         );
-    } else if browser.can_split {
+    } else if browser.can_split && live {
         ui.button(
-            [ax, by, about_w, 38.0],
+            [ax, by, about_w, KEY],
             "Split into vocals, drums, bass, other",
             false,
             Spot::Split,
         );
     }
+}
+
+/// A key that can't do anything yet: the same shape, greyed, and not clickable.
+fn off_key(ui: &mut Ui, rect: [f32; 4], words: &str) {
+    ui.outline(rect, 12.0, ui.inks.line, 2.0);
+    ui.label(words, rect, 15.0, ui.inks.dim);
+}
+
+/// A page key: a chevron pointing back (-1) or on (1). Greyed at either end of the list.
+fn arrow(ui: &mut Ui, rect: [f32; 4], way: f32, live: bool, spot: Spot) {
+    let ink = if live {
+        ui.face(rect, false)
+    } else {
+        ui.outline(rect, 12.0, ui.inks.line, 2.0);
+        ui.inks.line
+    };
+    let (cx, cy) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let (reach, tall) = (3.5 * way, 6.0);
+    ui.path(
+        &[
+            (cx - reach, cy - tall),
+            (cx + reach, cy),
+            (cx - reach, cy + tall),
+        ],
+        ink,
+        Some(2.2),
+    );
+    if live {
+        ui.hit(rect, spot);
+    }
+}
+
+/// The play key's triangle, centred on a point.
+fn play_mark(ui: &mut Ui, cx: f32, cy: f32, size: f32, color: Color) {
+    ui.path(
+        &[
+            (cx - size * 0.7, cy - size),
+            (cx + size, cy),
+            (cx - size * 0.7, cy + size),
+        ],
+        color,
+        None,
+    );
 }

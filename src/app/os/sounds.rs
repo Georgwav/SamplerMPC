@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::audio::engine::{Clip, Command, Frame};
-use crate::project::model::{Origin, SoundId};
+use crate::project::model::{MAX_LAYERS, Origin, SoundId};
 use crate::screen::os::{Browser, SoundRow};
 
 /// The folders of the Sounds tab, and which sounds each holds.
@@ -50,6 +50,15 @@ impl App {
             .filter(|(_, sound)| in_folder(self.browse.folder, sound.origin))
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    /// The chosen sound: the one clicked, if it is in the open folder, or else the folder's first.
+    fn browse_chosen(&self) -> Option<SoundId> {
+        let ids = self.browse_ids();
+        self.browse
+            .chosen
+            .filter(|id| ids.contains(id))
+            .or_else(|| ids.first().copied())
     }
 
     fn read_sound(&mut self, id: SoundId) {
@@ -129,7 +138,7 @@ impl App {
                 (*name, count)
             })
             .collect();
-        let chosen = self.browse.chosen;
+        let chosen = self.browse_chosen();
         let mut browser = Browser {
             folders,
             folder: self.browse.folder,
@@ -137,6 +146,7 @@ impl App {
             from: self.browse.from,
             chosen: chosen.and_then(|id| ids.iter().position(|one| *one == id)),
             pad: pad_label(self.selection.pad),
+            pad_full: self.pad().is_some_and(|pad| pad.layers.len() >= MAX_LAYERS),
             ..Browser::default()
         };
         let Some(id) = chosen.filter(|id| self.project.sounds.contains_key(id)) else {
@@ -144,6 +154,10 @@ impl App {
         };
         self.read_sound(id);
         browser.peaks = self.outline_of(id, 0, u64::MAX);
+        if let Some((pad, on)) = self.place_pad(id) {
+            browser.place = Some(pad_label(pad));
+            browser.placed = on;
+        }
         let sound = &self.project.sounds[&id];
         let seconds = sound.seconds();
         let mut about = vec![
@@ -189,12 +203,12 @@ impl App {
                 self.browse.from = (self.browse.from as i32 + by).clamp(0, last.max(0)) as usize;
             }
             Spot::Hear if first => {
-                if let Some(id) = self.browse.chosen {
+                if let Some(id) = self.browse_chosen() {
                     self.hear_sound(id);
                 }
             }
             Spot::Place if first => {
-                if let Some(id) = self.browse.chosen
+                if let Some(id) = self.browse_chosen()
                     && self.place(id)
                 {
                     self.say(format!(
@@ -205,12 +219,12 @@ impl App {
                 }
             }
             Spot::AddLayer if first => {
-                if let Some(id) = self.browse.chosen {
+                if let Some(id) = self.browse_chosen() {
                     self.add_layer(id);
                 }
             }
             Spot::Split if first => {
-                let Some(id) = self.browse.chosen else {
+                let Some(id) = self.browse_chosen() else {
                     return true;
                 };
                 if self.splitting.as_ref().is_some_and(|one| one.song == id) {
@@ -260,5 +274,26 @@ mod tests {
         let row = find_on(&mut app, Tab::Sounds, |spot| *spot == Spot::Sound(0));
         app.os_press(row, middle(row));
         assert_eq!(app.os_browser().chosen, Some(0));
+    }
+
+    #[test]
+    fn a_folder_always_shows_a_chosen_sound_and_where_it_will_go() {
+        let mut app = app();
+        let browser = app.os_browser();
+        if browser.rows.is_empty() {
+            assert_eq!(browser.chosen, None);
+            return;
+        }
+        // Nothing clicked yet: the first sound is shown, and Put on names a real pad.
+        assert_eq!(browser.chosen, Some(0));
+        let id = app.browse_chosen().unwrap();
+        let (pad, on) = app.place_pad(id).unwrap();
+        assert_eq!(browser.place, Some(pad_label(pad)));
+        assert_eq!(browser.placed, on);
+        // Putting it there makes the key say it is there.
+        assert!(app.place(id));
+        let browser = app.os_browser();
+        assert_eq!(browser.place, Some(pad_label(pad)));
+        assert!(browser.placed);
     }
 }

@@ -120,7 +120,8 @@ impl App {
                 Tab::Sample => "Drag S and E to trim. Click the wave to hear that part",
                 Tab::Program => "Drag any value. Notes and Timing work for every pad",
                 Tab::Mixer => "Drag a fader up or down. M mutes a pad, S plays only that one",
-                Tab::Sounds => "Click a sound to hear it, then put it on a pad",
+                // Every row shows a play mark and every key names its pad: nothing to explain.
+                Tab::Sounds => "",
             }
             .into(),
         };

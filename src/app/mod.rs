@@ -4,6 +4,7 @@ mod library;
 mod midi;
 mod os;
 mod pages;
+mod placing;
 mod rows;
 mod tempo;
 mod text;

@@ -95,6 +95,21 @@ impl App {
         self.changed = true;
     }
 
+    /// Stops typing because another key was pressed: sets what was typed only if it is
+    /// already a tempo, so a stray digit never moves the tempo to the slowest.
+    pub fn leave_typing_tempo(&mut self) {
+        let in_range = self
+            .typing_tempo
+            .as_deref()
+            .and_then(|typed| typed.trim_end_matches('.').parse::<f64>().ok())
+            .is_some_and(|tempo| (SLOWEST..=FASTEST).contains(&tempo));
+        if in_range {
+            self.finish_typing_tempo();
+        } else if self.typing_tempo.take().is_some() {
+            self.changed = true;
+        }
+    }
+
     /// Sets what was typed, if it is a tempo, and stops typing.
     pub fn finish_typing_tempo(&mut self) {
         let Some(typed) = self.typing_tempo.take() else {
@@ -183,6 +198,33 @@ mod tests {
         assert_eq!(app.sequence().tempo, FASTEST);
         type_in(&mut app, "12\n");
         assert_eq!(app.sequence().tempo, SLOWEST);
+    }
+
+    #[test]
+    fn a_stray_digit_left_behind_never_moves_the_tempo() {
+        let mut app = app();
+        let was = app.sequence().tempo;
+        type_in(&mut app, "1");
+        app.leave_typing_tempo();
+        assert_eq!(app.sequence().tempo, was);
+        assert_eq!(app.typed_tempo(), None);
+        type_in(&mut app, "97");
+        app.leave_typing_tempo();
+        assert_eq!(app.sequence().tempo, 97.0);
+    }
+
+    #[test]
+    fn closing_the_screen_or_leaving_the_tempo_page_stops_typing() {
+        let mut app = app();
+        app.open_os();
+        type_in(&mut app, "1");
+        app.close_os();
+        assert_eq!(app.typed_tempo(), None);
+        app.screen = super::super::Screen::Tempo;
+        type_in(&mut app, "1");
+        app.screen = super::super::Screen::Home;
+        app.tick();
+        assert_eq!(app.typed_tempo(), None);
     }
 
     #[test]

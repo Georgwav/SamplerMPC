@@ -46,6 +46,8 @@ impl App {
 
     pub fn close_os(&mut self) {
         self.os = None;
+        // The BPM being typed is on the screen that just closed.
+        self.typing_tempo = None;
         self.os_pointer = None;
         self.changed = true;
     }
@@ -247,8 +249,8 @@ impl App {
         match hit.spot {
             Spot::Tempo => {
                 let tempo = self.os_from + f64::from(by.0 - by.1) * 0.2;
-                let tempo = (tempo.clamp(40.0, 240.0) * 2.0).round() / 2.0;
-                self.edit_sequence("tempo", |one| one.tempo = tempo);
+                let tempo = (tempo * 2.0).round() / 2.0;
+                self.set_tempo(tempo);
             }
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             _ => {

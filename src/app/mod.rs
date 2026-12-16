@@ -747,6 +747,11 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        // Typing a BPM only shows on the touch screen and the Tempo page; leaving both ends it.
+        if self.typing_tempo.is_some() && self.os.is_none() && self.screen != Screen::Tempo {
+            self.typing_tempo = None;
+            self.changed = true;
+        }
         self.follow_midi();
         while let Some(done) = self.worker.next() {
             match done {
@@ -1554,8 +1559,8 @@ impl App {
             return;
         }
         let beat = (now - self.taps[0]).as_secs_f64() / gaps as f64;
-        let tempo = (60.0 / beat).clamp(40.0, 240.0).round();
-        self.edit_sequence("tempo", |sequence| sequence.tempo = tempo);
+        let tempo = (60.0 / beat).round();
+        self.set_tempo(tempo);
     }
 
     /// Fits the selected sound to the sequence's tempo.

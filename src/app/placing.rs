@@ -239,6 +239,12 @@ impl App {
 
     /// What a press on a pad does right now. The press, the pad lights, the banner on both
     /// screens and BACK all ask this, so they never disagree.
+    /// What SHIFT + SOFT TO HARD turns the 16 levels to next.
+    pub(crate) fn next_levels(&self) -> LevelsOf {
+        let now = LevelsOf::ALL.iter().position(|one| *one == self.levels_of);
+        LevelsOf::ALL[now.map_or(0, |now| (now + 1) % LevelsOf::ALL.len())]
+    }
+
     pub(crate) fn pad_role(&self) -> PadRole {
         let notes_or_levels = self.scale.is_some() || self.levels;
         if self.placing.is_some() {
@@ -377,7 +383,7 @@ impl App {
             ),
             PadRole::Steps if self.levels => (
                 "Steps · levels wait".to_owned(),
-                "The pads are steps here. 16 LEVELS again: off".to_owned(),
+                "The pads are steps here. SOFT TO HARD again: off".to_owned(),
             ),
             PadRole::Steps => return None,
             PadRole::Pick => (
@@ -410,7 +416,11 @@ impl App {
                         self.levels_of.name(),
                         self.repeat_words()
                     ),
-                    format!("{how}. {}", off("16 LEVELS")),
+                    format!(
+                        "{how}. {}. SHIFT + it: {}",
+                        off("SOFT TO HARD"),
+                        self.next_levels().name().to_lowercase()
+                    ),
                 )
             }
             PadRole::Put(_) | PadRole::Play if !self.solo.is_empty() => {
@@ -431,7 +441,7 @@ impl App {
                     off("SHIFT + REPEAT").replace(": off", ": all off")
                 ),
             ),
-            PadRole::Put(_) | PadRole::Play => return None,
+            PadRole::Put(_) | PadRole::Bring(_) | PadRole::Part | PadRole::Play => return None,
         };
         Some((what, leave))
     }
@@ -542,7 +552,13 @@ impl App {
         }
         match self.pad_role() {
             PadRole::Place => self.cancel_placing(),
-            PadRole::Put(_) | PadRole::Play | PadRole::Steps if self.taken().is_none() => {
+            PadRole::Put(_)
+            | PadRole::Bring(_)
+            | PadRole::Part
+            | PadRole::Play
+            | PadRole::Steps
+                if self.taken().is_none() =>
+            {
                 if !self.solo.is_empty() {
                     self.solo.clear();
                     self.sync();

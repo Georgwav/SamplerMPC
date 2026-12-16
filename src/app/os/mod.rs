@@ -431,6 +431,7 @@ impl App {
             }
             Spot::Pad(pad) | Spot::Row(pad) => self.release_pad(pad),
             Spot::Key(row) => self.release_pad(KEY_HELD + row),
+            Spot::Xy => self.end_xy(),
             _ => {}
         }
         self.os_paint = None;

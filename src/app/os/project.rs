@@ -18,6 +18,25 @@ impl App {
         self.changed = true;
     }
 
+    /// Another beat opens: no mode of the pads carries over into it.
+    pub(in crate::app) fn end_pad_modes(&mut self) {
+        self.copy = Default::default();
+        self.erase = Default::default();
+        self.mute = false;
+        self.soloing = false;
+        self.placing = None;
+        self.levels = false;
+        if let Some(scale) = self.scale.take() {
+            self.kept_scale = scale;
+        }
+        self.xy = false;
+        self.xy_from = None;
+        self.beats_ask = None;
+        self.send(crate::audio::engine::Command::Arp(
+            crate::audio::engine::Arp::Off,
+        ));
+    }
+
     pub(super) fn os_project(&self) -> Option<ProjectView> {
         let trash = self.project_sheet?;
         let typed = match self.typing() {

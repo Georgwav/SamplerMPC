@@ -173,7 +173,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         ty += step;
     }
     ty += 10.0;
-    ui.caption("WHOLE MIX", rx, ty + 12.0, side);
+    ui.caption("MASTER FX (SHIFT + MIX)", rx, ty + 12.0, side);
     ty += 22.0;
     for (index, knob) in view.master.iter().enumerate() {
         // A knob that plays back recorded moves says so, with a key to clear them.
@@ -333,14 +333,14 @@ fn meter(ui: &mut Ui, [x, y, w, h]: [f32; 4], share: f32) {
     }
 }
 
-/// The Master strip: the device's output level, a meter per side, and a light that comes on
+/// The Main volume strip: the device's output level, a meter per side, and a light that comes on
 /// when the sound hits the top.
 fn out_strip(ui: &mut Ui, out: &Out, rect: [f32; 4], fader_from: f32) {
     let [sx, top, strip_w, tall] = rect;
     ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
     let middle = sx + strip_w / 2.0;
     ui.text(
-        "Master",
+        "Main volume",
         middle,
         top + 15.0,
         12.0,

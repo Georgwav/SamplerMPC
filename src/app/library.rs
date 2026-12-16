@@ -1051,6 +1051,7 @@ impl App {
     pub(super) fn open_project(&mut self, folder: PathBuf, project: Project) {
         self.save();
         self.send(Command::Silence);
+        self.end_pad_modes();
         self.splitting = None;
         self.take = None;
         self.pending = Pending::default();

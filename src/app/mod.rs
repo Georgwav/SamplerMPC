@@ -56,6 +56,7 @@ const STEPWISE: &[&str] = &[
     "hits",
     "layer",
     "loop",
+    "meter",
     "mute",
     "normalise",
     "remove",
@@ -63,6 +64,8 @@ const STEPWISE: &[&str] = &[
     "replace",
     "reverse",
     "sequence",
+    "song",
+    "song repeats",
     "sound",
     "split",
     "step",
@@ -375,6 +378,11 @@ pub struct App {
     outline: Option<Outline>,
     past: Vec<Project>,
     future: Vec<Project>,
+    /// What each step of `past` and `future` was, lined up from their ends: undo names it.
+    past_what: Vec<&'static str>,
+    future_what: Vec<&'static str>,
+    /// A push on BEATS that asks first, on this row: PUSH again does it.
+    beats_ask: Option<usize>,
     /// The last edit: what, on which pad and sequence, and when. Knob turns join it.
     last_edit: Option<(&'static str, Selection, Instant)>,
     unsaved: Option<Instant>,
@@ -575,6 +583,9 @@ impl App {
             outline: None,
             past: Vec::new(),
             future: Vec::new(),
+            past_what: Vec::new(),
+            future_what: Vec::new(),
+            beats_ask: None,
             last_edit: None,
             unsaved: None,
             save_failed: false,
@@ -806,10 +817,7 @@ impl App {
                     && now - at < ONE_EDIT
             });
         if !same {
-            self.past.push(before);
-            if self.past.len() > MOST_UNDO {
-                self.past.remove(0);
-            }
+            self.push_past(before, what);
         }
         self.last_edit = Some((what, here, now));
         self.future.clear();
@@ -905,16 +913,41 @@ impl App {
         });
     }
 
+    /// Keeps the project as it was before an edit, and what the edit was, for UNDO.
+    fn push_past(&mut self, before: Project, what: &'static str) {
+        line_up(&self.past, &mut self.past_what);
+        self.past.push(before);
+        self.past_what.push(what);
+        if self.past.len() > MOST_UNDO {
+            self.past.remove(0);
+            self.past_what.remove(0);
+        }
+    }
+
+    /// UNDO, or REDO when not `back`: it says what it took back, and where.
     pub fn undo(&mut self, back: bool) {
         let old_pads = self.pads().to_vec();
         let old_sequences = self.project.sequences.clone();
-        let (from, to) = if back {
-            (&mut self.past, &mut self.future)
+        line_up(&self.past, &mut self.past_what);
+        line_up(&self.future, &mut self.future_what);
+        let (from, from_what, to, to_what) = if back {
+            (
+                &mut self.past,
+                &mut self.past_what,
+                &mut self.future,
+                &mut self.future_what,
+            )
         } else {
-            (&mut self.future, &mut self.past)
+            (
+                &mut self.future,
+                &mut self.future_what,
+                &mut self.past,
+                &mut self.past_what,
+            )
         };
         while from.last() == Some(&self.project) {
             from.pop();
+            from_what.pop();
         }
         let Some(project) = from.pop() else {
             self.say(if back {
@@ -924,18 +957,32 @@ impl App {
             });
             return;
         };
+        let what = from_what.pop().unwrap_or("change");
         // Undo is for edits; the Whole Mix knobs stay where they are.
         let mix = self.project.mix;
         to.push(std::mem::replace(&mut self.project, project));
+        to_what.push(what);
         self.project.mix = mix;
         self.last_edit = None;
+        let mut place = String::new();
         // What changed comes into view, so the undo is seen: its sequence, then its pad.
+        // While it plays, what plays stays: the sequence is only named.
         if self.project.sequences.len() == old_sequences.len()
             && let Some(at) = (self.project.sequences.iter())
                 .zip(&old_sequences)
                 .position(|(new, old)| new != old)
+            && at != self.selection.sequence
         {
-            self.selection.sequence = at;
+            let name = &self.project.sequences[at].name;
+            if self.playing() {
+                place = format!(" in {name}, which is not the one playing");
+            } else {
+                place = format!(" in {name}, shown now");
+                self.selection.sequence = at;
+                if self.screen == Screen::Song {
+                    self.row = self.sequence_row(at);
+                }
+            }
         }
         self.selection.sequence = self
             .selection
@@ -943,7 +990,6 @@ impl App {
             .min(self.project.sequences.len() - 1);
         self.selection.track = self.selection.track.min(self.sequence().tracks.len() - 1);
         self.selection.layer = 0;
-        let mut place = String::new();
         if let Some(pad) = (self.pads().iter().zip(&old_pads)).position(|(new, old)| new != old) {
             self.select(pad);
             place = format!(" on pad {}", self.pad_name());
@@ -952,7 +998,7 @@ impl App {
         self.clamp_row();
         self.unsaved = Some(Instant::now());
         let done = if back { "Undone" } else { "Redone" };
-        self.say(format!("{done}{place}"));
+        self.say(format!("{done}: {}{place}", undo_words(what)));
     }
 
     /// Whether the work is kept, in a word: it saves by itself, and every screen says so.
@@ -1524,9 +1570,7 @@ impl App {
             | PadRole::Levels
             | PadRole::Put(_)
             | PadRole::Bring(_)
-            | PadRole::Play => {
-                self.play_pad(pad, index, velocity)
-            }
+            | PadRole::Play => self.play_pad(pad, index, velocity),
         }
         // A tapped SHIFT works once, as it does with the keys.
         self.shift &= self.shift_held;
@@ -1703,7 +1747,7 @@ impl App {
         self.selection.sequence = index;
         self.selection.track = 0;
         if self.screen == Screen::Song {
-            self.row = index;
+            self.row = self.sequence_row(index);
         }
         self.sync();
         self.clamp_row();
@@ -1802,6 +1846,16 @@ impl App {
             ));
         } else {
             self.select(bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK);
+            let from = bank * PADS_PER_BANK;
+            let used = (self.pads().iter().skip(from).take(PADS_PER_BANK))
+                .filter(|pad| !pad.layers.is_empty())
+                .count();
+            let letter = char::from(b'A' + bank as u8);
+            self.say(match used {
+                0 => format!("Bank {letter}: empty"),
+                1 => format!("Bank {letter}: 1 sound"),
+                _ => format!("Bank {letter}: {used} sounds"),
+            });
         }
     }
 
@@ -1886,6 +1940,14 @@ impl App {
                     ));
                 }
             }
+            // With the touch screen up, a page key opens its tab there: the device's own
+            // page would be hidden behind it.
+            (Key::Open(screen), shift) if let Some(tab) = self.os.and(touch_tab(screen)) => {
+                self.os = Some(tab);
+                if screen == Screen::Mix && shift {
+                    self.say("MASTER FX is on the Mixer, at the right");
+                }
+            }
             (Key::Open(screen), shift) => {
                 let screen = match screen {
                     Screen::Mix if shift => Screen::Master,
@@ -1897,7 +1959,7 @@ impl App {
                     screen
                 };
                 self.row = match self.screen {
-                    Screen::Song => self.selection.sequence,
+                    Screen::Song => self.sequence_row(self.selection.sequence),
                     _ => 0,
                 };
                 // The Library is looked through again each time Sounds opens.
@@ -1942,9 +2004,14 @@ impl App {
                 let next = (self.selection.sequence + 1) % self.project.sequences.len();
                 self.pick_sequence(next);
             }
+            // SHIFT + NEXT SEQ, printed NEW: an empty one, as the touch screen's New.
             (Key::Seq, true) => {
-                self.new_sequence(true);
+                self.new_sequence(false);
                 self.pick_sequence(self.project.sequences.len() - 1);
+                self.say(format!(
+                    "{} is new and empty. NEXT SEQ goes round them all",
+                    self.sequence().name
+                ));
             }
             (Key::Copy, true) => self.double(),
             (Key::Copy, false) => {
@@ -2052,6 +2119,24 @@ impl App {
                 }
                 self.send_pattern();
             }
+            // SHIFT + SOFT TO HARD: what the 16 levels change, in turn, and they come on.
+            (Key::Levels, true) => {
+                let next = |of: LevelsOf| {
+                    let now = LevelsOf::ALL.iter().position(|one| *one == of);
+                    LevelsOf::ALL[now.map_or(0, |now| (now + 1) % LevelsOf::ALL.len())]
+                };
+                let off = if self.levels {
+                    self.levels_of = next(self.levels_of);
+                    String::new()
+                } else {
+                    self.levels_on()
+                };
+                self.say(format!(
+                    "16 levels of {}. SHIFT + SOFT TO HARD again: {}{off}",
+                    self.levels_of.name().to_lowercase(),
+                    next(self.levels_of).name().to_lowercase()
+                ));
+            }
             (Key::Levels, _) => {
                 if self.levels {
                     self.mode_off(placing::Takes::Levels);
@@ -2142,6 +2227,12 @@ impl App {
                 let song_shown =
                     self.screen == Screen::Song || self.os == Some(crate::screen::os::Tab::Song);
                 self.song = song_shown && !self.project.song.is_empty();
+                if song_shown && !self.song {
+                    self.say(format!(
+                        "The song has no parts yet, so {} plays",
+                        self.sequence().name
+                    ));
+                }
                 self.send_pattern();
                 self.send(Command::Play);
             }
@@ -2389,7 +2480,7 @@ impl App {
     /// Before recording, so one undo takes all of it back.
     fn past_record(&mut self) {
         if self.recording == Recording::On || self.overdub {
-            self.past.push(self.project.clone());
+            self.push_past(self.project.clone(), "recording");
             self.future.clear();
             self.last_edit = None;
         }
@@ -2426,7 +2517,7 @@ impl App {
             };
             // SELECT lands on the sequence that plays, not on the row it had there.
             self.row = if self.screen == Screen::Song {
-                self.selection.sequence
+                self.sequence_row(self.selection.sequence)
             } else {
                 0
             };
@@ -2806,6 +2897,55 @@ impl App {
 }
 
 /// Half a second on, half off: a light waiting for you.
+/// The touch screen's tab for a page of the device, where it has one.
+fn touch_tab(screen: Screen) -> Option<crate::screen::os::Tab> {
+    use crate::screen::os::Tab;
+    Some(match screen {
+        Screen::Home => Tab::Main,
+        Screen::Sounds => Tab::Sounds,
+        Screen::Sample | Screen::Chop => Tab::Sample,
+        Screen::Pad => Tab::Program,
+        Screen::Steps => Tab::Grid,
+        Screen::Mix | Screen::Master => Tab::Mixer,
+        Screen::Song => Tab::Song,
+        _ => return None,
+    })
+}
+
+/// Lines the names of undo steps up with the steps, from the end: a stack cleared or
+/// trimmed elsewhere leaves names that no longer belong.
+fn line_up(stack: &[Project], what: &mut Vec<&'static str>) {
+    if what.len() > stack.len() {
+        what.drain(..what.len() - stack.len());
+    }
+    while what.len() < stack.len() {
+        what.insert(0, "change");
+    }
+}
+
+/// An edit's name as UNDO says it.
+fn undo_words(what: &'static str) -> &'static str {
+    match what {
+        "add" => "sound added",
+        "remove" => "sound removed",
+        "put" => "sound put on a pad",
+        "sequence" => "new sequence",
+        "delete sequence" => "sequence deleted",
+        "erase" => "erase",
+        "copy" => "pad copy",
+        "step" | "step value" => "step",
+        "paint" => "hits on the grid",
+        "hits" => "soft to hard layers",
+        "echo" => "echo",
+        "level" => "pad level",
+        "gain" => "sound gain",
+        "song" => "song order",
+        "song repeats" => "song repeats",
+        "moves" => "knob moves",
+        other => other,
+    }
+}
+
 pub(crate) fn blink() -> bool {
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
     START.elapsed().as_millis() % 1000 < 500
@@ -3005,6 +3145,9 @@ mod light_tests {
         app.push_select();
         app.turn_select(-50);
         app.push_select();
+        assert_eq!(app.folder, was, "a new beat asks first");
+        assert!(app.page().hint.contains("PUSH again"));
+        app.push_select();
         assert_ne!(app.folder, was, "a new beat, in its own folder");
         assert_eq!(app.screen, Screen::Home);
         let _ = std::fs::remove_dir_all(&app.folder);
@@ -3126,7 +3269,7 @@ mod swarm_tests {
         app.row = 5;
         app.press(Key::Back);
         assert_eq!(app.screen, Screen::Song);
-        assert_eq!(app.row, app.selection.sequence);
+        assert_eq!(app.row, app.sequence_row(app.selection.sequence));
     }
 
     #[test]
@@ -3146,7 +3289,7 @@ mod swarm_tests {
         app.set_fader(0.5);
         let popup = app.page().popup.unwrap();
         assert_eq!(popup.name, "Pad A01 level");
-        assert_eq!(popup.value, "50%");
+        assert_eq!(popup.value, "50% (main volume 100%)");
     }
 }
 
@@ -3192,5 +3335,31 @@ mod undo_tests {
         app.undo(true);
         assert_ne!(app.pads()[0].level, 0.4);
         assert_ne!(app.pads()[0].level, 0.5);
+    }
+
+    #[test]
+    fn undo_says_what_it_took_back_and_where() {
+        let mut app = app();
+        app.select(2);
+        app.edit_pad("mute", |pad| pad.mute = true);
+        app.undo(true);
+        assert_eq!(app.page().hint, "Undone: mute on pad A3");
+        app.undo(false);
+        assert_eq!(app.page().hint, "Redone: mute on pad A3");
+        // A change in another sequence brings it into view, and says so.
+        app.new_sequence(false);
+        app.selection.sequence = 0;
+        app.set_tempo(101.0);
+        app.selection.sequence = 1;
+        app.undo(true);
+        let first = app.project.sequences[0].name.clone();
+        assert_eq!(
+            app.page().hint,
+            format!("Undone: tempo in {first}, shown now")
+        );
+        assert_eq!(app.selection.sequence, 0);
+        app.undo(true);
+        assert_eq!(app.page().hint, "Undone: new sequence");
+        assert_eq!(app.project.sequences.len(), 1);
     }
 }

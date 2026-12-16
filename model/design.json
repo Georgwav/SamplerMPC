@@ -97,7 +97,7 @@
       }
     },
     "legend": {
-      "$comment": "One face, upper case, three sizes (cm). The name sits in the same place on every key of a size; what SHIFT does sits right under it in SHIFT's orange. A long name wraps to two lines and never shrinks below name.",
+      "$comment": "One face (Inter, Blender's built-in text face), upper case, three sizes (cm). The name sits in the same place on every key of a size; what SHIFT does sits right under it in SHIFT's orange. A long name wraps to two lines and never shrinks below name.",
       "font": "Inter",
       "name": 0.28,
       "second": 0.21,

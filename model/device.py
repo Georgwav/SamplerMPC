@@ -189,9 +189,8 @@ FONTS: dict = {}
 
 
 FALLBACK_FONT = os.path.join(HERE, "../assets/fonts/SpaceGrotesk.ttf")
-# The one face of the device's print (design.json system.legend.font), bundled so every build looks the same.
+# The device's print is Inter (design.json system.legend.font): Blender's own built-in face.
 LEGEND = DESIGN["system"]["legend"]
-PRINT_FONT = os.path.join(HERE, "../assets/fonts", LEGEND["font"].replace(" ", "") + ".ttf")
 
 
 def font(path):
@@ -203,7 +202,8 @@ def font(path):
 
 def text(body, x, y, size, z, material=PRINT, align="CENTER", typeface=None):
     cu = bpy.data.curves.new("t", "FONT")
-    cu.font = font(typeface or PRINT_FONT)
+    if typeface:
+        cu.font = font(typeface)
     cu.body = body
     cu.size = size * M
     cu.align_x = align

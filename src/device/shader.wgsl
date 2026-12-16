@@ -92,8 +92,9 @@ fn covered(at: f32, half: f32, spread: f32) -> f32 {
   return 0.5 * (tanh(clamp((at + half) * k, -9.0, 9.0)) - tanh(clamp((at - half) * k, -9.0, 9.0)));
 }
 
-const ROOM = vec3f(0.36, 0.362, 0.37);
+const ROOM = vec3f(ROOM_TONE, ROOM_TONE * 1.005, ROOM_TONE * 1.028);
 const FLOOR = vec3f(0.87, 0.86, 0.83);
+const FILL = vec3f(0.36, 0.362, 0.37);
 
 /// The studio as seen along a ray, blurred by how rough the surface is.
 fn studio(origin: vec3f, ray: vec3f, blur: f32) -> vec3f {
@@ -115,7 +116,8 @@ fn studio(origin: vec3f, ray: vec3f, blur: f32) -> vec3f {
 fn ambient(n: vec3f) -> vec3f {
   let lamps = dot(scene.soft[0], vec4f(1.0, n)) + dot(scene.soft[1], vec4f(n.x * n.y, n.y * n.z, 3.0 * n.z * n.z - 1.0, n.x * n.z))
     + scene.soft[2].x * (n.x * n.x - n.y * n.y);
-  return mix(ROOM, FLOOR, 0.5 - 0.5 * n.y) + max(lamps, 0.0);
+  // The walls' light, kept brighter than they look in a reflection: they bounce the lamps.
+  return mix(FILL, FLOOR, 0.5 - 0.5 * n.y) + max(lamps, 0.0);
 }
 
 fn sunlight(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
@@ -178,8 +180,13 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
   var color = material.color;
   var metal = material.metal;
   if (material.kind == 1.0) {
-    let glass = shade(in.world, normal, vec3f(0.0), 0.0, 0.25, 0.15, 1.0, in.clip.xy);
-    return vec4f(screen.rgb * 1.15 + glass * 0.5, 0.0);
+    // A black panel under coated glass: the glass only shows the studio where it catches it,
+    // most at a glancing angle, sharp enough that the lamps read as streaks.
+    let view = normalize(scene.eye.xyz - in.world);
+    let facing = clamp(dot(normal, view), 0.0, 1.0);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+    let mirror = studio(in.world, reflect(-view, normal), 0.004) * fresnel * SCREEN_GLASS;
+    return vec4f(screen.rgb * 1.15 * (1.0 - fresnel) + mirror, 0.0);
   }
   if (material.kind == 2.0) {
     if (cut < 0.02) { discard; }
@@ -243,5 +250,8 @@ fn pits(p: vec2f, share: f32) -> f32 {
   let local = (scene.device * vec4f(in.world, 1.0)).xyz;
   let outside = length(max(abs(local) - scene.half_size.xyz, vec3f(0.0)));
   let open = 1.0 - 0.6 * exp(-outside / 0.007) - 0.14 * exp(-outside / 0.05);
-  return vec4f(shade(in.world, vec3f(0.0, 1.0, 0.0), color, 0.0, TABLE_ROUGHNESS, 0.0, open, in.clip.xy), 0.0);
+  // The lamps make a pool of light round the device; the table falls off into the room past it.
+  let reach = length(local.xz) / POOL_SIZE;
+  let pool = mix(POOL_EDGE, 1.0, exp(-reach * reach));
+  return vec4f(pool * shade(in.world, vec3f(0.0, 1.0, 0.0), color, 0.0, TABLE_ROUGHNESS, 0.0, open, in.clip.xy), 0.0);
 }

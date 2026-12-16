@@ -4,6 +4,7 @@ mod library;
 mod midi;
 mod os;
 mod pages;
+mod rows;
 mod tempo;
 mod text;
 pub mod worker;
@@ -55,8 +56,14 @@ pub enum Screen {
     Master,
     /// The tempo, swing and length, with TAP to tap it in.
     Tempo,
+    /// What the pads play with NOTES on: scale, key, octave, chords, arpeggio.
+    Notes,
+    /// How a held pad repeats with REPEAT on.
+    Repeat,
     /// Writing the beat out as a file, from the last row of SONG.
     Export,
+    /// Starting a new beat or opening another, from the last row of SONG.
+    Beats,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,8 +129,8 @@ pub(crate) const REPEATS: [(&str, u32); 7] = [
     ("1/32", PPQ / 8),
     ("1/32 triplet", PPQ / 12),
 ];
-/// The REPEAT key steps through the most played, in this order, then off.
-const KEY_REPEATS: [usize; 4] = [3, 1, 5, 4];
+/// REPEAT comes on at 1/16 the first time.
+const KEY_REPEAT: usize = 3;
 /// What the grid's cells and recorded hits snap to, coarse to fine, as the Grid tab
 /// shows them; the last one leaves hits as played.
 pub(crate) const TIMINGS: [(&str, u32); 5] = [
@@ -356,6 +363,13 @@ pub struct App {
     browse: os::Browse,
     /// The BPM typed so far, while one is being typed.
     typing_tempo: Option<String>,
+    /// The scale and repeat speed NOTES and REPEAT come back on with.
+    kept_scale: usize,
+    kept_repeat: usize,
+    /// The part of the chopped sound the CHOP page's Part knob last played.
+    part_at: usize,
+    /// Where a cut by hand goes on the CHOP page: roughly, and a little either side of that.
+    cut_at: (f32, f32),
 }
 
 type Chopped = (
@@ -492,6 +506,10 @@ impl App {
             record_pass: None,
             browse: os::Browse::default(),
             typing_tempo: None,
+            kept_scale: 0,
+            kept_repeat: KEY_REPEAT,
+            part_at: 0,
+            cut_at: (0.5, 0.5),
         };
         app.sync();
         app.mix_from_project();
@@ -1371,7 +1389,7 @@ impl App {
     /// Turns the latch on or off; off, every note it kept repeating stops.
     fn set_latch(&mut self, on: bool) {
         if on && self.repeat.is_none() {
-            self.repeat = Some(KEY_REPEATS[0]);
+            self.repeat = Some(self.kept_repeat);
             self.send_pattern();
         }
         self.latch = on;
@@ -1591,7 +1609,8 @@ impl App {
                 self.new_sequence(true);
                 self.pick_sequence(self.project.sequences.len() - 1);
             }
-            (Key::Copy, _) => {
+            (Key::Copy, true) => self.double(),
+            (Key::Copy, false) => {
                 self.copy = !self.copy;
                 (self.erase, self.mute) = (false, false);
             }
@@ -1650,22 +1669,27 @@ impl App {
                 });
             }
             (Key::Repeat, false) => {
-                let at = KEY_REPEATS.iter().position(|one| Some(*one) == self.repeat);
-                self.repeat = match at {
-                    None if self.repeat.is_some() => None,
-                    None => Some(KEY_REPEATS[0]),
-                    Some(at) => KEY_REPEATS.get(at + 1).copied(),
-                };
-                if self.repeat.is_none() {
+                // On, it opens its page so its speed is a knob; off, it goes back.
+                if let Some(repeat) = self.repeat {
+                    self.kept_repeat = repeat;
+                    self.repeat = None;
                     self.set_latch(false);
+                    self.leave(Screen::Repeat);
+                    self.say("Repeat is off");
+                } else {
+                    self.repeat = Some(self.kept_repeat);
+                    self.open_own(Screen::Repeat);
+                    self.say(match self.scale {
+                        Some(_) => format!(
+                            "Hold notes: they play in turn every {}",
+                            REPEATS[self.kept_repeat].0
+                        ),
+                        None => format!(
+                            "Hold a pad: it repeats every {}",
+                            REPEATS[self.kept_repeat].0
+                        ),
+                    });
                 }
-                self.say(match self.repeat {
-                    Some(repeat) if self.scale.is_some() => {
-                        format!("Hold notes: they play in turn every {}", REPEATS[repeat].0)
-                    }
-                    Some(repeat) => format!("Hold a pad: it repeats every {}", REPEATS[repeat].0),
-                    None => "Repeat is off".into(),
-                });
                 self.send_pattern();
             }
             (Key::Levels, _) => {
@@ -1690,15 +1714,21 @@ impl App {
                 });
             }
             (Key::Notes, false) => {
-                self.levels = false;
-                self.scale = next(self.scale, SCALES.len());
-                self.say(match self.scale {
-                    Some(scale) => format!(
+                // On, it opens its page so scale, key and octave are knobs; off, it goes back.
+                if let Some(scale) = self.scale {
+                    self.kept_scale = scale;
+                    self.scale = None;
+                    self.leave(Screen::Notes);
+                    self.say("Notes are off");
+                } else {
+                    self.levels = false;
+                    self.scale = Some(self.kept_scale);
+                    self.open_own(Screen::Notes);
+                    self.say(format!(
                         "The pads play this sound in {} {}",
-                        ROOTS[self.root], SCALES[scale].0
-                    ),
-                    None => "Notes are off".into(),
-                });
+                        ROOTS[self.root], SCALES[self.kept_scale].0
+                    ));
+                }
                 self.send(Command::Arp(self.arpeggio()));
             }
             (Key::Mute, true) => {
@@ -1830,7 +1860,7 @@ impl App {
             self.solo.clear();
             self.sync();
         } else if self.screen != Screen::Home {
-            self.screen = if self.screen == Screen::Export {
+            self.screen = if matches!(self.screen, Screen::Export | Screen::Beats) {
                 Screen::Song
             } else {
                 Screen::Home
@@ -1989,12 +2019,14 @@ impl App {
             if self.playing() && self.step_now() == step {
                 return (3, 1.0);
             }
-            return (
-                0,
-                self.step_levels()
-                    .get(step)
-                    .map_or(0.0, |level| level.min(0.8)),
-            );
+            // Steps light in the pad's own colour; the step SELECT is on glows faintly when empty.
+            let color = self.pad().map_or(0, |pad| pad.color);
+            let level = self.step_levels().get(step).copied().unwrap_or(0.0);
+            let level = match level {
+                0.0 if step == self.row => 0.15,
+                level => level.min(0.8),
+            };
+            return (color, level);
         }
         let index = self.bank * PADS_PER_BANK + pad;
         let Some(found) = self.pads().get(index) else {
@@ -2074,12 +2106,6 @@ impl App {
 fn blink() -> bool {
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
     START.elapsed().as_millis() % 1000 < 500
-}
-
-/// Off, then each choice in turn, then off again.
-fn next(now: Option<usize>, count: usize) -> Option<usize> {
-    let next = now.map_or(0, |now| now + 1);
-    (next < count).then_some(next)
 }
 
 /// A new project with the starter kit on its first sixteen pads.
@@ -2214,5 +2240,49 @@ mod light_tests {
         let selected = app.selection.pad % PADS_PER_BANK;
         assert_eq!(app.pad_light(selected).0, 3);
         assert!(app.busy());
+    }
+
+    #[test]
+    fn steps_light_in_the_pads_colour_with_the_chosen_step_faint() {
+        let mut app = app();
+        let color = app.pad().unwrap().color;
+        app.press(Key::Open(Screen::Steps));
+        assert_eq!(
+            app.pad_light(0),
+            (color, 0.15),
+            "the chosen step, still empty"
+        );
+        app.push_select();
+        let (lit, level) = app.pad_light(0);
+        assert_eq!(lit, color);
+        assert!(level > 0.15);
+        assert_eq!(app.pad_light(1).1, 0.0);
+    }
+
+    #[test]
+    fn a_new_beat_starts_from_the_last_row_of_song() {
+        let mut app = app();
+        let was = app.folder.clone();
+        app.press(Key::Open(Screen::Song));
+        app.turn_select(20);
+        app.push_select();
+        assert_eq!(app.screen, Screen::Beats);
+        let crate::screen::Body::List { rows, at } = app.page().body else {
+            panic!("Beats is a list");
+        };
+        assert_eq!(
+            rows[at].1, "open now",
+            "SELECT starts on the beat that is open"
+        );
+        assert_eq!(rows[0].0, "New beat");
+        app.press(Key::Back);
+        assert_eq!(app.screen, Screen::Song);
+        app.turn_select(20);
+        app.push_select();
+        app.turn_select(-50);
+        app.push_select();
+        assert_ne!(app.folder, was, "a new beat, in its own folder");
+        assert_eq!(app.screen, Screen::Home);
+        let _ = std::fs::remove_dir_all(&app.folder);
     }
 }

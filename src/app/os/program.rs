@@ -74,7 +74,7 @@ impl App {
     }
 
     /// Every value of the selected pad, then the notes and timing every pad shares.
-    pub(super) fn os_cards(&self) -> Vec<Card> {
+    pub(in crate::app) fn os_cards(&self) -> Vec<Card> {
         let pad = self.pad().cloned().unwrap_or_default();
         let layer = self.selection.layer_of(&self.project);
         let live = layer.is_some();
@@ -190,7 +190,7 @@ impl App {
         cards
     }
 
-    pub(super) fn set_card(&mut self, card: usize, index: usize, share: f64) {
+    pub(in crate::app) fn set_card(&mut self, card: usize, index: usize, share: f64) {
         if card < PAD_PAGES.len() {
             if self.selection.layer_of(&self.project).is_none() {
                 self.say("Put a sound on this pad first, in Sounds");

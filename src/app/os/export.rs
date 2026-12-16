@@ -303,10 +303,11 @@ mod tests {
         app.push_select();
         app.press(Key::Open(Screen::Song));
         app.turn_select(10);
+        app.turn_select(-1);
         let crate::screen::Body::List { rows, at } = app.page().body else {
             panic!("Song is a list");
         };
-        assert_eq!((rows[at].0.as_str(), at), ("Export", rows.len() - 1));
+        assert_eq!((rows[at].0.as_str(), at), ("Export", rows.len() - 2));
         app.push_select();
         assert_eq!(app.screen, Screen::Export);
         let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();

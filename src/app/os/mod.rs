@@ -119,7 +119,8 @@ impl App {
                 }
                 // The grid shows what a click does where the pointer is, so it needs no words.
                 Tab::Grid => "",
-                Tab::Sample => "Drag S and E to trim. Click the wave to hear that part",
+                // The Sample tab's grips, shading and play marks say it themselves.
+                Tab::Sample => "",
                 Tab::Program => "Drag any value. Notes and Timing work for every pad",
                 Tab::Mixer => "",
                 Tab::Sounds => "Click a sound to hear it, then put it on a pad",

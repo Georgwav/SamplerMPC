@@ -113,7 +113,9 @@ mod tests {
             color(&pad_on_screen(index, false));
         }
         for role in ["here", "time", "pads", "write"] {
-            let name = token(&format!("system.light.roles.{role}")).as_str().unwrap();
+            let name = token(&format!("system.light.roles.{role}"))
+                .as_str()
+                .unwrap();
             linear(&format!("color.glow.{name}"));
         }
         linear(&ring_light());

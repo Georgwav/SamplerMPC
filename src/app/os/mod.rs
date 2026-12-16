@@ -10,6 +10,7 @@ mod project;
 mod record;
 mod sample;
 mod shelf;
+mod song;
 mod sounds;
 
 pub(super) use export::ExportChoice;
@@ -186,6 +187,10 @@ impl App {
                 meter: sequence.meter,
                 swing: sequence.swing,
                 seconds: sequence.seconds(),
+                naming: match self.typing() {
+                    Some((crate::app::Field::Sequence(_), words)) => Some(words.to_owned()),
+                    _ => None,
+                },
             },
             tracks: sequence
                 .tracks
@@ -258,6 +263,11 @@ impl App {
             } else {
                 Default::default()
             },
+            song: if tab == Tab::Song {
+                self.os_song()
+            } else {
+                Default::default()
+            },
             export: self.os_export(),
             project: self.os_project(),
             project_name: self.project.name.clone(),
@@ -281,7 +291,7 @@ impl App {
         // A press anywhere else keeps what was typed, as a field does.
         let typing_here = matches!(
             hit.spot,
-            Spot::Search | Spot::Rename | Spot::Project(ProjectSpot::Name)
+            Spot::Search | Spot::Rename | Spot::RenameSequence | Spot::Project(ProjectSpot::Name)
         );
         if self.text.is_some() && !typing_here {
             self.finish_typing();
@@ -348,6 +358,7 @@ impl App {
             // Each tab answers its own.
             _ => {
                 let _ = self.main_press(hit)
+                    || self.song_press(hit)
                     || self.grid_press(hit, (x, y))
                     || self.sample_press(hit, x)
                     || self.record_press(hit);
@@ -791,6 +802,7 @@ mod tests {
         for tab in [
             Tab::Main,
             Tab::Grid,
+            Tab::Song,
             Tab::Sample,
             Tab::Program,
             Tab::Mixer,
@@ -996,5 +1008,89 @@ mod tests {
         let view = app.os_view();
         assert_eq!(view.grid.lane_kind, 2);
         assert_eq!(view.grid.marks[0][0].1, 4);
+    }
+
+    #[test]
+    fn play_while_armed_counts_in_before_it_records() {
+        let mut app = app();
+        app.press(Key::Record);
+        assert_eq!(app.recording, Recording::Armed);
+        app.press(Key::Play);
+        assert_eq!(app.recording, Recording::On);
+        assert!(app.counting_in());
+        assert!(app.record_progress().unwrap().1.starts_with("Count-in"));
+        let before = app.sequence().tracks[0].events.len();
+        hit(&mut app, 3, 0);
+        assert_eq!(app.sequence().tracks[0].events.len(), before);
+    }
+
+    #[test]
+    fn a_sequence_is_renamed_copied_and_deleted_from_the_main_tab() {
+        let mut app = app();
+        let delete = |app: &mut App| {
+            app.open_os();
+            app.os = Some(Tab::Main);
+            let (_, hits) = draw(&app.os_view(), (1080, 800), 1.0);
+            hits.into_iter()
+                .find(|hit| hit.spot == Spot::DeleteSequence)
+        };
+        // One sequence can't be deleted.
+        assert!(delete(&mut app).is_none());
+        let rename = find_on(&mut app, Tab::Main, |spot| *spot == Spot::RenameSequence);
+        app.os_press(rename, middle(rename));
+        assert!(app.os_view().sequence.naming.is_some());
+        for _ in 0..20 {
+            app.type_text(crate::app::TextKey::Erase);
+        }
+        app.type_text(crate::app::TextKey::Text("Verse".into()));
+        app.type_text(crate::app::TextKey::Done);
+        assert_eq!(app.sequence().name, "Verse");
+        let copy = find_on(&mut app, Tab::Main, |spot| *spot == Spot::CopySequence);
+        app.os_press(copy, middle(copy));
+        assert_eq!(app.project.sequences.len(), 2);
+        assert_eq!(app.sequence().name, "Verse copy");
+        assert_eq!(
+            app.sequence().tracks[0].events,
+            app.project.sequences[0].tracks[0].events
+        );
+        app.project.song = vec![crate::project::model::SongStep {
+            sequence: app.sequence().id,
+            repeats: 2,
+        }];
+        app.show_sequence(0);
+        let delete = delete(&mut app).expect("two can lose one");
+        app.os_press(delete, middle(delete));
+        assert_eq!(app.project.sequences.len(), 1);
+        assert_eq!(app.sequence().name, "Verse copy");
+        assert!(app.project.song.is_empty() || app.project.song[0].sequence == app.sequence().id);
+        app.undo(true);
+        assert_eq!(app.project.sequences.len(), 2);
+    }
+
+    #[test]
+    fn swing_is_set_on_the_grid_and_off_beats_lean_with_it() {
+        let mut app = app();
+        app.sequence_mut_for_test().swing = 0.5;
+        app.sequence_mut_for_test().tracks[0].events = vec![crate::project::model::Event {
+            tick: STEP,
+            pad: 0,
+            velocity: 100,
+            tune: 0,
+            length: STEP,
+            chance: 100,
+            ratchet: 1,
+        }];
+        let more = find_on(&mut app, Tab::Grid, |spot| *spot == Spot::SwingBy(1));
+        for _ in 0..4 {
+            app.os_press(more, middle(more));
+        }
+        assert!((app.sequence().swing - 0.58).abs() < 1e-9);
+        let sequence = app.sequence().clone();
+        let grid = app.os_grid(&sequence);
+        assert!((grid.late[0][1] - 0.16).abs() < 1e-4, "{}", grid.late[0][1]);
+        // Straight has no key to go lower.
+        app.sequence_mut_for_test().swing = 0.5;
+        let (_, hits) = draw(&app.os_view(), (1270, 600), 1.2);
+        assert!(!hits.iter().any(|hit| hit.spot == Spot::SwingBy(-1)));
     }
 }

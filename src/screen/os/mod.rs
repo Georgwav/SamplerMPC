@@ -19,6 +19,7 @@ mod program;
 mod project;
 mod record;
 mod sample;
+mod song;
 mod sounds;
 
 pub use export::{ExportSpot, ExportView};
@@ -29,6 +30,7 @@ pub use program::{Card, Control};
 pub use project::{ProjectSpot, ProjectView};
 pub use record::{LENGTHS, Rec, RecState};
 pub use sample::{BY_HAND, Sample, Stems};
+pub use song::{SongPart, SongView};
 pub use sounds::{Browser, SoundRow};
 
 use grid::grid_page;
@@ -36,6 +38,7 @@ use main::main_page;
 use mixer::mixer_page;
 use program::program_page;
 use sample::sample_page;
+use song::song_page;
 use sounds::sounds_page;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,15 +46,17 @@ pub enum Tab {
     #[default]
     Main,
     Grid,
+    Song,
     Sample,
     Program,
     Mixer,
     Sounds,
 }
 
-pub const TABS: [(Tab, &str); 6] = [
+pub const TABS: [(Tab, &str); 7] = [
     (Tab::Main, "Main"),
     (Tab::Grid, "Grid"),
+    (Tab::Song, "Song"),
     (Tab::Sample, "Sample"),
     (Tab::Program, "Program"),
     (Tab::Mixer, "Mixer"),
@@ -117,6 +122,7 @@ pub struct View {
     pub xy: Option<[f32; 2]>,
     pub echo_time: u8,
     pub browser: Browser,
+    pub song: SongView,
     /// The export sheet, over everything, while it is open.
     pub export: Option<ExportView>,
     /// The project sheet, over everything, while it is open.
@@ -144,6 +150,8 @@ pub struct Sequence {
     pub meter: (u8, u8),
     pub swing: f64,
     pub seconds: f64,
+    /// The new name typed so far, while the sequence is being renamed.
+    pub naming: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -218,6 +226,21 @@ pub enum Spot {
     Undo(bool),
     Sequence(i32),
     NewSequence,
+    /// Type a new name for the sequence.
+    RenameSequence,
+    CopySequence,
+    DeleteSequence,
+    /// A part of the song: chooses it.
+    SongPart(usize),
+    /// The chosen part earlier or later in the song.
+    SongMove(i32),
+    /// Two points less or more swing.
+    SwingBy(i32),
+    /// The chosen part plays fewer or more times.
+    SongRepeats(i32),
+    SongRemove,
+    /// Adds a sequence, by its place in the project, after the chosen part.
+    SongAdd(usize),
     Bars(i32),
     Meter,
     Track(usize),
@@ -754,6 +777,7 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     match view.tab {
         Tab::Main => main_page(&mut ui, view, area),
         Tab::Grid => grid_page(&mut ui, view, area),
+        Tab::Song => song_page(&mut ui, view, area),
         Tab::Sample => sample_page(&mut ui, view, area),
         Tab::Program => program_page(&mut ui, view, area),
         Tab::Mixer => mixer_page(&mut ui, view, area),
@@ -878,7 +902,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         .map(|(_, name)| measure(&TEXT, name, 22.0) + 24.0)
         .sum();
     let room = wide - left - EDGE - RIGHT_KEYS - 16.0;
-    let fit = (room / natural).clamp(0.72, 1.0);
+    let fit = (room / natural).clamp(0.6, 1.0);
     let mut x = left;
     for (tab, name) in TABS {
         let size = 22.0 * fit;

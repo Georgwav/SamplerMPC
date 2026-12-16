@@ -353,6 +353,8 @@ pub struct App {
     os_stretch: Option<(u32, i8)>,
     /// What the lane under the grid shows and sets: how hard, chance or repeats.
     os_lane: usize,
+    /// The part of the song the Song tab's keys change.
+    song_at: usize,
     /// The grid as a piano roll of the selected pad, from this pitch up; None shows the pads.
     os_notes: Option<i8>,
     /// The parts last found, for which sound, stretch and way of chopping.
@@ -501,6 +503,7 @@ impl App {
             os_paint: None,
             os_stretch: None,
             os_lane: 0,
+            song_at: 0,
             os_notes: None,
             chopped: std::cell::RefCell::new(None),
             meters: Default::default(),
@@ -1042,7 +1045,8 @@ impl App {
                 if index == self.selection.pad {
                     self.played = Some((index, Instant::now()));
                 }
-                let writing = self.recording == Recording::On || self.overdub;
+                let writing =
+                    (self.recording == Recording::On || self.overdub) && !self.counting_in();
                 if !live || !writing || self.song || !self.playing() && clock > 0 {
                     return false;
                 }
@@ -1770,8 +1774,11 @@ impl App {
             (Key::Stop, _) => self.stop(),
             (Key::Play, true) => self.preview(),
             (Key::Play, false) if self.playing() => self.stop(),
+            (Key::Play, false) if self.recording == Recording::Armed => self.count_in(),
             (Key::Play, false) => {
-                self.song = self.screen == Screen::Song && !self.project.song.is_empty();
+                let song_shown =
+                    self.screen == Screen::Song || self.os == Some(crate::screen::os::Tab::Song);
+                self.song = song_shown && !self.project.song.is_empty();
                 self.send_pattern();
                 self.send(Command::Play);
             }
@@ -1783,10 +1790,38 @@ impl App {
 
     /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.
     fn start_pass(&mut self) {
+        self.start_pass_after(Duration::ZERO);
+    }
+
+    fn start_pass_after(&mut self, wait: Duration) {
         self.replaced.clear();
         let seconds = self.sequence().seconds().max(0.1);
-        let now = Instant::now();
-        self.record_pass = Some((now, now + Duration::from_secs_f64(seconds)));
+        let start = Instant::now() + wait;
+        self.record_pass = Some((start, start + Duration::from_secs_f64(seconds)));
+    }
+
+    /// Armed, PLAY clicks one bar first, then records from the top.
+    fn count_in(&mut self) {
+        let (beats, unit) = self.sequence().meter;
+        let per_tick = pattern::frames_per_tick(self.sequence(), self.rate);
+        let every = (per_tick * f64::from(PPQ * 4 / u32::from(unit).max(1))).round() as u64;
+        let wait =
+            Duration::from_secs_f64((every * u64::from(beats)) as f64 / f64::from(self.rate));
+        self.recording = Recording::On;
+        self.song = false;
+        self.start_pass_after(wait);
+        self.past_record();
+        self.send(Command::CountIn {
+            beats: u32::from(beats),
+            every,
+            bar: u32::from(beats),
+        });
+    }
+
+    /// Still clicking the count-in: nothing played yet is recorded.
+    fn counting_in(&self) -> bool {
+        self.record_pass
+            .is_some_and(|(start, _)| Instant::now() < start)
     }
 
     fn follow_pass(&mut self) {
@@ -1820,8 +1855,18 @@ impl App {
     /// While recording or waiting to: how far through one pass, and what to say about it.
     pub fn record_progress(&self) -> Option<(f32, String)> {
         match (self.recording, self.record_pass) {
-            (Recording::Armed, _) => {
-                Some((0.0, format!("Play a pad to record {}", self.length_words())))
+            (Recording::Armed, _) => Some((
+                0.0,
+                format!(
+                    "Play a pad to record {}, or PLAY to count in first",
+                    self.length_words()
+                ),
+            )),
+            (Recording::On, Some((start, _))) if Instant::now() < start => {
+                let beat =
+                    60.0 / self.sequence().tempo * 4.0 / f64::from(self.sequence().meter.1.max(1));
+                let left = (start - Instant::now()).as_secs_f64() / beat;
+                Some((0.0, format!("Count-in: {}", left.ceil().max(1.0) as u32)))
             }
             (Recording::On, Some((start, end))) => {
                 let whole = (end - start).as_secs_f32().max(0.001);

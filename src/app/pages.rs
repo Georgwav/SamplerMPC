@@ -1206,18 +1206,17 @@ impl App {
             (Screen::Song, _) => {
                 let (id, repeats) = (self.sequence().id, (share * 16.0).round() as u32);
                 self.edit("song", |project, _| {
-                    project.song.retain(|step| step.sequence != id);
-                    if repeats > 0 {
-                        project.song.push(SongStep {
+                    // Its first part takes the new count, or goes; a new one goes at the end.
+                    // The order made on the Song tab stays as it is.
+                    match project.song.iter().position(|step| step.sequence == id) {
+                        Some(at) if repeats == 0 => drop(project.song.remove(at)),
+                        Some(at) => project.song[at].repeats = repeats,
+                        None if repeats > 0 => project.song.push(SongStep {
                             sequence: id,
                             repeats,
-                        });
+                        }),
+                        None => {}
                     }
-                    // The song follows the list, top to bottom.
-                    let order: Vec<_> = project.sequences.iter().map(|one| one.id).collect();
-                    project
-                        .song
-                        .sort_by_key(|step| order.iter().position(|id| *id == step.sequence));
                 });
             }
         }

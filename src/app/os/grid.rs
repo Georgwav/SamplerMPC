@@ -122,7 +122,14 @@ impl App {
             if let Some(row) = row {
                 let here = &mut hits[row][step - from];
                 if level >= *here {
-                    late[row][step - from] = (event.tick % cell) as f32 / cell as f32;
+                    // Swing plays every second sixteenth later; it shows that way too.
+                    let swung = if cell == STEP && (event.tick / STEP) % 2 == 1 {
+                        ((sequence.swing - 0.5) * 2.0) as f32
+                    } else {
+                        0.0
+                    };
+                    late[row][step - from] =
+                        ((event.tick % cell) as f32 / cell as f32 + swung).min(1.0);
                     marks[row][step - from] = (f32::from(event.chance) / 100.0, event.ratchet);
                     if self.os_notes.is_some() {
                         lengths[row][step - from] = event.length as f32 / cell as f32;
@@ -154,6 +161,7 @@ impl App {
             marks,
             lengths,
             lane_kind,
+            swing: sequence.swing,
         }
     }
 
@@ -210,6 +218,12 @@ impl App {
                 self.say(format!("The grid and recording snap to {name}"));
             }
             Spot::Tool(tool) => self.grid_tool(tool),
+            Spot::SwingBy(by) => {
+                let swing = ((self.sequence().swing * 100.0).round() + f64::from(by) * 2.0)
+                    .clamp(50.0, 75.0)
+                    / 100.0;
+                self.edit_sequence("swing", |one| one.swing = swing);
+            }
             Spot::Page(by) => {
                 let total = (self.sequence().ticks() / self.cell_ticks()).max(1) as i32;
                 let per = self.per_page() as i32;

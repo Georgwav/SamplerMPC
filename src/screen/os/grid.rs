@@ -35,6 +35,8 @@ pub struct Grid {
     pub lengths: Vec<Vec<f32>>,
     /// What the lane under the grid shows and sets, by its place in LANES.
     pub lane_kind: usize,
+    /// Where the off-beat sixteenth falls: 0.5 is straight, 0.75 the most swing.
+    pub swing: f64,
 }
 
 /// What the lane under the grid can show and set for the selected pad's hits.
@@ -100,10 +102,20 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         .filter(|now| (grid.from..grid.from + grid.steps).contains(now))
     {
         let sx = cells[0] + (now - grid.from) as f32 * step_w;
+        // Brighter while recording, so it's plain that what is played is written down.
+        let strength = if view.recording { 0.6 } else { 0.3 };
         ui.fill(
             [sx, top - 4.0, step_w, tall + lane + 14.0],
             3.0,
-            mix(ui.inks.back, ui.inks.accent, 0.3),
+            mix(ui.inks.back, ui.inks.accent, strength),
+        );
+    }
+    if view.recording {
+        ui.outline(
+            [cells[0] - 4.0, top - 4.0, cells[2] + 8.0, tall + 8.0],
+            8.0,
+            ui.inks.accent,
+            2.0,
         );
     }
     let light = ui.inks.light;
@@ -345,7 +357,18 @@ fn head(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
         (bars != Some(1), Spot::Bars(-1)),
         (bars != Some(64), Spot::Bars(1)),
     );
-    let mut end = length[0] - GAP;
+    // Swing, between a key for less and one for more; the off-beat hits lean later with it.
+    let swing_w = if narrow { 112.0 } else { 136.0 };
+    let swing = [length[0] - GAP - swing_w, top, swing_w, KEY];
+    ui.caption("SWING", swing[0], caption, swing_w);
+    stepper(
+        ui,
+        swing,
+        &format!("{:.0}%", grid.swing * 100.0),
+        (grid.swing > 0.505, Spot::SwingBy(-1)),
+        (grid.swing < 0.745, Spot::SwingBy(1)),
+    );
+    let mut end = swing[0] - GAP;
     if grid.total > grid.steps && grid.bar > 0 {
         let first = grid.from / grid.bar + 1;
         let last = (grid.from + grid.steps).div_ceil(grid.bar);

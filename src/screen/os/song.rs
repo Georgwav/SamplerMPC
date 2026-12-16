@@ -1,0 +1,247 @@
+//! The Song tab: the song as a row of parts, each a sequence played some times, and the
+//! sequences to add to it. A part's width is how long it plays, so the song reads at a glance.
+
+use super::*;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SongView {
+    pub parts: Vec<SongPart>,
+    /// The part the keys under the row change.
+    pub at: Option<usize>,
+    /// The part playing now, and how far through it.
+    pub now: Option<(usize, f32)>,
+    /// Every sequence, to add: its name, its colour and how long one pass is, in words.
+    pub sequences: Vec<(String, u8, String)>,
+    /// How long the whole song is, in words.
+    pub length: String,
+    /// Whether the song is what plays.
+    pub playing: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SongPart {
+    pub name: String,
+    pub color: u8,
+    pub repeats: u32,
+    pub seconds: f64,
+}
+
+const KEY: f32 = 36.0;
+
+pub(super) fn song_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
+    let song = &view.song;
+    ui.caption("SONG", x, y + 12.0, 120.0);
+    let play = [x, y + 22.0, 150.0, KEY];
+    let (words, spot) = if song.playing {
+        ("Stop", Spot::Stop)
+    } else {
+        ("Play song", Spot::Play)
+    };
+    ui.button(play, words, song.playing, spot);
+    ui.text(
+        &song.length,
+        x + 166.0,
+        y + 22.0 + KEY / 2.0 + 5.0,
+        14.0,
+        ui.inks.dim,
+        0.0,
+        w - 170.0,
+    );
+    let row = [x, y + 22.0 + KEY + 16.0, w, (h * 0.26).clamp(90.0, 150.0)];
+    parts(ui, song, row);
+    let mut top = row[1] + row[3] + 14.0;
+    if let Some(at) = song.at.filter(|at| *at < song.parts.len()) {
+        part_keys(ui, song, at, [x, top, w]);
+    }
+    top += 18.0 + KEY + 22.0;
+    add_keys(ui, song, [x, top, w, y + h - top]);
+}
+
+/// The row of parts, as wide as they play; the one chosen is ringed, the one playing has a
+/// line where it has got to.
+fn parts(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
+    ui.outline([x, y, w, h], 12.0, ui.inks.line, 1.5);
+    if song.parts.is_empty() {
+        ui.label(
+            "The song is empty: add a sequence from below",
+            [x, y, w, h],
+            14.0,
+            ui.inks.dim,
+        );
+        return;
+    }
+    let inner = [x + 8.0, y + 8.0, w - 16.0, h - 16.0];
+    let whole: f64 = song
+        .parts
+        .iter()
+        .map(|part| part.seconds * f64::from(part.repeats))
+        .sum::<f64>()
+        .max(0.001);
+    // Each part at least wide enough to name; the rest shared by how long they play.
+    let least = 64.0f32.min(inner[2] / song.parts.len() as f32);
+    let spare = (inner[2] - least * song.parts.len() as f32).max(0.0);
+    let mut left = inner[0];
+    for (index, part) in song.parts.iter().enumerate() {
+        let share = (part.seconds * f64::from(part.repeats) / whole) as f32;
+        let wide = least + spare * share;
+        let rect = [left + 2.0, inner[1], wide - 4.0, inner[3]];
+        let color = pad_color(part.color, ui.inks.light);
+        let chosen = song.at == Some(index);
+        ui.fill(rect, 10.0, mix(ui.inks.back, color, 0.35));
+        // A thin line between each time round.
+        for time in 1..part.repeats {
+            let tx = rect[0] + rect[2] * time as f32 / part.repeats as f32;
+            ui.fill(
+                [tx - 0.75, rect[1] + 30.0, 1.5, rect[3] - 38.0],
+                0.75,
+                color,
+            );
+        }
+        if chosen {
+            ui.outline(rect, 10.0, ui.inks.ink, 2.5);
+        } else if ui.over(rect) {
+            ui.outline(rect, 10.0, color, 1.5);
+        }
+        ui.text(
+            &part.name,
+            rect[0] + 10.0,
+            rect[1] + 20.0,
+            14.0,
+            ui.inks.ink,
+            0.0,
+            rect[2] - 16.0,
+        );
+        ui.text(
+            &format!("{}x", part.repeats),
+            rect[0] + 10.0,
+            rect[1] + rect[3] - 10.0,
+            12.0,
+            ui.inks.dim,
+            0.0,
+            rect[2] - 16.0,
+        );
+        if let Some((_, through)) = song.now.filter(|(now, _)| *now == index) {
+            let px = rect[0] + rect[2] * through;
+            ui.fill([px - 1.0, rect[1], 2.0, rect[3]], 1.0, ui.inks.accent);
+        }
+        ui.hit(rect, Spot::SongPart(index));
+        left += wide;
+    }
+}
+
+/// Keys for the chosen part: move it, how many times it plays, take it out.
+fn part_keys(ui: &mut Ui, song: &SongView, at: usize, [x, y, w]: [f32; 3]) {
+    let part = &song.parts[at];
+    ui.caption(
+        &format!("{} (PART {})", part.name.to_uppercase(), at + 1),
+        x,
+        y + 10.0,
+        w,
+    );
+    let top = y + 18.0;
+    let mut left = x;
+    let keys: [(&str, bool, Spot, f32); 2] = [
+        ("< Earlier", at > 0, Spot::SongMove(-1), 110.0),
+        (
+            "Later >",
+            at + 1 < song.parts.len(),
+            Spot::SongMove(1),
+            110.0,
+        ),
+    ];
+    for (words, enabled, spot, wide) in keys {
+        key(ui, [left, top, wide, KEY], words, enabled, spot);
+        left += wide + GAP;
+    }
+    left += GAP;
+    // How many times it plays, between a key for fewer and one for more.
+    key(
+        ui,
+        [left, top, KEY, KEY],
+        "-",
+        part.repeats > 1,
+        Spot::SongRepeats(-1),
+    );
+    let times = if part.repeats == 1 {
+        "Plays once".to_owned()
+    } else {
+        format!("Plays {} times", part.repeats)
+    };
+    ui.label(&times, [left + KEY, top, 130.0, KEY], 14.0, ui.inks.ink);
+    key(
+        ui,
+        [left + KEY + 130.0, top, KEY, KEY],
+        "+",
+        part.repeats < 64,
+        Spot::SongRepeats(1),
+    );
+    left += KEY * 2.0 + 130.0 + GAP * 2.0;
+    key(
+        ui,
+        [left, top, 110.0, KEY],
+        "Remove",
+        true,
+        Spot::SongRemove,
+    );
+}
+
+/// A key, or a faint one that does nothing when it can't.
+fn key(ui: &mut Ui, rect: [f32; 4], words: &str, enabled: bool, spot: Spot) {
+    if enabled {
+        ui.button(rect, words, false, spot);
+    } else {
+        let faint = mix(ui.inks.line, ui.inks.back, 0.4);
+        ui.outline(rect, 12.0, faint, 2.0);
+        ui.label(words, rect, 15.0, mix(ui.inks.dim, ui.inks.back, 0.5));
+    }
+}
+
+/// Every sequence as a key that adds it to the song, after the chosen part.
+fn add_keys(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
+    let words = if song.at.is_some() {
+        "ADD A SEQUENCE AFTER THE CHOSEN PART"
+    } else {
+        "ADD A SEQUENCE TO THE END"
+    };
+    ui.caption(words, x, y + 10.0, w);
+    let (wide, tall) = (180.0, 52.0);
+    let across = ((w + GAP) / (wide + GAP)).floor().max(1.0) as usize;
+    for (index, (name, color, length)) in song.sequences.iter().enumerate() {
+        let (column, line) = (index % across, index / across);
+        let rect = [
+            x + column as f32 * (wide + GAP),
+            y + 18.0 + line as f32 * (tall + GAP),
+            wide,
+            tall,
+        ];
+        if rect[1] + tall > y + h {
+            break;
+        }
+        let ink = ui.face(rect, false);
+        let dot = 5.0;
+        ui.fill(
+            [rect[0] + 12.0, rect[1] + 16.0 - dot, dot * 2.0, dot * 2.0],
+            dot,
+            pad_color(*color, ui.inks.light),
+        );
+        ui.text(
+            &format!("+ {name}"),
+            rect[0] + 28.0,
+            rect[1] + 21.0,
+            14.0,
+            ink,
+            0.0,
+            wide - 36.0,
+        );
+        ui.text(
+            length,
+            rect[0] + 28.0,
+            rect[1] + 40.0,
+            12.0,
+            ui.inks.dim,
+            0.0,
+            wide - 36.0,
+        );
+        ui.hit(rect, Spot::SongAdd(index));
+    }
+}

@@ -1,6 +1,7 @@
 //! The Main tab: the sequence, the selected pad and the sixteen pads, and what their clicks do.
 
 use super::*;
+use crate::app::Field;
 use crate::app::pages::METERS;
 use crate::project::model::PadMode;
 
@@ -18,6 +19,20 @@ impl App {
                 self.show_sequence(self.project.sequences.len() - 1);
                 self.row = 0;
             }
+            Spot::RenameSequence => match self.typing() {
+                Some((Field::Sequence(_), _)) => self.finish_typing(),
+                _ => self.start_typing(Field::Sequence(self.sequence().id)),
+            },
+            Spot::CopySequence => {
+                let name = self.sequence().name.clone();
+                self.new_sequence(true);
+                let last = self.project.sequences.len() - 1;
+                let copy = format!("{name} copy");
+                self.edit("rename", |project, _| project.sequences[last].name = copy);
+                self.show_sequence(last);
+                self.row = 0;
+            }
+            Spot::DeleteSequence => self.delete_sequence(),
             Spot::Meter => {
                 let now = METERS
                     .iter()
@@ -39,10 +54,30 @@ impl App {
         true
     }
 
-    fn show_sequence(&mut self, index: usize) {
+    pub(super) fn show_sequence(&mut self, index: usize) {
         self.selection.sequence = index;
         self.selection.track = 0;
         self.grid_from = 0;
         self.sync();
+    }
+
+    /// Takes the selected sequence away, and its place in the song. UNDO brings it back.
+    fn delete_sequence(&mut self) {
+        if self.project.sequences.len() < 2 {
+            return;
+        }
+        let at = self.selection.sequence;
+        let name = self.sequence().name.clone();
+        // The one after it takes its place, or the one before if it was the last.
+        let next = at.min(self.project.sequences.len() - 2);
+        // The first is there before and after, for anything that looks while it goes.
+        self.selection.sequence = 0;
+        self.edit("delete sequence", |project, _| {
+            let gone = project.sequences.remove(at);
+            project.song.retain(|step| step.sequence != gone.id);
+        });
+        self.show_sequence(next);
+        self.send_pattern();
+        self.say(format!("{name} is deleted. UNDO brings it back"));
     }
 }

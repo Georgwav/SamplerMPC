@@ -856,4 +856,31 @@ mod tests {
         app.undo(true);
         assert_eq!(app.project.sequences.len(), 2);
     }
+
+    #[test]
+    fn swing_is_set_on_the_grid_and_off_beats_lean_with_it() {
+        let mut app = app();
+        app.sequence_mut_for_test().swing = 0.5;
+        app.sequence_mut_for_test().tracks[0].events = vec![crate::project::model::Event {
+            tick: STEP,
+            pad: 0,
+            velocity: 100,
+            tune: 0,
+            length: STEP,
+            chance: 100,
+            ratchet: 1,
+        }];
+        let more = find_on(&mut app, Tab::Grid, |spot| *spot == Spot::SwingBy(1));
+        for _ in 0..4 {
+            app.os_press(more, middle(more));
+        }
+        assert!((app.sequence().swing - 0.58).abs() < 1e-9);
+        let sequence = app.sequence().clone();
+        let grid = app.os_grid(&sequence);
+        assert!((grid.late[0][1] - 0.16).abs() < 1e-4, "{}", grid.late[0][1]);
+        // Straight has no key to go lower.
+        app.sequence_mut_for_test().swing = 0.5;
+        let (_, hits) = draw(&app.os_view(), (1270, 600), 1.2);
+        assert!(!hits.iter().any(|hit| hit.spot == Spot::SwingBy(-1)));
+    }
 }

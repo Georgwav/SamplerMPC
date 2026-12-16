@@ -199,6 +199,8 @@ pub enum Spot {
     SongPart(usize),
     /// The chosen part earlier or later in the song.
     SongMove(i32),
+    /// Two points less or more swing.
+    SwingBy(i32),
     /// The chosen part plays fewer or more times.
     SongRepeats(i32),
     SongRemove,

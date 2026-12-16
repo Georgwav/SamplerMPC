@@ -288,6 +288,8 @@ pub struct App {
     scale: Option<usize>,
     /// The key of the scale, an index into ROOTS.
     root: usize,
+    /// Octaves the pads play up or down with Notes on.
+    octave: i8,
     /// Which way held notes are played in turn, with Notes and Repeat on.
     arp: Arp,
     /// Ticks recorded hits are pulled to; 0 leaves them as played.
@@ -441,6 +443,7 @@ impl App {
             bank: 0,
             repeat: None,
             latch: false,
+            octave: 0,
             latched: Vec::new(),
             scale: None,
             root: 0,
@@ -822,6 +825,7 @@ impl App {
                 mode: pad.mode,
                 choke: pad.choke,
                 snap: pad.snap,
+                dynamics: pad.dynamics,
                 level: if pad.mute || (!self.solo.is_empty() && !self.solo.contains(&index)) {
                     0.0
                 } else {
@@ -1237,7 +1241,7 @@ impl App {
         let (index, velocity, tune) = match self.scale {
             Some(scale) => {
                 notes_too = CHORDS[self.chords].1;
-                (self.selection.pad, velocity, note(scale, self.root, pad))
+                (self.selection.pad, velocity, self.pad_note(scale, pad))
             }
             None if self.levels => (self.selection.pad, level_velocity(pad), 0),
             None => {
@@ -1258,7 +1262,7 @@ impl App {
         tunes.extend(
             notes_too
                 .iter()
-                .map(|step| note(self.scale.unwrap_or(0), self.root, pad + step)),
+                .map(|step| self.pad_note(self.scale.unwrap_or(0), pad + step)),
         );
         // Pressed again while it keeps repeating: it stops.
         if self.latch && self.latched.contains(&(index, tune)) {
@@ -1279,6 +1283,11 @@ impl App {
             });
         }
         self.held.insert(pad, (index, tunes));
+    }
+
+    /// The note a pad plays with Notes on: its step of the scale, moved by the octave.
+    pub(crate) fn pad_note(&self, scale: usize, step: usize) -> i8 {
+        note(scale, self.root, step) + 12 * self.octave
     }
 
     /// Armed, the first thing played starts the recording, and it plays.

@@ -81,10 +81,7 @@ impl App {
                 let key = index - first;
                 // Notes and 16 Levels: every pad plays the selected sound, its own way.
                 let plays = match self.scale {
-                    Some(scale) => Some((
-                        crate::app::note_name(crate::app::note(scale, self.root, key)),
-                        None,
-                    )),
+                    Some(scale) => Some((crate::app::note_name(self.pad_note(scale, key)), None)),
                     None if self.levels => {
                         let velocity = crate::app::level_velocity(key);
                         Some((
@@ -548,6 +545,28 @@ mod tests {
         });
         app.os_press(band, middle(band));
         assert_eq!(app.selection.layer, 2);
+    }
+
+    #[test]
+    fn the_octave_moves_every_pad_and_its_name() {
+        let mut app = app();
+        app.press(crate::app::Key::Notes);
+        app.set_card(crate::app::pages::PAD_PAGES.len(), 4, 1.0);
+        assert_eq!(app.octave, 2);
+        assert_eq!(app.os_view().pads[0].plays.as_deref(), Some("C5"));
+        assert_eq!(app.pad_note(0, 0), 24);
+    }
+
+    #[test]
+    fn dynamics_is_set_on_the_shape_card() {
+        let mut app = app();
+        app.select(0);
+        if app.selection.layer_of(&app.project).is_none() {
+            return;
+        }
+        app.set_card(1, 3, 0.0);
+        assert_eq!(app.pad().map(|pad| pad.dynamics), Some(0.0));
+        assert_eq!(app.os_cards()[1].controls[3].value, "Off");
     }
 
     #[test]

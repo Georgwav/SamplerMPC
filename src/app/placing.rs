@@ -36,6 +36,9 @@ impl App {
     }
 
     pub(super) fn cancel_placing(&mut self) {
+        if self.leave_fresh() {
+            return;
+        }
         if self.placing.take().is_some() {
             self.say("Nothing was put on a pad");
         }
@@ -51,17 +54,38 @@ impl App {
                     return;
                 };
                 let pad = super::library::new_pad(id, sound);
+                let was = self.pads().get(at).and_then(|pad| pad.layers.first());
+                let was = was.and_then(|layer| self.project.sounds.get(&layer.sound));
+                let was = was.map(|sound| sound.name.clone());
                 self.select(at);
-                self.edit_pad("put", |old| *old = pad);
-                self.say(format!(
-                    "{} is on pad {}. Play it, or press REC to record it",
-                    self.name(),
-                    self.pad_name()
-                ));
+                // On a pad in use only the sound changes: its level, pan, effects and mode
+                // stay, as the touch screen's Replace does.
+                self.edit_pad("put", |old| {
+                    if old.layers.is_empty() {
+                        *old = pad;
+                    } else {
+                        old.layers = pad.layers;
+                    }
+                });
+                self.settle_put(id);
+                self.say(match was {
+                    Some(was) => format!(
+                        "{} replaced {was} on {}. UNDO: back",
+                        self.name(),
+                        self.pad_name()
+                    ),
+                    None => format!(
+                        "{} is on pad {}. Play it, or press REC to record it",
+                        self.name(),
+                        self.pad_name()
+                    ),
+                });
             }
-            Placing::Parts { layer, parts } => self.put_parts(layer, &parts, at),
+            Placing::Parts { layer, parts } => {
+                self.put_parts(layer, &parts, at);
+                self.screen = Screen::Home;
+            }
         }
-        self.screen = Screen::Home;
     }
 
     /// On SOUNDS, the sound SELECT is turned to, if it is one of the project's own: pressing an
@@ -76,6 +100,9 @@ impl App {
     /// While a mode changes what the pads do: what is on, and how to leave it. Both screens
     /// show it as a strip that stays until it is left.
     pub(crate) fn banner(&self) -> Option<(String, String)> {
+        if let Some(take) = self.take_banner() {
+            return Some(take);
+        }
         if let Some(placing) = &self.placing {
             let what = match placing {
                 Placing::Sound(id) => self
@@ -88,7 +115,7 @@ impl App {
             };
             return Some((
                 format!("Press a pad: {what}"),
-                "Lit pads are empty. BACK: cancel".to_owned(),
+                self.placing_leave().to_owned(),
             ));
         }
         if let Some(scale) = self.scale {
@@ -119,7 +146,9 @@ impl App {
 
     /// Leaves whatever mode the banner names, as its leave key on the touch screen does.
     pub(crate) fn leave_mode(&mut self) {
-        if self.placing.is_some() {
+        if self.take.is_some() {
+            self.end_take();
+        } else if self.placing.is_some() {
             self.cancel_placing();
         } else if let Some(scale) = self.scale {
             self.kept_scale = scale;

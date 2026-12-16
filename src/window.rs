@@ -658,10 +658,7 @@ impl Desk {
         let before = self.reading(control);
         match control {
             Control::Knob(VOLUME) => self.app.set_volume(share as f32),
-            Control::Knob(GAIN) => {
-                self.app.gain = (share as f32).clamp(0.0, 1.0);
-                self.app.changed = true;
-            }
+            Control::Knob(GAIN) => self.app.set_gain(share as f32),
             Control::Knob(SELECT) => {}
             Control::Knob(knob) => self.app.set_dial(knob, share),
             _ => self.app.set_fader(share as f32),
@@ -824,7 +821,7 @@ impl Desk {
                 self.app.press_pad(pad, (127.0 - touch.at.y * 75.0) as u8);
             }
             Control::Knob(VOLUME) if twice => self.app.set_volume(0.8),
-            Control::Knob(GAIN) if twice => self.app.gain = 0.5,
+            Control::Knob(GAIN) if twice => self.app.set_gain(0.5),
             Control::Knob(knob) if twice && knob != SELECT => self.app.reset_dial(knob),
             Control::Screen => match screen::spot(&self.app.page(), touch.at.x, touch.at.y) {
                 // The corner button opens the screen to the whole window.

@@ -45,6 +45,8 @@ pub struct Browser {
     pub library: bool,
     /// The samples folder shown in the Library, if one is chosen.
     pub samples: Option<String>,
+    /// Remove was pressed once on a sound that is on pads: those pads, by name.
+    pub removing: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -319,10 +321,15 @@ fn manage(ui: &mut Ui, browser: &Browser, [ax, y, about_w]: [f32; 3]) {
     let renaming = browser.renaming.is_some();
     let words = if renaming { "Keep the name" } else { "Rename" };
     ui.button([ax, y, half, KEY_H.medium], words, renaming, Spot::Rename);
+    // On pads, Remove asks first: pressed again it takes the sound off them too.
+    let (words, asking) = match &browser.removing {
+        Some(pads) => (format!("Again: also off {pads}"), true),
+        None => ("Remove".to_owned(), false),
+    };
     ui.button(
         [ax + half + 8.0, y, half, KEY_H.medium],
-        "Remove",
-        false,
+        &words,
+        asking,
         Spot::Remove,
     );
 }

@@ -175,11 +175,18 @@ fn add_a_loop_and_chop_it_onto_pads() {
         .collect();
     files::write(&file, &hits, RATE).unwrap();
     player.app.add_file(file);
+    // It waits for a pad: the kit fills bank A, so it goes on the first of the next one.
     player.until(|player| {
         player.run(0.01);
-        player.app.page().title == "My loop"
+        player
+            .app
+            .page()
+            .banner
+            .is_some_and(|(what, _)| what == "Press a pad: My loop")
     });
-    // The kit fills bank A, so it lands on the next one.
+    player.app.press(Key::Bank);
+    player.app.press_pad(0, 100);
+    assert_eq!(player.app.page().title, "My loop");
     assert_eq!(player.app.selection.pad, 16);
     player.app.press(Key::Open(Screen::Chop));
     assert_eq!(player.app.page().title, "CHOP");
@@ -310,12 +317,12 @@ fn the_device_samples_itself() {
     player.app.set_dial(0, 1.0);
     player.app.push_select();
     player.run(0.3);
+    let Body::Meter { big, small, .. } = player.app.page().body else {
+        panic!("SAMPLE shows the input's meter while it listens")
+    };
     assert_eq!(
-        player.app.page().body,
-        Body::Words {
-            big: "Listening".into(),
-            small: "Starts with the first sound from this device".into(),
-        }
+        (big.as_str(), small.as_str()),
+        ("Listening", "Starts with the first sound from this device")
     );
     player.tap(0);
     player.run(0.4);
@@ -325,11 +332,20 @@ fn the_device_samples_itself() {
         player.app.page().subject
     );
     player.app.push_select();
+    // The take waits for the pad pressed.
     player.until(|player| {
         player.run(0.01);
-        player.app.page().title == "Take"
+        player
+            .app
+            .page()
+            .banner
+            .is_some_and(|(what, _)| what == "Press a pad: Take")
     });
+    player.app.press(Key::Bank);
+    player.app.press_pad(0, 100);
     assert_eq!(player.app.selection.pad, 16);
+    let sound = player.app.selection.sound_of(&player.app.project);
+    assert_eq!(sound.unwrap().name, "Take");
     player.run(1.0);
     player.until(|player| player.tap(0) > 0.1);
     std::fs::remove_dir_all(&player.home).unwrap();
@@ -382,7 +398,7 @@ fn a_missing_file_is_noticed_and_found_again() {
     player.app.add_file(file.clone());
     player.until(|player| {
         player.run(0.01);
-        player.app.page().hint.contains("is on pad")
+        player.app.page().hint.contains("is in SOUNDS")
     });
     player.app.save();
     let home = player.home.clone();
@@ -524,7 +540,9 @@ fn split_a_song_play_its_parts() {
             player.app.page().hint.contains(words)
         }
     };
-    player.until(see("is on pad"));
+    player.until(see("is in SOUNDS"));
+    player.app.press(Key::Bank);
+    player.app.press_pad(0, 100);
     player.app.push_select();
     assert!(matches!(player.app.page().body, Body::Progress { .. }));
     player.app.push_select();
@@ -621,8 +639,11 @@ fn chop_cut_by_hand_and_save_an_edit_from_the_device() {
     player.app.add_file(file);
     player.until(|player| {
         player.run(0.01);
-        player.app.page().title == "Break"
+        player.app.page().banner.is_some()
     });
+    player.app.press(Key::Bank);
+    player.app.press_pad(0, 100);
+    assert_eq!(player.app.page().title, "Break");
     player.app.press(Key::Open(Screen::Chop));
     let parts = |player: &mut Player| {
         let subject = player.app.page().subject;
@@ -646,7 +667,7 @@ fn chop_cut_by_hand_and_save_an_edit_from_the_device() {
     assert_eq!(parts(&mut player), found);
     // The Sound row reverses it, and saves it as a sound of its own.
     player.app.turn_select(-1);
-    assert_eq!(row(&mut player), "Sound");
+    assert_eq!(row(&mut player), "New sound");
     player.app.set_dial(0, 1.0);
     let sounds = player.app.project.sounds.len();
     player.app.push_select();
@@ -674,8 +695,14 @@ fn two_chops_on_pads_you_choose_pitched_crunched_and_looped_with_an_808() {
         player.app.add_file(file);
         player.until(|player| {
             player.run(0.01);
-            player.app.page().title == name
+            player.app.page().banner.is_some()
         });
+        // Bank A holds the kit: the two files go on B1 and B2.
+        if player.app.selection.pad < 16 {
+            player.app.press(Key::Bank);
+        }
+        player.app.press_pad(usize::from(name == "Keys"), 100);
+        assert_eq!(player.app.page().title, name);
     }
     // Bank A holds the kit; the two files went on B1 and B2.
     for (from, to) in [(16, 32), (17, 36)] {
@@ -736,6 +763,223 @@ fn two_chops_on_pads_you_choose_pitched_crunched_and_looped_with_an_808() {
     assert!(
         pads.contains(&8) && pads.contains(&32) && pads.contains(&36),
         "{pads:?}"
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// The pad `pad` of the 128 in the program that plays.
+fn pad_of(player: &Player, pad: usize) -> samplermpc::project::model::Pad {
+    let at = samplermpc::project::model::Selection {
+        pad,
+        ..player.app.selection
+    };
+    at.pad_of(&player.app.project).cloned().unwrap_or_default()
+}
+
+fn light(player: &Player, name: &str) -> f32 {
+    let lights = player.app.lights();
+    lights.iter().find(|(one, _)| *one == name).unwrap().1
+}
+
+/// A take is a mode: shown on every page, ended by STOP, kept by a pad press or thrown away
+/// by BACK, and REC on SAMPLE is the key that records it.
+#[test]
+fn a_take_is_always_shown_and_kept_or_thrown_away_on_purpose() {
+    let mut player = Player::new("take-mode");
+    let sounds = player.app.project.sounds.len();
+    let audio = player.home.join("Beat/audio");
+    let files = |audio: &std::path::Path| std::fs::read_dir(audio).unwrap().count();
+    let before = files(&audio);
+    player.app.press(Key::Open(Screen::Sample));
+    assert!(player.app.page().hint.starts_with("REC or push SELECT"));
+    assert!(matches!(player.app.page().body, Body::Meter { .. }));
+    // From this device, starting at once.
+    player.app.set_dial(0, 1.0);
+    player.app.set_dial(1, 0.0);
+    // REC on SAMPLE records a sample, not the sequence.
+    player.app.press(Key::Record);
+    let (what, _) = player.app.page().banner.expect("the take is named");
+    assert!(what.starts_with("Sampling"), "{what}");
+    assert_eq!(light(&player, "led-record"), 1.0);
+    // Another page: it is still shown, and the SAMPLE key stays lit.
+    player.app.press(Key::Open(Screen::Mix));
+    let (what, _) = player.app.page().banner.expect("still named on MIX");
+    assert!(what.starts_with("Sampling"), "{what}");
+    assert_eq!(light(&player, "led-sample"), 1.0);
+    player.tap(0);
+    player.run(0.3);
+    // STOP ends it, keeping what was heard: it waits for a pad.
+    player.app.press(Key::Stop);
+    player.until(|player| {
+        player.run(0.01);
+        player
+            .app
+            .page()
+            .banner
+            .is_some_and(|(what, _)| what == "Press a pad: Take")
+    });
+    assert_eq!(player.app.screen, Screen::Mix, "no jump to another page");
+    assert_eq!(player.app.project.sounds.len(), sounds + 1);
+    // BACK throws the take away, file and all.
+    player.app.press(Key::Back);
+    assert!(player.app.page().banner.is_none());
+    let hint = player.app.page().hint;
+    assert_eq!(player.app.project.sounds.len(), sounds, "{hint}");
+    let names: Vec<_> = std::fs::read_dir(&audio)
+        .unwrap()
+        .map(|one| one.unwrap().file_name())
+        .collect();
+    assert_eq!(files(&audio), before, "{names:?} {hint}");
+    // REC, REC, REC on SAMPLE: record, stop, keep on the next empty pad. One UNDO takes it back.
+    player.app.press(Key::Open(Screen::Sample));
+    player.app.press(Key::Record);
+    player.tap(1);
+    player.run(0.3);
+    player.app.press(Key::Record);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().banner.is_some()
+    });
+    player.app.press(Key::Record);
+    assert!(player.app.page().banner.is_none());
+    assert_eq!(player.app.selection.pad, 16);
+    assert!(!pad_of(&player, 16).layers.is_empty());
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.project.sounds.len(), sounds);
+    assert!(pad_of(&player, 16).layers.is_empty());
+    // BACK while it only listens: nothing is kept.
+    player.app.set_dial(1, 1.0);
+    player.app.press(Key::Record);
+    player.app.press(Key::Back);
+    assert!(player.app.page().banner.is_none());
+    assert_eq!(player.app.project.sounds.len(), sounds);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// REC GAIN shows its value, and SAMPLE names it.
+#[test]
+fn rec_gain_is_shown_where_you_sample() {
+    let mut player = Player::new("rec-gain");
+    player.app.press(Key::Open(Screen::Sample));
+    player.app.set_gain(0.75);
+    let popup = player.app.page().popup.expect("REC GAIN pops up");
+    assert_eq!(
+        (popup.name.as_str(), popup.value.as_str()),
+        ("Rec gain", "+12 dB")
+    );
+    assert_eq!(player.app.page().subject, "Rec gain +12 dB");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// On CHOP the pads play the parts and never change the sound being chopped; the Parts knob
+/// never throws away cuts made by hand without a push; a new sound plays as it was saved.
+#[test]
+fn chop_pads_play_parts_and_hand_cuts_are_kept_until_you_say() {
+    let mut player = Player::new("chop-pads");
+    let file = player.home.join("Loop.wav");
+    let hits: Vec<[f32; 2]> = (0..RATE as usize * 2)
+        .map(|frame| {
+            let t = (frame % 24_000) as f32 / RATE as f32;
+            [(t * 900.0).sin() * (-t * 30.0).exp() * 0.3; 2]
+        })
+        .collect();
+    files::write(&file, &hits, RATE).unwrap();
+    player.app.add_file(file);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().banner.is_some()
+    });
+    player.app.press(Key::Bank);
+    player.app.press_pad(0, 100);
+    player.app.press(Key::Open(Screen::Chop));
+    // Four equal parts: pads 1 to 4 play them, the rest stay dark.
+    player.app.set_dial(0, 4.5 / 8.0);
+    assert_eq!(player.app.page().subject, "4 parts");
+    player.app.press_pad(2, 100);
+    player.app.release_pad(2);
+    assert_eq!(
+        player.app.selection.pad, 16,
+        "still chopping the same sound"
+    );
+    assert_eq!(player.app.page().dials[2].value, "3 of 4");
+    assert!(player.app.pad_light(2).1 > 0.5);
+    assert!(player.app.pad_light(1).1 > 0.0);
+    assert_eq!(player.app.pad_light(9).1, 0.0);
+    // A cut by hand, then a stray turn of Parts: the cuts stay until a push.
+    player.app.turn_select(3);
+    player.app.set_dial(0, 0.6);
+    player.app.push_select();
+    assert_eq!(player.app.page().subject, "5 parts");
+    player.app.turn_select(-3);
+    assert_eq!(player.app.page().dials[0].value, "By hand");
+    assert_eq!(player.app.page().dials[1].value, "-");
+    player.app.set_dial(0, 5.5 / 8.0);
+    assert_eq!(
+        player.app.page().subject,
+        "5 parts",
+        "the cuts by hand stay"
+    );
+    assert_eq!(player.app.page().dials[0].value, "8?");
+    player.app.push_select();
+    assert_eq!(player.app.page().subject, "8 parts");
+    // New sound: saved as it sounds, onto the pad pressed, not normalised again.
+    player.app.turn_select(2);
+    player.app.set_dial(2, 0.25);
+    let sounds = player.app.project.sounds.len();
+    player.app.push_select();
+    player.until(|player| {
+        player.run(0.01);
+        player.app.project.sounds.len() > sounds
+    });
+    assert!(player.app.page().banner.is_some());
+    player.app.press_pad(5, 100);
+    assert_eq!(player.app.selection.pad, 21);
+    let layer = pad_of(&player, 21).layers[0].clone();
+    assert!(!layer.normalize);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// On SOUNDS the knobs change how the sound under SELECT is heard, not the selected pad, and
+/// it goes onto a pad that way; on a pad in use only the sound changes.
+#[test]
+fn sounds_knobs_shape_what_you_hear_and_a_used_pad_keeps_its_mix() {
+    let mut player = Player::new("sounds-knobs");
+    let kept = pad_of(&player, 0).layers[0].semitones;
+    player.app.press(Key::Open(Screen::Sounds));
+    player.app.turn_select(1);
+    player.app.set_dial(1, 0.25);
+    assert_eq!(player.app.page().dials[1].value, "-12");
+    assert_eq!(
+        pad_of(&player, 0).layers[0].semitones,
+        kept,
+        "A01 is not touched"
+    );
+    // An empty pad: the sound goes there as it was heard.
+    player.app.press(Key::Bank);
+    player.app.press_pad(3, 100);
+    assert_eq!(pad_of(&player, 19).layers[0].semitones, -12);
+    assert_eq!(
+        player.app.screen,
+        Screen::Sounds,
+        "SOUNDS stays for the next one"
+    );
+    // A used pad keeps its level: only the sound changes.
+    player.app.set_dial(1, 0.5);
+    player.app.select(1);
+    player.app.set_level(0.3);
+    let old = pad_of(&player, 1).layers[0].sound;
+    player.app.turn_select(1);
+    player.app.push_select();
+    let (_, leave) = player.app.page().banner.expect("it waits for a pad");
+    assert!(leave.contains("used pad"), "{leave}");
+    player.app.press_pad(1, 100);
+    let pad = pad_of(&player, 1);
+    assert_ne!(pad.layers[0].sound, old);
+    assert!((pad.level - 0.3).abs() < 1e-6, "{}", pad.level);
+    assert!(
+        player.app.page().hint.contains("replaced"),
+        "{}",
+        player.app.page().hint
     );
     std::fs::remove_dir_all(&player.home).unwrap();
 }

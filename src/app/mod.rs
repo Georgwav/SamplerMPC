@@ -320,6 +320,8 @@ pub struct App {
     touches: Touches,
     splitting: Option<Splitting>,
     take: Option<Take>,
+    /// What sampling, SOUNDS and CHOP wait on: a new sound's pad, a removal or a chop asked about.
+    pending: library::Pending,
     /// Samples what the device plays instead of the microphone.
     sample_self: bool,
     /// The input a take records from, by name; None is the computer's own choice.
@@ -532,6 +534,7 @@ impl App {
             touches: Touches::new(rate),
             splitting: None,
             take: None,
+            pending: library::Pending::default(),
             sample_self: false,
             input_name: None,
             inputs: None,
@@ -728,6 +731,7 @@ impl App {
             || self.playing()
             || !self.flashes.is_empty()
             || self.take.is_some()
+            || self.monitoring()
             || self.exporting()
             || self.previewing()
             // A blinking light needs frames.
@@ -1455,6 +1459,14 @@ impl App {
                     .is_some_and(|pad| pad.layers.is_empty())
         }) {
             self.put(placing::Placing::Sound(id), index);
+        } else if let Some(at) = self.shelf_turned_to().filter(|_| {
+            !self.shift
+                && self
+                    .pads()
+                    .get(index)
+                    .is_some_and(|pad| pad.layers.is_empty())
+        }) {
+            self.bring_in_to(at, index);
         } else if self.copy {
             self.copy_to(index);
         } else if self.soloing {
@@ -1474,6 +1486,8 @@ impl App {
                 self.row = self.row / per * per + pad;
                 self.toggle_step(velocity);
             }
+        } else if self.chop_pads() {
+            self.hear_part_pad(pad);
         } else {
             self.play_pad(pad, index, velocity);
         }
@@ -1973,6 +1987,8 @@ impl App {
                 self.erase = !self.erase;
                 (self.mute, self.copy) = (false, false);
             }
+            // On SAMPLE, REC records a sample, as a push of SELECT does. SHIFT + REC: a sequence.
+            (Key::Record, false) if self.screen == Screen::Sample => self.toggle_take(),
             (Key::Record, _) => {
                 self.recording = match self.recording {
                     Recording::Off if self.playing() && !self.song => Recording::On,
@@ -2124,7 +2140,10 @@ impl App {
     }
 
     fn back(&mut self) {
-        if self.placing.is_some() {
+        if self.take.is_some() {
+            // A take is a mode too: BACK ends it, what was heard then waits for its pad.
+            self.end_take();
+        } else if self.placing.is_some() {
             self.cancel_placing();
         } else if self.shift || self.mute || self.erase || self.copy || self.soloing {
             (self.shift, self.mute, self.erase, self.copy) = (false, false, false, false);
@@ -2150,6 +2169,9 @@ impl App {
     }
 
     fn stop(&mut self) {
+        if self.take.is_some() {
+            self.end_take();
+        }
         let was = self.playing();
         self.recording = Recording::Off;
         self.record_pass = None;
@@ -2244,6 +2266,10 @@ impl App {
         let on = |lit: bool| if lit { 1.0 } else { 0.0 };
         // Waiting for the first pad, RECORD blinks; recording, it stays on.
         let record = match self.recording {
+            // On SAMPLE, REC records the sample: its light follows the take.
+            _ if self.screen == Screen::Sample && self.take.is_some() => {
+                self.take_light().unwrap_or(0.0)
+            }
             Recording::Off => 0.0,
             Recording::Armed => on(blink()),
             Recording::On => 1.0,
@@ -2262,7 +2288,11 @@ impl App {
         };
         vec![
             ("led-sounds", showing(Screen::Sounds)),
-            ("led-sample", showing(Screen::Sample)),
+            // A take is shown on every page: blinking while it listens, on while it records.
+            (
+                "led-sample",
+                self.take_light().unwrap_or(showing(Screen::Sample)),
+            ),
             ("led-chop", showing(Screen::Chop)),
             ("led-pad", showing(Screen::Pad)),
             ("led-steps", showing(Screen::Steps)),
@@ -2332,7 +2362,9 @@ impl App {
             } else {
                 (found.color, 0.1)
             };
-        } else if self.sound_turned_to().is_some() && empty {
+        } else if let Some(light) = self.chop_pad_light(pad) {
+            return light;
+        } else if (self.sound_turned_to().is_some() || self.shelf_turned_to().is_some()) && empty {
             // On SOUNDS the empty pads glow: a press puts the sound turned to there.
             return (3, 0.25);
         } else if self.copy {

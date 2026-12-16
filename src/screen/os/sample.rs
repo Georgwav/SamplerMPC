@@ -127,7 +127,7 @@ pub(super) fn sample_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 fn empty(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let room = w.min(680.0);
     let left = x + (w - room) / 2.0;
-    let top = y + (h - 310.0).max(0.0) / 2.0;
+    let top = y + (h - 360.0).max(0.0) / 2.0;
     let others = !view.sound_list.rows.is_empty();
     let how = if others {
         "Record one here, add a file, or choose one this project already has"
@@ -139,7 +139,7 @@ fn empty(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         &format!("{} has no sound yet", view.chosen.label),
         how,
     );
-    record_button(ui, [left, keys, 150.0, KEY_H.medium], "Record");
+    record_button(ui, [left, keys, 150.0, KEY_H.medium], "Record (REC)");
     ui.button(
         [left + 158.0, keys, 150.0, KEY_H.medium],
         "Add a file",

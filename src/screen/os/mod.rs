@@ -90,6 +90,10 @@ pub struct View {
     pub pad: Option<usize>,
     /// Which of the eight banks have a sound on any pad.
     pub banks: [bool; 8],
+    /// How often a held pad repeats, while Repeat is on.
+    pub repeat: Option<String>,
+    /// Every hit at full strength.
+    pub full: bool,
     pub chosen: Chosen,
     pub grid: Grid,
     pub sample: Option<Sample>,
@@ -158,6 +162,10 @@ pub struct PadCell {
     pub mute: bool,
     /// How brightly it shows a hit right now, 0 to 1.
     pub lit: f32,
+    /// With Notes or 16 Levels on, what this pad plays of the selected sound.
+    pub plays: Option<String>,
+    /// With 16 Levels on, how hard it plays, 0 to 1.
+    pub level: Option<f32>,
 }
 
 /// The selected pad's main values.
@@ -1071,6 +1079,8 @@ mod tests {
                 used: index % 3 == 0,
                 mute: index == 3,
                 lit: if index == 6 { 1.0 } else { 0.0 },
+                plays: None,
+                level: None,
             })
             .collect();
         View {

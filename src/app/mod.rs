@@ -113,7 +113,7 @@ const ROOTS: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 /// How often a held pad repeats, slowest first.
-const REPEATS: [(&str, u32); 7] = [
+pub(crate) const REPEATS: [(&str, u32); 7] = [
     ("1/4", PPQ),
     ("1/8", PPQ / 2),
     ("1/8 triplet", PPQ / 3),
@@ -148,11 +148,26 @@ const CHORDS: [(&str, &[usize]); 4] = [
 
 /// How far a pad's note is from the sound as recorded, in semitones.
 /// Roots up to F# go up, G and above go down, so the sound never moves more than half an octave.
-fn note(scale: usize, root: usize, step: usize) -> i8 {
+pub(crate) fn note(scale: usize, root: usize, step: usize) -> i8 {
     let notes = SCALES[scale].1;
     let root = (root % 12) as i8;
     let shift = if root > 6 { root - 12 } else { root };
     shift + notes[step % notes.len()] + 12 * (step / notes.len()) as i8
+}
+
+/// A note's name, with the sound as recorded as C3.
+pub(crate) fn note_name(tune: i8) -> String {
+    let tune = i32::from(tune);
+    format!(
+        "{}{}",
+        ROOTS[tune.rem_euclid(12) as usize],
+        3 + tune.div_euclid(12)
+    )
+}
+
+/// How hard a pad plays with 16 Levels on: soft at the first, full at the last.
+pub(crate) fn level_velocity(pad: usize) -> u8 {
+    ((pad.min(15) as u8) + 1) * 8 - 1
 }
 
 /// The settings on the front, named as engraved, and what each of their two ends means.
@@ -1224,7 +1239,7 @@ impl App {
                 notes_too = CHORDS[self.chords].1;
                 (self.selection.pad, velocity, note(scale, self.root, pad))
             }
-            None if self.levels => (self.selection.pad, (pad as u8 + 1) * 8 - 1, 0),
+            None if self.levels => (self.selection.pad, level_velocity(pad), 0),
             None => {
                 self.select(index);
                 (index, velocity, 0)

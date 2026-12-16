@@ -74,8 +74,41 @@ impl App {
         let grid = self.os_grid(&sequence);
         let first = self.bank * PADS_PER_BANK;
         let pads = self.pads().to_vec();
+        let chosen_pad = self.pad().cloned().unwrap_or_default();
+        let chosen_name = self.name();
         let cells = (first..first + PADS_PER_BANK)
             .map(|index| {
+                let key = index - first;
+                // Notes and 16 Levels: every pad plays the selected sound, its own way.
+                let plays = match self.scale {
+                    Some(scale) => Some((
+                        crate::app::note_name(crate::app::note(scale, self.root, key)),
+                        None,
+                    )),
+                    None if self.levels => {
+                        let velocity = crate::app::level_velocity(key);
+                        Some((
+                            format!("Level {velocity}"),
+                            Some(f32::from(velocity) / 127.0),
+                        ))
+                    }
+                    None => None,
+                };
+                if let Some((plays, level)) = plays {
+                    return PadCell {
+                        name: chosen_name.clone(),
+                        color: chosen_pad.color,
+                        used: !chosen_pad.layers.is_empty(),
+                        mute: chosen_pad.mute,
+                        lit: if self.held.contains_key(&key) {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                        plays: Some(plays),
+                        level,
+                    };
+                }
                 let pad = pads.get(index).cloned().unwrap_or_default();
                 let name = pad
                     .layers
@@ -91,6 +124,8 @@ impl App {
                     used: !pad.layers.is_empty(),
                     mute: pad.mute,
                     lit,
+                    plays: None,
+                    level: None,
                 }
             })
             .collect();
@@ -164,6 +199,15 @@ impl App {
             pads: cells,
             pad: (self.selection.pad / PADS_PER_BANK == self.bank)
                 .then_some(self.selection.pad % PADS_PER_BANK),
+            repeat: self.repeat.map(|repeat| {
+                let rate = crate::app::REPEATS[repeat].0.replace(" triplet", "T");
+                if self.latch {
+                    format!("{rate} kept")
+                } else {
+                    rate
+                }
+            }),
+            full: self.full,
             banks: std::array::from_fn(|bank| {
                 self.pads()
                     .iter()
@@ -441,6 +485,25 @@ mod tests {
             app.press(Key::Repeat);
         }
         assert!(!app.latch && app.latched.is_empty());
+    }
+
+    #[test]
+    fn the_pads_say_what_they_play_with_notes_or_levels_on() {
+        use crate::app::Key;
+        let mut app = app();
+        assert!(app.os_view().pads.iter().all(|pad| pad.plays.is_none()));
+        app.press(Key::Notes);
+        let pads = app.os_view().pads;
+        // Minor from C: the first pad is the sound as recorded, the eighth an octave up.
+        assert_eq!(pads[0].plays.as_deref(), Some("C3"));
+        assert_eq!(pads[2].plays.as_deref(), Some("D#3"));
+        assert_eq!(pads[7].plays.as_deref(), Some("C4"));
+        app.press(Key::Levels);
+        let pads = app.os_view().pads;
+        assert_eq!(pads[0].plays.as_deref(), Some("Level 7"));
+        assert_eq!(pads[15].level, Some(1.0));
+        app.press(Key::Repeat);
+        assert_eq!(app.os_view().repeat.as_deref(), Some("1/16"));
     }
 
     #[test]

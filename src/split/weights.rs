@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -84,7 +83,7 @@ fn fetch(url: &str, to: &Path, progress: impl Fn(f32)) -> Result<(), String> {
     if size() == BYTES {
         return Ok(());
     }
-    let mut curl = Command::new("/usr/bin/curl")
+    let mut curl = crate::platform::curl()
         .args(["-fsL", "--retry", "3", "-C", "-", "-o"])
         .arg(to)
         .arg(url)

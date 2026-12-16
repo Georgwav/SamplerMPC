@@ -257,10 +257,7 @@ impl App {
 
 /// Shows a file in the Finder.
 fn reveal(path: &std::path::Path) {
-    let _ = std::process::Command::new("open")
-        .arg("-R")
-        .arg(path)
-        .spawn();
+    crate::platform::reveal(path);
 }
 
 #[cfg(test)]

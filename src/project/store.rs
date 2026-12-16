@@ -10,16 +10,12 @@ pub const FILE: &str = "project.json";
 
 /// Where projects are kept.
 pub fn home() -> PathBuf {
-    std::env::home_dir()
-        .unwrap_or_default()
-        .join("Music/SamplerMPC")
+    crate::platform::music().join("SamplerMPC")
 }
 
 /// Where the app keeps its own things: settings and the splitter.
 pub fn support() -> PathBuf {
-    std::env::home_dir()
-        .unwrap_or_default()
-        .join("Library/Application Support/SamplerMPC")
+    crate::platform::app_data().join("SamplerMPC")
 }
 
 /// Writes a new file and swaps it in, so a crash never leaves half a project.
@@ -84,10 +80,7 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Moves a folder to the Trash, where it can still be taken back from.
 pub fn trash(folder: &Path) -> io::Result<()> {
-    let bin = std::env::home_dir().unwrap_or_default().join(".Trash");
-    fs::create_dir_all(&bin)?;
-    let name = folder.file_name().unwrap_or_default().to_string_lossy();
-    fs::rename(folder, free_name(&bin, &name, ""))
+    crate::platform::trash(folder)
 }
 
 /// The project changed last.

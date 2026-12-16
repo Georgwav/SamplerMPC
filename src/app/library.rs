@@ -178,7 +178,10 @@ impl App {
         }
         let name = self.project.name.clone();
         if let Err(error) = store::trash(&self.folder) {
-            return self.say(format!("Not moved to the Trash: {error}"));
+            return self.say(format!(
+                "Not moved to the {}: {error}",
+                crate::platform::TRASH
+            ));
         }
         let next = store::latest(&self.home).and_then(|folder| {
             let project = store::load(&folder).ok()?;
@@ -193,7 +196,8 @@ impl App {
         (self.folder, self.project) = (folder.clone(), project.clone());
         self.open_project(folder, project);
         self.say(format!(
-            "{name} is in the Trash. {} is open",
+            "{name} is in the {}. {} is open",
+            crate::platform::TRASH,
             self.project.name
         ));
     }

@@ -26,7 +26,7 @@ pub const PADS: [(KeyCode, &str); 16] = [
     (KeyCode::Digit4, "4"),
 ];
 
-/// How hard a pad key plays: as a firm hit, or soft with Option held.
+/// How hard a pad key plays: as a firm hit, or soft with Option (Alt off the Mac) held.
 pub const HARD: u8 = 110;
 pub const SOFT: u8 = 60;
 
@@ -123,8 +123,16 @@ pub fn pad(code: KeyCode) -> Option<usize> {
 pub fn label(control: Control) -> Option<&'static str> {
     match control {
         Control::Key(Key::Shift) => Some("Shift"),
-        Control::Key(Key::Undo) => Some("Cmd Z"),
-        Control::Key(Key::Redo) => Some("Shift Cmd Z"),
+        Control::Key(Key::Undo) => Some(if cfg!(target_os = "macos") {
+            "Cmd Z"
+        } else {
+            "Ctrl Z"
+        }),
+        Control::Key(Key::Redo) => Some(if cfg!(target_os = "macos") {
+            "Shift Cmd Z"
+        } else {
+            "Shift Ctrl Z"
+        }),
         Control::Key(key) => all().find(|one| one.key == key).map(|one| one.label),
         Control::Pad(pad) => PADS.get(pad).map(|(_, label)| *label),
         Control::Knob(0) => Some("5 / 6"),

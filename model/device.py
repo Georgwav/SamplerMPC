@@ -1269,9 +1269,9 @@ key("overdub", 19.5, 17, 2.5, 2.5, "OVERDUB", light=True, glyph=dub_glyph)
 key("stop", 17, 19.5, 2.5, 2.5, "STOP", glyph=stop_glyph)
 key("play", 19.5, 19.5, 2.5, 2.5, "PLAY", light=True, glyph=play_glyph, second="PREVIEW")
 
-# The computer key for each pad id, as in src/keys.rs PADS: keep the two in step.
-PAD_KEYS = "ZXCVASDFQWER1234"
-# pads, top row first: 1 2 3 4 / Q W E R / A S D F / Z X C V (pad ids 12-15, 8-11, 4-7, 0-3)
+# pads, top row first: 13-16 / 9-12 / 5-8 / 1-4 (pad ids 12-15, 8-11, 4-7, 0-3). Each wears its
+# number, counted from the bottom left as on a drum machine: the same number as its step on STEPS
+# and its strip on MIX, and the one after the bank letter at the top of the screen.
 for ri in range(4):
     for ci in range(4):
         pad_id = (3 - ri) * 4 + ci
@@ -1285,10 +1285,10 @@ for ri in range(4):
             poly.use_smooth = True
         scoop.scale = (3.4 * M, 3.4 * M, 3.0 * M)
         subtract(obj, scoop)
-        # Mirrors the key letter in the other corner, clear of the cap's rounded edge so its lens sits flat.
+        # Mirrors the number in the other corner, clear of the cap's rounded edge so its lens sits flat.
         led(name, f"led-pad-{pad_id}", x1 - 0.45, y1 - 0.45, r=0.11, seat=obj)
-        # The computer key that plays it, small in the other top corner.
-        engrave(obj, name, lambda z0, z1, k=PAD_KEYS[pad_id], x=x0 + 0.45, y=y1 - 0.45: solid_text(k, x, y, 0.26, z0, z1), PRINT_SOFT)
+        # Its number, small in the other top corner.
+        engrave(obj, name, lambda z0, z1, k=str(pad_id + 1), x=x0 + 0.33, y=y1 - 0.45: solid_text(k, x, y, 0.26, z0, z1, align="LEFT"), PRINT_SOFT)
 
 
 # The regulatory label on the underside, right of the battery hatch.

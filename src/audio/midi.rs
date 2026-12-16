@@ -1,12 +1,13 @@
 //! MIDI in and out. Notes 36 to 51 play the sixteen pads, a controller's knobs can be
 //! learned for the device's, MIDI clock in sets the tempo and starts and stops, and
-//! MIDI OUT sends what plays and the clock to other apps and gear.
-// Away from macOS there is no MIDI, so the sending is only tested.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
+//! MIDI OUT sends what plays and the clock to other apps and gear. CoreMIDI does it on
+//! macOS, midir (ALSA on Linux, Windows MIDI on Windows) everywhere else.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
+#[cfg(not(target_os = "macos"))]
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::engine::{Command, Status};
@@ -160,6 +161,9 @@ pub struct Midi {
     heard: Receiver<(Instant, Message, bool)>,
     #[cfg(target_os = "macos")]
     _port: (coremidi::Client, coremidi::InputPort),
+    /// One connection per input; each listens until dropped.
+    #[cfg(not(target_os = "macos"))]
+    _ports: Vec<midir::MidiInputConnection<()>>,
 }
 
 impl Midi {
@@ -206,9 +210,60 @@ impl Midi {
         })
     }
 
+    /// Listens to every MIDI input there is but the device's own; `wake` is called with each message.
     #[cfg(not(target_os = "macos"))]
-    pub fn open(_: impl Fn() + Send + 'static, _: Option<Lane>) -> Option<Self> {
-        None
+    pub fn open(wake: impl Fn() + Send + 'static, lane: Option<Lane>) -> Option<Self> {
+        let (send, heard) = channel();
+        // Each input calls back on a thread of its own, so they take turns at the lane
+        // and `wake`: one lock per message, and hardly ever a wait.
+        let shared = Arc::new(Mutex::new((wake, lane)));
+        let probe = midir::MidiInput::new(NAME).ok()?;
+        let mut names = Vec::new();
+        let mut ports = Vec::new();
+        for port in probe.ports() {
+            let Ok(name) = probe.port_name(&port) else {
+                continue;
+            };
+            // What the device sends itself would come straight back.
+            if own(&name) {
+                continue;
+            }
+            let Ok(mut input) = midir::MidiInput::new(NAME) else {
+                continue;
+            };
+            // The clock and Start and Stop are wanted; midir lets them through only when asked.
+            input.ignore(midir::Ignore::None);
+            let (shared, send) = (shared.clone(), send.clone());
+            let mut parser = Parser::default();
+            let listen = move |_: u64, bytes: &[u8], _: &mut ()| {
+                // The moment it arrives is what a clock's tempo is measured by.
+                let at = Instant::now();
+                let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                let (wake, lane) = &mut *shared;
+                for byte in bytes {
+                    if let Some(message) = parser.feed(*byte) {
+                        let played = match (message, &mut *lane) {
+                            (Message::Note(note), Some(lane)) => {
+                                fast(lane.route.load(Relaxed), note)
+                                    .is_some_and(|hit| lane.hits.push(hit).is_ok())
+                            }
+                            _ => false,
+                        };
+                        let _ = send.send((at, message, played));
+                        wake();
+                    }
+                }
+            };
+            if let Ok(connection) = input.connect(&port, "pads", listen, ()) {
+                names.push(name);
+                ports.push(connection);
+            }
+        }
+        (!names.is_empty()).then_some(Self {
+            names,
+            heard,
+            _ports: ports,
+        })
     }
 
     /// Everything heard since the last call, when, and whether it was already played.
@@ -328,40 +383,17 @@ pub struct Out {
 
 impl Out {
     /// Starts MIDI OUT; the clock follows the engine's `status`, which runs at `rate`.
-    #[cfg(target_os = "macos")]
     pub fn open(status: Option<Arc<Status>>, rate: u32, target: Target) -> Option<Self> {
         let (send, orders) = channel();
         let (ready, started) = channel();
         std::thread::Builder::new()
             .name("midi out".into())
             .spawn(move || {
-                let Ok(client) = coremidi::Client::new(NAME) else {
-                    let _ = ready.send(false);
-                    return;
-                };
-                let (Ok(port), Ok(source)) =
-                    (client.output_port("out"), client.virtual_source(NAME))
-                else {
+                let Some(mut wire) = Wire::new(target) else {
                     let _ = ready.send(false);
                     return;
                 };
                 let _ = ready.send(true);
-                let mut port_to = find(&target);
-                let mut target = target;
-                let write = |target: &Target, to: &Option<coremidi::Destination>, bytes: &[u8]| {
-                    let packet = coremidi::PacketBuffer::new(0, bytes);
-                    match target {
-                        Target::Apps => {
-                            let _ = source.received(&packet);
-                        }
-                        Target::Port(_) => {
-                            if let Some(to) = to {
-                                let _ = port.send(to, &packet);
-                            }
-                        }
-                        Target::Off => {}
-                    }
-                };
                 let mut sender = Sending::new(status, rate);
                 loop {
                     let mut wrote = Vec::new();
@@ -375,10 +407,9 @@ impl Out {
                         Ok(Order::To(to)) => {
                             sender.all_off(Instant::now(), &mut |bytes| wrote.push(bytes.to_vec()));
                             for bytes in wrote.drain(..) {
-                                write(&target, &port_to, &bytes);
+                                wire.write(&bytes);
                             }
-                            port_to = find(&to);
-                            target = to;
+                            wire.aim(to);
                         }
                         Ok(order) => sender.order(order, Instant::now(), &mut |bytes| {
                             wrote.push(bytes.to_vec())
@@ -388,14 +419,14 @@ impl Out {
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                             sender.all_off(Instant::now(), &mut |bytes| wrote.push(bytes.to_vec()));
                             for bytes in wrote {
-                                write(&target, &port_to, &bytes);
+                                wire.write(&bytes);
                             }
                             return;
                         }
                     }
                     sender.step(Instant::now(), &mut |bytes| wrote.push(bytes.to_vec()));
                     for bytes in wrote {
-                        write(&target, &port_to, &bytes);
+                        wire.write(&bytes);
                     }
                 }
             })
@@ -403,13 +434,103 @@ impl Out {
         started.recv().ok()?.then_some(Self { send })
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub fn open(_: Option<Arc<Status>>, _: u32, _: Target) -> Option<Self> {
-        None
-    }
-
     pub fn send(&self, order: Order) {
         let _ = self.send.send(order);
+    }
+}
+
+/// Where MIDI OUT's bytes go: the device's own source for apps, or one port.
+struct Wire {
+    target: Target,
+    #[cfg(target_os = "macos")]
+    to: Option<coremidi::Destination>,
+    #[cfg(target_os = "macos")]
+    port: coremidi::OutputPort,
+    #[cfg(target_os = "macos")]
+    source: coremidi::VirtualSource,
+    /// Last, so it goes after its port and source.
+    #[cfg(target_os = "macos")]
+    _client: coremidi::Client,
+    #[cfg(not(target_os = "macos"))]
+    to: Option<midir::MidiOutputConnection>,
+    /// The device's own source. Windows has none: there `Target::Apps` sends nowhere,
+    /// and other apps are reached through a loopback port picked as `Target::Port`.
+    #[cfg(not(target_os = "macos"))]
+    apps: Option<midir::MidiOutputConnection>,
+}
+
+impl Wire {
+    #[cfg(target_os = "macos")]
+    fn new(target: Target) -> Option<Self> {
+        let client = coremidi::Client::new(NAME).ok()?;
+        let port = client.output_port("out").ok()?;
+        let source = client.virtual_source(NAME).ok()?;
+        Some(Self {
+            to: find(&target),
+            target,
+            port,
+            source,
+            _client: client,
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn new(target: Target) -> Option<Self> {
+        // No MIDI on the computer at all: there is no MIDI OUT either.
+        let output = midir::MidiOutput::new(NAME).ok()?;
+        #[cfg(unix)]
+        let apps = {
+            use midir::ext::VirtualOutput;
+            output.create_virtual(NAME).ok()
+        };
+        // Windows has no virtual ports: there, Apps sends nowhere.
+        #[cfg(not(unix))]
+        let apps = {
+            let _ = output;
+            None
+        };
+        Some(Self {
+            to: find(&target),
+            target,
+            apps,
+        })
+    }
+
+    /// Sends from now on to `target`, finding its port again.
+    fn aim(&mut self, target: Target) {
+        // Let go of the old port first: Windows opens a port only once at a time.
+        self.to = None;
+        self.to = find(&target);
+        self.target = target;
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        #[cfg(target_os = "macos")]
+        {
+            let packet = coremidi::PacketBuffer::new(0, bytes);
+            match &self.target {
+                Target::Apps => {
+                    let _ = self.source.received(&packet);
+                }
+                Target::Port(_) => {
+                    if let Some(to) = &self.to {
+                        let _ = self.port.send(to, &packet);
+                    }
+                }
+                Target::Off => {}
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let to = match &self.target {
+                Target::Apps => self.apps.as_mut(),
+                Target::Port(_) => self.to.as_mut(),
+                Target::Off => None,
+            };
+            if let Some(to) = to {
+                let _ = to.send(bytes);
+            }
+        }
     }
 }
 
@@ -423,6 +544,29 @@ fn find(target: &Target) -> Option<coremidi::Destination> {
         .find(|one| one.display_name().as_deref() == Some(name.as_str()))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn find(target: &Target) -> Option<midir::MidiOutputConnection> {
+    let Target::Port(name) = target else {
+        return None;
+    };
+    let output = midir::MidiOutput::new(NAME).ok()?;
+    let port = output
+        .ports()
+        .into_iter()
+        .find(|port| output.port_name(port).ok().as_deref() == Some(name.as_str()))?;
+    output.connect(&port, "out").ok()
+}
+
+/// Whether a port is the device's own. ALSA names ports "client:port 128:0",
+/// and every port of the device is under its client's name.
+#[cfg(not(target_os = "macos"))]
+fn own(name: &str) -> bool {
+    name == NAME
+        || name
+            .strip_prefix(NAME)
+            .is_some_and(|rest| rest.starts_with(':'))
+}
+
 /// The MIDI ports of the computer that MIDI OUT can go to.
 pub fn ports() -> Vec<String> {
     #[cfg(target_os = "macos")]
@@ -433,7 +577,17 @@ pub fn ports() -> Vec<String> {
             .collect()
     }
     #[cfg(not(target_os = "macos"))]
-    Vec::new()
+    {
+        let Ok(output) = midir::MidiOutput::new(NAME) else {
+            return Vec::new();
+        };
+        output
+            .ports()
+            .iter()
+            .filter_map(|port| output.port_name(port).ok())
+            .filter(|name| !own(name))
+            .collect()
+    }
 }
 
 /// Everything MIDI OUT decides, apart from where the bytes go.
@@ -746,6 +900,15 @@ mod tests {
                 vec![NOTE_OFF, 38, 0],
             ]
         );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_devices_own_ports_are_left_out() {
+        assert!(own("SamplerMPC"));
+        assert!(own("SamplerMPC:SamplerMPC 128:0"));
+        assert!(!own("SamplerMPC Pads"));
+        assert!(!own("Midi Through:Midi Through Port-0 14:0"));
     }
 
     #[test]

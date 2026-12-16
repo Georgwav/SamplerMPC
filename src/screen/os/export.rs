@@ -162,7 +162,11 @@ pub(super) fn sheet(ui: &mut Ui, view: &ExportView, wide: f32, tall: f32) {
             ui.button(left, "Close", false, Spot::Export(ExportSpot::Close));
             ui.button(
                 right,
-                "Show in Finder",
+                if cfg!(target_os = "macos") {
+                    "Show in Finder"
+                } else {
+                    "Show in Folder"
+                },
                 true,
                 Spot::Export(ExportSpot::Reveal),
             );

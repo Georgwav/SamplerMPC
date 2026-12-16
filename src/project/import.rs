@@ -88,9 +88,7 @@ fn full() -> f32 {
 
 /// Old projects that can be opened, by name.
 pub fn found() -> Vec<(String, PathBuf)> {
-    let old = std::env::home_dir()
-        .unwrap_or_default()
-        .join("Music/BeatPad");
+    let old = crate::platform::music().join("BeatPad");
     let Ok(entries) = fs::read_dir(old) else {
         return Vec::new();
     };

@@ -816,9 +816,11 @@ mod tests {
     #[test]
     fn the_top_bar_clicks_and_takes_back_on_the_device_screen() {
         let mut app = app();
-        // The click starts on, and its key turns it off.
-        assert!(app.os_view().click);
+        // The click starts off, and its key turns it on and off again.
+        assert!(!app.os_view().click);
         let click = find_on(&mut app, Tab::Main, |spot| *spot == Spot::Click);
+        app.os_press(click, middle(click));
+        assert!(app.os_view().click);
         app.os_press(click, middle(click));
         assert!(!app.os_view().click);
         // Undo is only a key once there is something to take back.

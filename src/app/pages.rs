@@ -578,6 +578,7 @@ impl App {
             // A knob that cannot act says why on the hint line, not "= -".
             Some(dial) if dial.value == "-" => return None,
             Some(dial) => {
+                let dial = self.plain(dial.clone());
                 let (name, value) = self.spelled(dial.name, &dial.value);
                 (name, value, dial.share)
             }
@@ -613,36 +614,50 @@ impl App {
             "+1" | "-1" => format!("{value} {unit}"),
             _ => format!("{value} {unit}s"),
         };
-        let chop_row = (self.screen == Screen::Chop).then_some(self.row);
         let (name, value) = match (name, value) {
             // Space is the reverb: said where its value shows big, for anyone looking for one.
             ("Space", _) => ("Space (reverb)", value.to_owned()),
             ("Pitch", _) => (name, count("semitone")),
             ("Fine", _) if self.screen == Screen::Pad => (name, count("cent")),
-            ("Filter", _) if let Some(amount) = value.strip_prefix("Low ") => {
-                (name, format!("Darker {amount}"))
-            }
-            ("Filter", _) if let Some(amount) = value.strip_prefix("High ") => {
-                (name, format!("Brighter {amount}"))
-            }
-            ("Tilt", _) if let Some(amount) = value.strip_prefix('+') => {
-                (name, format!("Brighter {amount}"))
-            }
-            ("Tilt", _) if let Some(amount) = value.strip_prefix('-') => {
-                (name, format!("Darker {amount}"))
-            }
-            ("Warp", "Warp") => (name, "Keeps pitch".to_owned()),
+            ("Warp", "Stretch") => (name, "Keeps pitch".to_owned()),
             ("Warp", "Vinyl") => (name, "Like vinyl".to_owned()),
-            ("Swing", "50%") => (name, "Off".to_owned()),
             ("Start", "At once") if self.screen == Screen::Sample => ("Starts", value.to_owned()),
             ("Start", _) if self.screen == Screen::Sample => {
                 ("Starts when louder than", value.to_owned())
             }
-            ("Start" | "End", _) if chop_row == Some(1) => (name, format!("{value} s")),
-            ("Place", _) if chop_row == Some(3) => (name, format!("{value} s")),
             _ => (name, value.to_owned()),
         };
         (name.to_owned(), value)
+    }
+
+    /// A knob's value in plain words, under the knob and in its popup alike: which way a
+    /// filter goes instead of "Low 60", what Warp does instead of its own name, no swing as
+    /// "Off", and seconds that say they are seconds.
+    fn plain(&self, mut dial: Dial) -> Dial {
+        let chop_row = (self.screen == Screen::Chop).then_some(self.row);
+        let value = dial.value.as_str();
+        let plain = match (dial.name, value) {
+            ("Filter", _) if let Some(amount) = value.strip_prefix("Low ") => {
+                format!("Darker {amount}")
+            }
+            ("Filter", _) if let Some(amount) = value.strip_prefix("High ") => {
+                format!("Brighter {amount}")
+            }
+            ("Tilt", _) if let Some(amount) = value.strip_prefix('+') => {
+                format!("Brighter {amount}")
+            }
+            ("Tilt", _) if let Some(amount) = value.strip_prefix('-') => {
+                format!("Darker {amount}")
+            }
+            // Short under the knob, where "Keeps pitch" would be cut; the popup has the room.
+            ("Warp", "Warp") => "Stretch".to_owned(),
+            ("Swing", "50%") => "Off".to_owned(),
+            ("Start" | "End", _) if chop_row == Some(1) && value != "-" => format!("{value} s"),
+            ("Place", _) if chop_row == Some(3) && value != "-" => format!("{value} s"),
+            _ => return dial,
+        };
+        dial.value = plain;
+        dial
     }
 
     /// Why the knob cannot act right now, in plain words; none when it can.
@@ -1160,7 +1175,7 @@ impl App {
     // ---------- the three knobs ----------
 
     pub fn dials(&self) -> [Dial; 3] {
-        self.dials_with(self.shift)
+        self.dials_with(self.shift).map(|dial| self.plain(dial))
     }
 
     /// The knobs' dials, with or without SHIFT's tempo layer.

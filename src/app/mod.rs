@@ -91,6 +91,8 @@ const REPLACE_WARNING: &str = "Pads you play replace their old hits. OVERDUB kee
 /// take does to hits already there before any are lost.
 const ARMED_WORDS: &str = "First pad starts it. Pads you play replace their old hits";
 const ARMED_EMPTY: &str = "Record starts on your first pad. OVERDUB adds to a beat";
+/// The same with the click off: an empty beat gives nothing to play to, so it names the key.
+const ARMED_SILENT: &str = "Record starts on your first pad. METRONOME: a click to play to";
 const MESSAGE: Duration = Duration::from_secs(4);
 /// How long the sequence's number stays lit after NEXT SEQ.
 /// Longest sound, in seconds, whose clip is made at once when it is put on a pad: a few
@@ -729,7 +731,8 @@ impl App {
             xy_held: Vec::new(),
             xy_from: None,
             auto: false,
-            click: true,
+            // Off until asked for, as on any drum machine: lit means heard, PLAY or RECORD.
+            click: false,
             bank: 0,
             repeat: None,
             latch: false,
@@ -2686,8 +2689,10 @@ impl App {
             }
             (Key::Click, false) => {
                 self.click = !self.click;
-                self.say(if self.click {
-                    "Click on. SHIFT + METRONOME: tempo, swing, count-in"
+                self.say(if self.click && self.song {
+                    "Click on. The song plays without it: a sequence ticks"
+                } else if self.click {
+                    "Click on: it ticks with PLAY and RECORD. Again: off"
                 } else {
                     "Click off. SHIFT + METRONOME: tempo, swing, count-in"
                 });
@@ -2927,7 +2932,7 @@ impl App {
                 let silent = (self.project.sequences.iter())
                     .all(|one| one.tracks.iter().all(|track| track.events.is_empty()));
                 let quiet = self.recording == Recording::Off && !self.overdub;
-                if silent && quiet && !song_shown {
+                if silent && quiet && !song_shown && !self.click {
                     self.say("Nothing to play yet. STEPS or RECORD makes a beat");
                 }
             }
@@ -3052,6 +3057,7 @@ impl App {
             // Count-in on (TEMPO page): one bar of clicks, then it records.
             Recording::Armed if self.count_first => return self.count_in(),
             // Before anything is lost, it says what a take does to the pads played.
+            Recording::Armed if self.sequence_is_empty() && !self.click => self.say(ARMED_SILENT),
             Recording::Armed if self.sequence_is_empty() => self.say(ARMED_EMPTY),
             Recording::Armed => self.say(ARMED_WORDS),
             Recording::Off if was == Recording::On && self.playing() => self.say_recorded(),
@@ -3110,9 +3116,10 @@ impl App {
         self.overdub && self.recording == Recording::Off
     }
 
-    /// The metronome sounds while recording or overdubbing, when it is on.
+    /// The metronome sounds whenever a sequence runs, PLAY or RECORD, while its light is on:
+    /// a lit key that stayed silent under PLAY read as broken. A song plays without it.
     fn clicking(&self) -> bool {
-        self.click && (self.recording == Recording::On || self.overdubbing())
+        self.click && !self.song
     }
 
     /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.

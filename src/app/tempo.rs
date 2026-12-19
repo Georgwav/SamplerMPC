@@ -390,15 +390,20 @@ mod tests {
     }
 
     #[test]
-    fn the_click_sounds_while_overdubbing_too() {
+    fn a_lit_metronome_ticks_with_play_and_record_and_starts_off() {
         let mut app = app();
-        assert!(app.click && !app.clicking());
-        app.overdub = true;
-        assert!(app.clicking(), "an overdub that runs clicks");
-        app.recording = super::super::Recording::Armed;
-        assert!(!app.clicking(), "an armed one waits");
-        app.click = false;
+        assert!(!app.click && !app.clicking(), "silent until asked for");
         app.recording = super::super::Recording::On;
+        assert!(!app.clicking(), "off is off while recording too");
+        app.recording = super::super::Recording::Off;
+        // Lit means heard: under plain PLAY, while recording and while overdubbing.
+        app.press(super::super::Key::Click);
+        assert!(app.click && app.clicking());
+        assert!(app.page().hint.contains("PLAY and RECORD"));
+        app.overdub = true;
+        assert!(app.clicking());
+        // A song plays without it.
+        app.song = true;
         assert!(!app.clicking());
     }
 

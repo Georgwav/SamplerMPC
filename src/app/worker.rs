@@ -59,6 +59,13 @@ pub enum Job {
         inserts: Vec<Effect>,
         rate: u32,
     },
+    /// The copies a clip needs to play higher, made after the clip itself so a pad plays
+    /// at its own pitch as soon as it can.
+    Higher {
+        key: String,
+        audio: Vec<Frame>,
+        rate: u32,
+    },
     /// The start of a sound tuned as the knobs say, to hear once; only the latest is made.
     Preview {
         ticket: u64,
@@ -128,6 +135,8 @@ pub enum Done {
 pub struct Worker {
     files: Sender<Job>,
     clips: Sender<Job>,
+    /// Keeps `higher` working for as long as this lives.
+    _higher: Sender<Job>,
     done: Receiver<Done>,
     /// Clips still needed; older versions of a turning knob are skipped.
     wanted: Arc<Mutex<HashSet<String>>>,
@@ -140,13 +149,13 @@ impl Worker {
         let (results, done) = channel();
         let wanted = Arc::new(Mutex::new(HashSet::new()));
         let preview = Arc::new(AtomicU64::new(0));
-        let start = || {
+        let start = |later: Option<Sender<Job>>| {
             let (sender, jobs) = channel::<Job>();
             let (results, wake, wanted) = (results.clone(), Arc::clone(wake), Arc::clone(&wanted));
             let preview = Arc::clone(&preview);
             std::thread::spawn(move || {
                 for job in jobs {
-                    if let Some(done) = run(job, &wanted, &preview) {
+                    if let Some(done) = run(job, &wanted, &preview, later.as_ref()) {
                         if results.send(done).is_err() {
                             return;
                         }
@@ -156,9 +165,11 @@ impl Worker {
             });
             sender
         };
+        let higher = start(None);
         Self {
-            files: start(),
-            clips: start(),
+            files: start(None),
+            clips: start(Some(higher.clone())),
+            _higher: higher,
             done,
             wanted,
             preview,
@@ -187,7 +198,18 @@ impl Worker {
     }
 }
 
-fn run(job: Job, wanted: &Mutex<HashSet<String>>, preview: &AtomicU64) -> Option<Done> {
+fn run(
+    job: Job,
+    wanted: &Mutex<HashSet<String>>,
+    preview: &AtomicU64,
+    later: Option<&Sender<Job>>,
+) -> Option<Done> {
+    let still_wanted = |key: &String| {
+        wanted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(key)
+    };
     Some(match job {
         Job::Add { path, folder, to } => Done::Added(to, add(&path, &folder, to)),
         Job::Keep {
@@ -220,15 +242,29 @@ fn run(job: Job, wanted: &Mutex<HashSet<String>>, preview: &AtomicU64) -> Option
             inserts,
             rate,
         } => {
-            if !wanted
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&key)
-            {
+            if !still_wanted(&key) {
                 return None;
             }
-            let clip = clip::render(&audio.frames, audio.rate, &layer, &inserts, rate);
-            Done::Clip(key, Arc::new(clip))
+            let audio = clip::render_once(&audio.frames, audio.rate, &layer, &inserts, rate);
+            // The pad plays as soon as its own pitch is ready; the copies for playing it
+            // higher (six more passes over it) follow on their own thread.
+            if let Some(later) = later
+                && clip::gets_higher(&audio, rate)
+            {
+                let _ = later.send(Job::Higher {
+                    key: key.clone(),
+                    audio: audio.clone(),
+                    rate,
+                });
+                return Some(Done::Clip(key, Arc::new(Clip::new(audio))));
+            }
+            Done::Clip(key, Arc::new(clip::finished(audio, rate)))
+        }
+        Job::Higher { key, audio, rate } => {
+            if !still_wanted(&key) {
+                return None;
+            }
+            Done::Clip(key, Arc::new(clip::with_higher(audio, rate)))
         }
         Job::Preview {
             ticket,
@@ -470,5 +506,53 @@ mod tests {
             loudness(&shut[2_400..20_000]),
         );
         assert!(shut < open * 0.5, "{shut} is not quieter than {open}");
+    }
+
+    #[test]
+    fn a_pad_can_play_before_its_copies_for_higher_notes_are_made() {
+        let wake: Wake = Arc::new(|| {});
+        let worker = Worker::new(&wake);
+        let frames: Vec<Frame> = (0..4_800).map(|i| [(i as f32 * 0.05).sin(); 2]).collect();
+        let sound = crate::project::model::Sound {
+            name: "Tone".into(),
+            file: String::new(),
+            frames: frames.len() as u64,
+            rate: 48_000,
+            bpm: None,
+            key: None,
+            origin: Origin::File,
+        };
+        let layer = Layer::whole(SoundId(1), &sound);
+        let key = "tone".to_owned();
+        worker.want(HashSet::from([key.clone()]));
+        worker.send(Job::Clip {
+            key: key.clone(),
+            audio: Arc::new(Audio {
+                frames,
+                rate: 48_000,
+            }),
+            layer,
+            inserts: Vec::new(),
+            rate: 48_000,
+        });
+        let mut clips = Vec::new();
+        let start = std::time::Instant::now();
+        while clips.len() < 2 && start.elapsed() < std::time::Duration::from_secs(10) {
+            match worker.next() {
+                Some(Done::Clip(done, clip)) => {
+                    assert_eq!(done, key);
+                    clips.push(clip);
+                }
+                Some(_) => {}
+                None => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
+        }
+        assert_eq!(clips.len(), 2, "the clip and then its copies");
+        assert!(clips[0].1.is_empty(), "first comes the clip on its own");
+        assert!(!clips[1].1.is_empty(), "then the one with copies");
+        assert_eq!(
+            clips[0].0, clips[1].0,
+            "both play the same at their own pitch"
+        );
     }
 }

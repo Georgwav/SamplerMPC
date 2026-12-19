@@ -2637,6 +2637,8 @@ impl App {
             (Key::Play, false) if self.playing() => self.stop(),
             (Key::Play, false) if self.recording == Recording::Armed => self.count_in(),
             (Key::Play, false) => {
+                // A new play lets STEPS follow the playing bar again.
+                self.select_turned = None;
                 let song_shown =
                     self.screen == Screen::Song || self.os == Some(crate::screen::os::Tab::Song);
                 self.song = song_shown && !self.project.song.is_empty();
@@ -4164,6 +4166,20 @@ mod swarm_tests {
     }
 
     #[test]
+    fn a_knob_turned_with_shift_says_what_it_set_after_shift_is_up() {
+        let mut app = app();
+        app.shift = true;
+        app.set_dial(0, 0.35);
+        app.shift = false;
+        let popup = app.page().popup.unwrap();
+        assert_eq!(
+            (popup.name.as_str(), popup.value.as_str()),
+            ("Tempo", "110")
+        );
+        assert_eq!(popup.knob, 0, "the first knob's colour");
+    }
+
+    #[test]
     fn the_fader_names_the_pad_it_sets() {
         let mut app = app();
         app.set_fader(0.5);
@@ -4389,7 +4405,16 @@ mod fit_tests {
                     app.shift = shift;
                     app.message = None;
                     found.extend(cut(&mut app));
-                    for knob in [0, 1, 2, pages::FADER, pages::GAIN, 9] {
+                    for knob in [
+                        0,
+                        1,
+                        2,
+                        3,
+                        pages::FADER,
+                        pages::GAIN,
+                        pages::SHIFTED,
+                        pages::SHIFTED + 2,
+                    ] {
                         app.popup = Some((knob, Instant::now()));
                         found.extend(cut(&mut app));
                     }

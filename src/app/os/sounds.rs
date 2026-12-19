@@ -6,7 +6,7 @@ use super::*;
 use crate::app::Field;
 use crate::audio::engine::{Clip, Command, Frame};
 use crate::media::files::Audio;
-use crate::project::model::{MAX_LAYERS, Origin, SoundId};
+use crate::project::model::{MAX_LAYERS, Origin, Pad, SoundId};
 use crate::screen::os::{Browser, SoundRow};
 
 /// The folders of the Sounds tab, and which sounds each holds.
@@ -33,6 +33,20 @@ pub(super) fn pad_label(pad: usize) -> String {
         char::from(b'A' + (pad / PADS_PER_BANK) as u8),
         pad % PADS_PER_BANK + 1
     )
+}
+
+/// The pads a sound is on, for its tag in the list: "A01 A06", the first three and how many
+/// more. None when it is on no pad.
+fn pads_of_sound(pads: &[Pad], id: SoundId) -> Option<String> {
+    let on: Vec<String> = (pads.iter().enumerate())
+        .filter(|(_, pad)| pad.layers.iter().any(|layer| layer.sound == id))
+        .map(|(at, _)| pad_label(at))
+        .collect();
+    let mut words = on.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
+    if on.len() > 3 {
+        words += &format!(" +{}", on.len() - 3);
+    }
+    (!on.is_empty()).then_some(words)
 }
 
 /// What the Sounds tab has open.
@@ -195,11 +209,7 @@ impl App {
         let ids = self.browse_ids();
         self.browse.from = self.browse.from.min(ids.len().saturating_sub(1));
         let pads = self.pads().to_vec();
-        let pad_of = |id: SoundId| {
-            pads.iter()
-                .position(|pad| pad.layers.iter().any(|layer| layer.sound == id))
-                .map(pad_label)
-        };
+        let pad_of = |id: SoundId| pads_of_sound(&pads, id);
         let rows = ids
             .iter()
             .map(|id| {
@@ -249,6 +259,7 @@ impl App {
             from: self.browse.from,
             chosen: chosen.and_then(|id| ids.iter().position(|one| *one == id)),
             pad: pad_label(self.selection.pad),
+            pad_sound: self.sound_on(self.selection.pad),
             pad_full: self.pad().is_some_and(|pad| pad.layers.len() >= MAX_LAYERS),
             pad_is_chosen: self
                 .pad()
@@ -412,6 +423,7 @@ mod tests {
     use super::super::tests::{app, find_on, middle};
     use super::*;
     use crate::app::TextKey;
+    use crate::app::placing::Placing;
 
     #[test]
     fn a_tuned_sound_is_heard_without_holding_up_the_screen() {
@@ -482,6 +494,41 @@ mod tests {
         let layers = &app.pad().unwrap().layers;
         assert_eq!((layers.len(), layers[0].sound), (1, id));
         assert!(app.os_browser().pad_is_chosen);
+    }
+
+    #[test]
+    fn every_sound_row_names_every_pad_it_is_on() {
+        let mut app = app();
+        let pads = app.pads().to_vec();
+        let id = pads[5].layers[0].sound;
+        let kick = pads[0].layers[0].sound;
+        let row = |app: &mut App, id: SoundId| {
+            let name = app.project.sounds[&id].name.clone();
+            let browser = app.os_browser();
+            browser
+                .rows
+                .into_iter()
+                .find(|row| row.name == name)
+                .unwrap()
+        };
+        assert_eq!(row(&mut app, id).pad.as_deref(), Some("A06"));
+        // Pad 6's sound put on pad 1 too: its row names both, the one it pushed off none.
+        app.put(Placing::Sound(id), 0);
+        assert_eq!(row(&mut app, id).pad.as_deref(), Some("A01 A06"));
+        assert_eq!(row(&mut app, kick).pad, None);
+        // Past three pads it counts the rest.
+        for pad in [1, 2, 3] {
+            app.put(Placing::Sound(id), pad);
+        }
+        assert_eq!(row(&mut app, id).pad.as_deref(), Some("A01 A02 A03 +2"));
+        // The tab says which pad its keys act on, and what is there.
+        app.select(0);
+        let browser = app.os_browser();
+        assert_eq!(browser.pad, "A01");
+        assert_eq!(
+            browser.pad_sound,
+            Some(app.project.sounds[&id].name.clone())
+        );
     }
 
     #[test]

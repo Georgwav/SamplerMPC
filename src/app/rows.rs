@@ -7,7 +7,7 @@ use super::pages::{PAD_PAGES, choice, dial, percent, share_of};
 use super::{App, PADS_PER_BANK, PPQ, Screen};
 use crate::project::model::{ECHO_TIMES, Length};
 use crate::screen::Dial;
-use crate::screen::os::GridTool;
+use crate::screen::os::{GridTool, NOTE_LENGTHS as LENGTHS};
 
 /// The rows of the CHOP page, and what a push does on each.
 pub(super) const CHOP_ROWS: [(&str, &str); 4] = [
@@ -41,8 +41,6 @@ const NOTES_CARD: usize = PAD_PAGES.len();
 const TIMING_CARD: usize = PAD_PAGES.len() + 1;
 /// How far the Fine knob moves a cut either side, as a share of the whole sound.
 const FINE: f32 = 0.04;
-/// Step lengths the Length knob gives, in sixteenths.
-const LENGTHS: [u32; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
 
 /// What each knob is on a row made of Program card values: its name, card and place.
 type Mapped = [(&'static str, usize, usize); 3];
@@ -59,7 +57,7 @@ const PLAY_KNOBS: Mapped = [
 ];
 const FEEL_KNOBS: Mapped = [("Start", 0, 3), ("Dynamics", 1, 3), ("Hits", 5, 3)];
 const REPEAT_KNOBS: [(&str, usize, usize); 2] =
-    [("Rate", TIMING_CARD, 0), ("Let go", TIMING_CARD, 3)];
+    [("Rate", TIMING_CARD, 0), ("Let go", TIMING_CARD, 1)];
 
 /// A way of chopping as the Parts knob names it.
 fn way_name(way: usize) -> String {

@@ -72,7 +72,7 @@ impl WholeMix {
 }
 
 impl Project {
-    /// One program, one two-bar sequence and one drum track, ready to play.
+    /// One program, one one-bar sequence and one drum track, ready to play.
     pub fn new(name: impl Into<String>) -> Self {
         let program = ProgramId(1);
         Self {
@@ -86,7 +86,7 @@ impl Project {
                 name: "Sequence 1".into(),
                 tempo: 120.0,
                 meter: (4, 4),
-                length: Length::Bars(2),
+                length: Length::Bars(1),
                 swing: 0.5,
                 tracks: vec![Track {
                     id: TrackId(3),
@@ -573,10 +573,10 @@ mod tests {
     #[test]
     fn sequences_last_whole_bars_or_as_long_as_played() {
         let mut sequence = Project::new("Test").sequences.remove(0);
-        assert_eq!(sequence.ticks(), 8 * PPQ);
-        assert!((sequence.seconds() - 4.0).abs() < 1e-9);
+        assert_eq!(sequence.ticks(), 4 * PPQ);
+        assert!((sequence.seconds() - 2.0).abs() < 1e-9);
         sequence.meter = (6, 8);
-        assert_eq!(sequence.ticks(), 6 * PPQ);
+        assert_eq!(sequence.ticks(), 3 * PPQ);
         sequence.length = Length::Free(3.37);
         assert_eq!(sequence.seconds(), 3.37);
     }

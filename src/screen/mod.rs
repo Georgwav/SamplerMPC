@@ -113,9 +113,11 @@ pub enum Body {
         rows: Vec<(String, String)>,
         at: usize,
     },
-    /// Loudness of each step, 0 for none.
+    /// One bar: loudness of each step, 0 for none, and how many other sounds hit there.
+    /// Laid out like the pads: step 1 bottom left, step 16 top right.
     Steps {
         steps: Vec<f32>,
+        others: Vec<u8>,
         at: usize,
         now: Option<usize>,
     },
@@ -127,6 +129,12 @@ pub enum Body {
     Grid {
         cells: Vec<(String, String)>,
         at: usize,
+    },
+    /// The bank's sixteen pads as they sit on the device, pad 1 bottom left: each one's
+    /// number and what is on it, the selected one filled.
+    Pads {
+        names: Vec<String>,
+        at: Option<usize>,
     },
     /// The live effects on everything, drawn over their knobs: filter, echo, crunch, 0 to 1.
     Effects {
@@ -409,6 +417,11 @@ impl Canvas {
             });
         }
     }
+}
+
+/// A hint is read whole on the hint line, not cut short.
+pub fn fits_hint(words: &str) -> bool {
+    measure(&TEXT, words, 36.0) <= WIDTH - EDGE * 2.0
 }
 
 /// How wide a line of text is at a size, in the same units.
@@ -755,36 +768,61 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
                 canvas.rounded([WIDTH - 14.0, y, 6.0, size], 3.0, inks.dim, None);
             }
         }
-        Body::Steps { steps, at, now } => {
+        Body::Steps {
+            steps,
+            others,
+            at,
+            now,
+        } => {
             for (index, level) in steps.iter().enumerate() {
                 let cell = step(index);
                 let [x, y, w, h] = cell;
                 let beat = index % 4 == 0;
                 canvas.rounded(
                     cell,
-                    14.0,
+                    12.0,
                     if over(index) || beat {
                         inks.dim
                     } else {
                         inks.line
                     },
-                    Some(if over(index) { 6.0 } else { 3.0 }),
+                    Some(if over(index) { 5.0 } else { 3.0 }),
                 );
-                // The step's number in the corner, as printed on its pad; the hit stays below it.
+                // The step's number at the left, as printed on its pad; the hit fills the rest.
                 let number = if *at == index { inks.ink } else { inks.dim };
                 let label = (index + 1).to_string();
-                canvas.text(&label, (x + 14.0, y + 32.0), 26.0, number, 0.0, w - 28.0);
+                canvas.text(
+                    &label,
+                    (x + 16.0, y + h * 0.5 + 9.0),
+                    26.0,
+                    number,
+                    0.0,
+                    40.0,
+                );
+                let room = [x + 60.0, y + 8.0, w - 104.0, h - 16.0];
                 if *level > 0.0 {
-                    let tall = (h - 44.0) * (0.25 + 0.75 * level);
-                    let fill = [x + 7.0, y + h - 7.0 - tall, w - 14.0, tall];
-                    canvas.rounded(fill, 9.0, inks.ink, None);
+                    let wide = room[2] * (0.25 + 0.75 * level);
+                    canvas.rounded([room[0], room[1], wide, room[3]], 8.0, inks.ink, None);
+                }
+                // The other sounds that hit here, as small dots at the right, so the whole
+                // beat shows: up to six, three high.
+                let count = others.get(index).copied().unwrap_or(0).min(6);
+                for dot in 0..count {
+                    let (across, down) = (f32::from(dot / 3), f32::from(dot % 3));
+                    let dot = [
+                        x + w - 22.0 - across * 13.0,
+                        y + 10.0 + down * 13.0,
+                        9.0,
+                        9.0,
+                    ];
+                    canvas.rounded(dot, 4.5, inks.dim, None);
                 }
                 if *now == Some(index) {
-                    canvas.rounded([x, y - 16.0, w, 7.0], 3.5, inks.accent, None);
+                    canvas.rounded([x + 2.0, y + 6.0, 7.0, h - 12.0], 3.5, inks.accent, None);
                 }
                 if *at == index {
-                    let ring = [x - 5.0, y - 5.0, w + 10.0, h + 10.0];
-                    canvas.rounded(ring, 18.0, inks.accent, Some(5.0));
+                    let ring = [x - 4.0, y - 4.0, w + 8.0, h + 8.0];
+                    canvas.rounded(ring, 15.0, inks.accent, Some(4.0));
                 }
             }
         }
@@ -850,6 +888,39 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
                 };
                 canvas.text(name, (x + 22.0, y + 54.0), 42.0, ink, 0.0, w - 44.0);
                 canvas.text(note, (x + 22.0, y + h - 22.0), 28.0, dim, 0.0, w - 44.0);
+            }
+        }
+        Body::Pads { names, at } => {
+            for (index, name) in names.iter().enumerate() {
+                let [x, y, w, h] = pad_cell(index);
+                let chosen = *at == Some(index);
+                let empty = name.is_empty();
+                if chosen {
+                    canvas.rounded([x, y, w, h], 14.0, inks.ink, None);
+                } else {
+                    let line = if over(index) { 5.0 } else { 3.0 };
+                    canvas.rounded([x, y, w, h], 14.0, inks.line, Some(line));
+                }
+                let (ink, dim) = if chosen {
+                    (inks.back, inks.back)
+                } else {
+                    (inks.ink, inks.dim)
+                };
+                let base = y + h * 0.5 + 12.0;
+                canvas.text(
+                    &(index + 1).to_string(),
+                    (x + 18.0, base),
+                    28.0,
+                    dim,
+                    0.0,
+                    44.0,
+                );
+                let (name, ink) = if empty {
+                    ("empty", dim)
+                } else {
+                    (name.as_str(), ink)
+                };
+                canvas.text(name, (x + 66.0, base), 34.0, ink, 0.0, w - 80.0);
             }
         }
         Body::Effects {
@@ -967,6 +1038,16 @@ fn cell(index: usize, count: usize) -> [f32; 4] {
     [EDGE + wide * col, TOP + tall * row, wide - gap, tall - gap]
 }
 
+/// Where pad `index` of a bank sits in the map of the pads: four across, pad 1 bottom left
+/// and pad 13 top left, as on the device.
+fn pad_cell(index: usize) -> [f32; 4] {
+    let gap = 12.0;
+    let wide = (WIDTH - EDGE * 2.0 + gap) / 4.0;
+    let tall = (BOTTOM - TOP + gap) / 4.0;
+    let (col, row) = ((index % 4) as f32, (3 - index / 4 % 4) as f32);
+    [EDGE + wide * col, TOP + tall * row, wide - gap, tall - gap]
+}
+
 /// Where along a value's bar a point across the screen (0 to 1) falls.
 pub fn dial_share(index: usize, x: f32) -> f32 {
     let column = (WIDTH - EDGE * 2.0) / 3.0;
@@ -983,15 +1064,16 @@ fn row(line: usize) -> [f32; 4] {
     [EDGE, TOP + tall * line as f32, WIDTH - EDGE * 2.0, tall]
 }
 
+/// A step's box: four across, four up, in the places of the pads (step 1 bottom left).
 fn step(index: usize) -> [f32; 4] {
-    let wide = (WIDTH - EDGE * 2.0) / 8.0;
-    let tall = (BOTTOM - TOP) / 2.0;
-    let (across, down) = ((index % 8) as f32, (index / 8) as f32);
+    let wide = (WIDTH - EDGE * 2.0) / 4.0;
+    let tall = (BOTTOM - TOP) / 4.0;
+    let (across, up) = ((index % 4) as f32, (index / 4) as f32);
     [
         EDGE + wide * across + 8.0,
-        TOP + tall * down + 10.0,
+        BOTTOM - tall * (up + 1.0) + 5.0,
         wide - 16.0,
-        tall - 26.0,
+        tall - 10.0,
     ]
 }
 
@@ -1043,8 +1125,9 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
             (index < rows.len()).then_some(Spot::Item(index))
         }
         Body::Steps { steps, .. } => {
-            let across = ((x - EDGE) / ((WIDTH - EDGE * 2.0) / 8.0)).clamp(0.0, 7.0) as usize;
-            let index = across + if y > (TOP + BOTTOM) / 2.0 { 8 } else { 0 };
+            let across = ((x - EDGE) / ((WIDTH - EDGE * 2.0) / 4.0)).clamp(0.0, 3.0) as usize;
+            let up = ((BOTTOM - y) / ((BOTTOM - TOP) / 4.0)).clamp(0.0, 3.0) as usize;
+            let index = across + up * 4;
             (index < steps.len()).then_some(Spot::Item(index))
         }
         Body::Strips { .. } => Some(Spot::Item(
@@ -1057,6 +1140,12 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
             .find(|index| {
                 let [cx, cy, w, h] = cell(*index, cells.len());
                 x >= cx - 8.0 && x <= cx + w + 8.0 && y >= cy - 8.0 && y <= cy + h + 8.0
+            })
+            .map(Spot::Item),
+        Body::Pads { names, .. } => (0..names.len())
+            .find(|index| {
+                let [cx, cy, w, h] = pad_cell(*index);
+                x >= cx - 6.0 && x <= cx + w + 6.0 && y >= cy - 6.0 && y <= cy + h + 6.0
             })
             .map(Spot::Item),
         Body::Words { .. } | Body::Progress { .. } | Body::Effects { .. } | Body::Meter { .. } => {
@@ -1186,6 +1275,18 @@ mod tests {
     }
 
     #[test]
+    fn the_pad_map_sits_as_the_pads_do() {
+        let page = page(Body::Pads {
+            names: vec![String::new(); 16],
+            at: None,
+        });
+        // Pad 1 bottom left, pad 13 top left, pad 16 top right.
+        for (pad, x, y) in [(0, 0.1, 0.55), (12, 0.1, 0.22), (15, 0.9, 0.22)] {
+            assert_eq!(spot(&page, x, y), Some(Spot::Item(pad)));
+        }
+    }
+
+    #[test]
     fn every_body_draws() {
         let strip = Strip {
             level: 0.5,
@@ -1208,6 +1309,7 @@ mod tests {
             },
             Body::Steps {
                 steps: vec![0.0, 1.0, 0.5],
+                others: vec![2, 0, 1],
                 at: 1,
                 now: Some(2),
             },
@@ -1222,6 +1324,18 @@ mod tests {
             Body::Grid {
                 cells: vec![("Play".into(), "Mode, Group".into()); 6],
                 at: 2,
+            },
+            Body::Pads {
+                names: (0..16)
+                    .map(|pad| {
+                        if pad % 2 == 0 {
+                            "Kick".into()
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .collect(),
+                at: Some(4),
             },
             Body::Effects {
                 filter: 0.3,

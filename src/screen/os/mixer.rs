@@ -60,12 +60,13 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let strip_w = (strips_w - NAMES - (count - 1.0) * 5.0) / count;
     let soloing = view.strips.iter().any(|strip| strip.solo);
     // Names of the rows, once, at the left, level with what they name.
-    let (pan_y, send_y, fx_y, fader_y) = (top + 46.0, top + 72.0, top + 98.0, top + 130.0);
+    // Pan and To echo each have their value written under them, as the MIX page shows it.
+    let (pan_y, send_y, fx_y, fader_y) = (top + 44.0, top + 82.0, top + 120.0, top + 152.0);
     let keys_y = y + h - 50.0;
     let fader_h = keys_y - fader_y - 30.0;
     ui.caption("PAD", x, top + 22.0, NAMES);
-    ui.caption("PAN", x, pan_y + 14.0, NAMES);
-    ui.caption("ECHO", x, send_y + 14.0, NAMES);
+    ui.caption("PAN", x, pan_y + 16.0, NAMES);
+    ui.caption("TO ECHO", x, send_y + 16.0, NAMES);
     ui.caption("EFFECTS", x, fx_y + 15.0, NAMES);
     ui.caption("LEVEL", x, fader_y + 12.0, NAMES);
     for (index, strip) in view.strips.iter().enumerate() {
@@ -75,23 +76,23 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         header(
             ui,
             strip,
-            index,
+            (view.bank, index),
             view.pad == Some(index),
             [sx, top, strip_w, KEY_H.medium],
         );
         let pan = (strip.pan + 1.0) / 2.0;
         bar(
             ui,
-            [sx + 2.0, pan_y, strip_w - 4.0, 20.0],
-            pan,
+            [sx + 2.0, pan_y, strip_w - 4.0, ROW_H],
+            (pan, &pan_words(strip.pan)),
             1,
             true,
             Spot::Pan(index),
         );
         bar(
             ui,
-            [sx + 2.0, send_y, strip_w - 4.0, 20.0],
-            strip.send,
+            [sx + 2.0, send_y, strip_w - 4.0, ROW_H],
+            (strip.send, &send_words(strip.send)),
             2,
             false,
             Spot::Send(index),
@@ -217,7 +218,13 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 }
 
 /// A strip's name: its pad's number and the sound on it. Click to pick the pad.
-fn header(ui: &mut Ui, strip: &MixStrip, index: usize, chosen: bool, rect: [f32; 4]) {
+fn header(
+    ui: &mut Ui,
+    strip: &MixStrip,
+    (bank, index): (usize, usize),
+    chosen: bool,
+    rect: [f32; 4],
+) {
     let [sx, top, strip_w, _] = rect;
     if chosen {
         ui.fill(rect, RADIUS.small, ui.inks.ink);
@@ -233,7 +240,7 @@ fn header(ui: &mut Ui, strip: &MixStrip, index: usize, chosen: bool, rect: [f32;
     };
     let middle = sx + strip_w / 2.0;
     ui.text(
-        &(index + 1).to_string(),
+        &crate::app::App::label_of(bank * crate::project::model::PADS_PER_BANK + index),
         middle,
         top + 15.0,
         13.0,
@@ -298,7 +305,7 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
     );
 }
 
-/// What effects a pad has: the one's name, or how many. Click to change them on the Program tab.
+/// What effects a pad has: the one's name, or how many. A tap steps to the next effect.
 fn effects(ui: &mut Ui, strip: &MixStrip, rect: [f32; 4], spot: Spot) {
     if !strip.used {
         return;
@@ -311,6 +318,8 @@ fn effects(ui: &mut Ui, strip: &MixStrip, rect: [f32; 4], spot: Spot) {
     if ui.over(rect) {
         ui.fill(rect, RADIUS.small, ui.inks.line);
     }
+    // Outlined like the keys under it: a tap steps to the next effect.
+    ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
     let ink = if strip.effects.is_empty() {
         ui.inks.dim
     } else {
@@ -348,15 +357,11 @@ fn out_strip(ui: &mut Ui, out: &Out, rect: [f32; 4], fader_from: f32) {
         0.5,
         strip_w - 4.0,
     );
-    // Lit in the accent while the sound is too loud.
-    // Says what it warns of even while it is off.
-    let light = [sx + 5.0, top + 22.0, strip_w - 10.0, 14.0];
+    // Lit in the accent only while the sound hits the top; otherwise there is nothing to warn of.
     if out.clipped {
+        let light = [sx + 5.0, top + 22.0, strip_w - 10.0, 14.0];
         ui.fill(light, 7.0, ui.inks.accent);
         ui.label("Too loud", light, 9.0, ui.inks.on_accent);
-    } else {
-        ui.outline(light, 7.0, ui.inks.line, 1.0);
-        ui.label("Too loud", light, 9.0, ui.inks.dim);
     }
     let fader_y = top + fader_from;
     let fader_h = top + tall - 30.0 - fader_y;
@@ -405,10 +410,40 @@ fn out_strip(ui: &mut Ui, out: &Out, rect: [f32; 4], fader_from: f32) {
     );
 }
 
+/// How tall the Pan and To echo rows are to touch.
+const ROW_H: f32 = 24.0;
+
+/// A pad's pan in words, as the MIX page writes it.
+fn pan_words(pan: f32) -> String {
+    match pan {
+        _ if pan.abs() < 0.01 => "Mid".into(),
+        _ if pan < 0.0 => format!("L {:.0}", -pan * 100.0),
+        _ => format!("R {:.0}", pan * 100.0),
+    }
+}
+
+/// How much of a pad goes to the echo, in words.
+fn send_words(send: f32) -> String {
+    if send < 0.005 {
+        "Off".into()
+    } else {
+        format!("{:.0}%", send * 100.0)
+    }
+}
+
 /// A narrow value set by dragging across it, drawn like the larger ones: a line, its colour, a round handle.
-/// From the middle when it is a balance, with a mark there.
-fn bar(ui: &mut Ui, rect: [f32; 4], share: f32, color: usize, balance: bool, spot: Spot) {
+/// From the middle when it is a balance, with a mark there. Its value is written small underneath.
+fn bar(
+    ui: &mut Ui,
+    rect: [f32; 4],
+    (share, words): (f32, &str),
+    color: usize,
+    balance: bool,
+    spot: Spot,
+) {
     ui.track(rect, share, color, (balance, true), spot);
+    let [x, y, w, h] = rect;
+    ui.text(words, x + w / 2.0, y + h + 10.0, 10.0, ui.inks.dim, 0.5, w);
 }
 
 /// A key small enough for a mixer strip: outlined, filled in while on.
@@ -425,4 +460,45 @@ fn small_key(ui: &mut Ui, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
     };
     ui.label(words, rect, 11.5, ink);
     ui.hit(rect, spot);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::view;
+    use super::*;
+
+    /// The pixels of the Mixer drawn with the output this loud.
+    fn mixer(clipped: bool) -> Vec<u8> {
+        let mut shown = view(Tab::Mixer);
+        shown.strips = vec![MixStrip::default(); 16];
+        shown.out = Out {
+            level: 1.0,
+            clipped,
+            ..Out::default()
+        };
+        draw(&shown, (1440, 900), 1.0).0
+    }
+
+    #[test]
+    fn too_loud_shows_only_while_the_sound_hits_the_top() {
+        let (calm, loud) = (mixer(false), mixer(true));
+        // Where the warning is drawn when loud, the calm Mixer is one plain colour: nothing there.
+        let warning: Vec<&[u8]> = calm
+            .chunks(4)
+            .zip(loud.chunks(4))
+            .filter(|(calm, loud)| calm != loud)
+            .map(|(calm, _)| calm)
+            .collect();
+        assert!(!warning.is_empty());
+        assert!(warning.iter().all(|pixel| *pixel == warning[0]));
+    }
+
+    #[test]
+    fn pan_and_echo_say_their_values_in_words() {
+        assert_eq!(pan_words(0.0), "Mid");
+        assert_eq!(pan_words(-0.2), "L 20");
+        assert_eq!(pan_words(1.0), "R 100");
+        assert_eq!(send_words(0.0), "Off");
+        assert_eq!(send_words(0.35), "35%");
+    }
 }

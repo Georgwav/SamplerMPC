@@ -260,4 +260,15 @@ fn add_keys(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
         );
         ui.hit(rect, Spot::SongAdd(index));
     }
+    // After them, a new empty sequence to fill and add.
+    let next = song.sequences.len();
+    let rect = [
+        x + (next % across) as f32 * (wide + GAP),
+        y + 18.0 + (next / across) as f32 * (tall + GAP),
+        wide,
+        tall,
+    ];
+    if rect[1] + tall <= y + h {
+        ui.button(rect, "+ New sequence", false, Spot::NewSequence);
+    }
 }

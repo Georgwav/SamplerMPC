@@ -5,4 +5,5 @@ pub mod hand;
 pub mod model;
 pub mod motion;
 pub mod render;
+pub mod seats;
 pub mod stage;

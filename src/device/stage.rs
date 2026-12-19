@@ -46,6 +46,9 @@ const LEAN: f32 = 0.045;
 /// How deep the softest and the hardest hit go, as shares of a pad's full travel.
 const SOFT_HIT: f64 = 0.55;
 const HARD_HIT: f64 = 1.1;
+/// How hard a full-strength hit knocks the device in the hand, as spin (rad/s) per metre the
+/// pad is from its middle: about half a degree for a corner pad.
+const KNOCK: f32 = 3.0;
 /// How much brighter a knob's ring or the fader's dots glow while held.
 const HELD_GLOW: f32 = 1.6;
 const TURN: Feel = Feel {
@@ -643,7 +646,9 @@ impl Stage {
     /// A pad struck at `at` (0 to 1 across and down) with `strength` (0 soft to 1 hard): it goes
     /// down as far as it was hit and tips toward where the finger landed.
     pub fn hit(&mut self, control: Control, at: Vec2, strength: f32, now: f64) {
-        let share = SOFT_HIT + (HARD_HIT - SOFT_HIT) * f64::from(strength.clamp(0.0, 1.0));
+        let strength = strength.clamp(0.0, 1.0);
+        let share = SOFT_HIT + (HARD_HIT - SOFT_HIT) * f64::from(strength);
+        let mut knock = None;
         for target in self
             .targets
             .iter()
@@ -655,6 +660,13 @@ impl Stage {
             if let Some((lean, _)) = self.leans.get_mut(&target.part) {
                 *lean = (at - Vec2::splat(0.5)).clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
             }
+            knock.get_or_insert((target.min + target.max) / 2.0);
+        }
+        // Held in the hand, a hit tips the whole device a little round where it landed.
+        if let Some(landed) = knock {
+            let from_middle = (landed - (self.min + self.max) / 2.0).with_y(0.0);
+            let spin = from_middle.cross(Vec3::NEG_Y) * KNOCK * strength;
+            self.hand.nudge(self.hand.orientation * spin);
         }
     }
 

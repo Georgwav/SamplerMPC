@@ -11,9 +11,15 @@ use crate::screen::os::GridTool;
 
 /// The rows of the CHOP page, and what a push does on each.
 pub(super) const CHOP_ROWS: [(&str, &str); 4] = [
-    ("Chop", "Push SELECT to put the parts on pads"),
+    (
+        "Chop",
+        "Pads play the parts. Push SELECT, then the pad for part 1. SHIFT + pad: chop another",
+    ),
     ("Trim", "Push SELECT to hear it"),
-    ("Sound", "Push SELECT to save it as a new sound"),
+    (
+        "New sound",
+        "Push SELECT to save it as it sounds, then press a pad for it",
+    ),
     ("Cut", "Push SELECT to cut here, or to take the cut away"),
 ];
 /// The rows of the MASTER page.
@@ -54,6 +60,26 @@ const PLAY_KNOBS: Mapped = [
 const FEEL_KNOBS: Mapped = [("Start", 0, 3), ("Dynamics", 1, 3), ("Hits", 5, 3)];
 const REPEAT_KNOBS: [(&str, usize, usize); 2] =
     [("Rate", TIMING_CARD, 0), ("Let go", TIMING_CARD, 3)];
+
+/// A way of chopping as the Parts knob names it.
+fn way_name(way: usize) -> String {
+    match super::pages::PARTS[way.min(super::pages::PARTS.len() - 1)] {
+        0 => "Hits".to_owned(),
+        super::pages::BY_BEAT => "Beats".to_owned(),
+        super::pages::BY_BAR => "Bars".to_owned(),
+        parts => parts.to_string(),
+    }
+}
+
+/// How a way of chopping cuts, in words: "into 8 parts", "at the hits".
+pub(super) fn way_words(way: usize) -> String {
+    match super::pages::PARTS[way.min(super::pages::PARTS.len() - 1)] {
+        0 => "at the hits".to_owned(),
+        super::pages::BY_BEAT => "by the beat".to_owned(),
+        super::pages::BY_BAR => "by the bar".to_owned(),
+        parts => format!("into {parts} parts"),
+    }
+}
 
 fn on_off(name: &'static str, on: bool) -> Dial {
     dial(name, if on { "On" } else { "Off" }, f64::from(u8::from(on)))
@@ -250,12 +276,16 @@ impl App {
                 on_off("Snap", self.snap),
             ],
             0 => {
-                let parts = match super::pages::PARTS[self.parts] {
-                    _ if self.marks.is_some() => "By hand".to_owned(),
-                    0 => "Hits".to_owned(),
-                    super::pages::BY_BEAT => "Beats".to_owned(),
-                    super::pages::BY_BAR => "Bars".to_owned(),
-                    parts => parts.to_string(),
+                let parts = match self.chop_way_asked() {
+                    Some(way) => format!("{}?", way_name(way)),
+                    None if self.marks.is_some() => "By hand".to_owned(),
+                    None => way_name(self.parts),
+                };
+                // Cuts by hand win: how sensitive the hits are means nothing then.
+                let sense = if self.marks.is_some() {
+                    dial("Sense", "-", self.sense.into())
+                } else {
+                    dial("Sense", percent(self.sense), self.sense.into())
                 };
                 let count = self.cuts().len().max(1);
                 let at = self.part_at.min(count - 1);
@@ -265,7 +295,7 @@ impl App {
                         parts,
                         share_of(self.parts, super::pages::PARTS.len()),
                     ),
-                    dial("Sense", percent(self.sense), self.sense.into()),
+                    sense,
                     dial(
                         "Part",
                         format!("{} of {count}", at + 1),
@@ -310,11 +340,7 @@ impl App {
                 self.trim_snapped(index == 1, share as f32);
             }
             (1, _) => self.snap = share > 0.5,
-            (0, 0) => {
-                self.parts = choice(share, super::pages::PARTS.len());
-                self.marks = None;
-                self.part_at = 0;
-            }
+            (0, 0) => self.choose_chop_way(choice(share, super::pages::PARTS.len()), false),
             (0, 1) => {
                 self.sense = (share as f32 * 20.0).round() / 20.0;
                 self.part_at = 0;
@@ -348,6 +374,71 @@ impl App {
             }
         }
         self.changed = true;
+    }
+
+    /// The way of chopping asked for over cuts made by hand, while the question stands.
+    pub(super) fn chop_way_asked(&self) -> Option<usize> {
+        let (way, at) = self.pending.chop_way?;
+        (self.marks.is_some() && at.elapsed() < std::time::Duration::from_secs(20)).then_some(way)
+    }
+
+    /// A way of chopping, from the Parts knob or the touch screen's keys. Cuts made by hand
+    /// are never thrown away by a stray turn: the first asks, and a push (or the same key
+    /// again) replaces them.
+    pub(super) fn choose_chop_way(&mut self, way: usize, sure: bool) {
+        let asked = self.chop_way_asked();
+        if self.marks.is_some() && !sure {
+            let cuts = self.cuts().len().saturating_sub(1);
+            self.pending.chop_way = Some((way, std::time::Instant::now()));
+            if asked.is_none() {
+                self.say(format!(
+                    "Your {cuts} cuts by hand stay. Push SELECT to chop {} instead",
+                    way_words(way)
+                ));
+            }
+            return;
+        }
+        let replaced = self.marks.is_some();
+        self.pending.chop_way = None;
+        self.parts = way;
+        self.marks = None;
+        self.part_at = 0;
+        if replaced {
+            self.say(format!("Chopped {} in place of your cuts", way_words(way)));
+        }
+    }
+
+    /// On CHOP the pads play the parts of the sound being chopped, pad 1 the first, and pick
+    /// no other pad. SHIFT + pad picks another sound to chop.
+    pub(super) fn chop_pads(&self) -> bool {
+        self.screen == Screen::Chop
+            && !self.shift
+            && self.placing.is_none()
+            && !(self.copy || self.erase || self.mute || self.soloing || self.xy || self.levels)
+            && self.scale.is_none()
+            && self.selection.layer_of(&self.project).is_some()
+    }
+
+    /// A pad pressed on CHOP: its part plays, and the Part knob follows.
+    pub(super) fn hear_part_pad(&mut self, pad: usize) {
+        if pad < self.cuts().len() {
+            self.part_at = pad;
+            self.hear_part_number(pad);
+        }
+    }
+
+    /// On CHOP, the pads with a part light in the sound's colour, the one last heard brightest.
+    pub(super) fn chop_pad_light(&self, pad: usize) -> Option<(u8, f32)> {
+        if !self.chop_pads() {
+            return None;
+        }
+        let color = self.pad().map_or(3, |one| one.color);
+        let count = self.cuts().len();
+        Some(match pad {
+            _ if pad >= count => (color, 0.0),
+            _ if pad == self.part_at.min(count - 1) => (color, 0.9),
+            _ => (color, 0.35),
+        })
     }
 
     /// Plays one part of the chopped sound.
@@ -389,6 +480,11 @@ impl App {
     /// The push on the CHOP page: what its row is for.
     pub(super) fn push_chop(&mut self) {
         match self.row {
+            0 if self.chop_way_asked().is_some() => {
+                if let Some(way) = self.chop_way_asked() {
+                    self.choose_chop_way(way, true);
+                }
+            }
             0 => self.send_parts(),
             1 => self.preview(),
             2 => self.keep_edit(),
@@ -522,7 +618,7 @@ impl App {
     /// The step under SELECT as a note: which, how long, how hard.
     pub(super) fn note_step_dials(&self) -> [Dial; 3] {
         let Some(step) = self.step() else {
-            return ["Note", "Length", "Loud"].map(|name| dial(name, "-", 0.0));
+            return ["Note", "Length", "Strength"].map(|name| dial(name, "-", 0.0));
         };
         let sixteenths = (step.length / (PPQ / 4)).max(1);
         let at = LENGTHS
@@ -541,7 +637,7 @@ impl App {
                 share_of(at, LENGTHS.len()),
             ),
             dial(
-                "Loud",
+                "Strength",
                 step.velocity.to_string(),
                 f64::from(step.velocity) / 127.0,
             ),
@@ -554,8 +650,10 @@ impl App {
                 let tune = (share * 48.0 - 24.0).round() as i8;
                 self.edit_step(|step| step.tune = tune);
                 if let Some(step) = self.step().copied() {
-                    let pad = self.selection.pad;
-                    self.play_tune(pad % PADS_PER_BANK, step.tune, step.velocity);
+                    let key = self.selection.pad % PADS_PER_BANK;
+                    // The note heard before goes, so turning never stacks up held notes.
+                    self.release_pad(key);
+                    self.play_tune(key, step.tune, step.velocity);
                 }
             }
             1 => {
@@ -685,7 +783,7 @@ mod tests {
         app.press(Key::Open(Screen::Chop));
         assert_eq!(app.row_name(), Some("Chop"));
         app.turn_select(2);
-        assert_eq!(app.row_name(), Some("Sound"));
+        assert_eq!(app.row_name(), Some("New sound"));
         app.set_dial(0, 1.0);
         assert!(app.selection.layer_of(&app.project).unwrap().reverse);
         app.set_dial(1, 0.0);
@@ -725,9 +823,19 @@ mod tests {
         app.press(Key::Open(Screen::Sounds));
         app.turn_select(1);
         app.press(Key::Erase);
+        // A sound on a pad: the first push names the pad, the second removes it.
+        app.push_select();
+        assert_eq!(app.project.sounds.len(), count);
+        assert!(app.page().hint.contains("is on A"), "{}", app.page().hint);
         app.push_select();
         assert_eq!(app.project.sounds.len(), count - 1);
-        assert!(!app.erase);
+        assert!(
+            app.page().hint.contains("taken off A"),
+            "{}",
+            app.page().hint
+        );
+        // ERASE stays on, as it does for pads; on the Library it removes nothing.
+        assert!(app.erase);
         app.press(Key::Undo);
         assert_eq!(app.project.sounds.len(), count);
     }
@@ -749,7 +857,7 @@ mod tests {
         app.press(Key::Open(Screen::Steps));
         app.push_select();
         let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
-        assert_eq!(names, ["Note", "Length", "Loud"]);
+        assert_eq!(names, ["Note", "Length", "Strength"]);
         app.set_dial(0, (7.0 + 24.0) / 48.0);
         app.set_dial(1, 1.0);
         let step = *app.step().unwrap();

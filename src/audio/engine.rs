@@ -604,7 +604,12 @@ impl Engine {
 
     /// Takes in everything sent while nothing could be heard, without playing any of it.
     pub fn catch_up(&mut self) {
-        while self.fast.pop().is_ok() {}
+        // Hits are dropped, but a let-go still counts: nothing stays held.
+        while let Ok(command) = self.fast.pop() {
+            if matches!(command, Command::Release { .. }) {
+                self.apply(command);
+            }
+        }
         while self.trash.slots() > VOICES + GIVING_WAY {
             let Ok(command) = self.commands.pop() else {
                 break;
@@ -636,7 +641,9 @@ impl Engine {
 
     /// Plays held pads again if it is time; returns the frames until it next is.
     fn repeat_held(&mut self) -> usize {
-        if self.repeat.every < 1.0 || self.notes.is_empty() {
+        // During a count-in the sequence hasn't started, so there is no grid to repeat on.
+        let counting = self.playing && self.count_in.0 < self.count_in.1;
+        if self.repeat.every < 1.0 || self.notes.is_empty() || counting {
             return usize::MAX;
         }
         let now = if self.playing {
@@ -737,6 +744,11 @@ impl Engine {
     fn apply(&mut self, command: Command) {
         match command {
             Command::Kit(kit) => {
+                // A pad muted (or soloed away) goes quiet now, not when its sound ends.
+                for voice in &mut self.voices {
+                    let pad = kit.0.get(usize::from(voice.pad)).and_then(Option::as_ref);
+                    voice.fading |= pad.is_some_and(|pad| pad.level <= 0.0);
+                }
                 let old = std::mem::replace(&mut self.kit, kit);
                 self.discard(Trash::Kit(old));
             }
@@ -868,6 +880,7 @@ impl Engine {
             }
             Command::Silence => {
                 self.playing = false;
+                self.waiting.clear();
                 self.voices.iter_mut().for_each(|voice| voice.fading = true);
             }
             Command::Volume(volume) => self.target_volume = volume,
@@ -943,7 +956,8 @@ impl Engine {
         if was_looping && length.is_none() {
             return;
         }
-        let turn = usize::from(self.cycle[usize::from(pad)]);
+        // Layers may have gone since the last hit; the turn stays among those left.
+        let turn = usize::from(self.cycle[usize::from(pad)]) % sound.layers.len().max(1);
         self.cycle[usize::from(pad)] = ((turn + 1) % sound.layers.len().max(1)) as u8;
         // Equal power, so a sound keeps its loudness as it moves across.
         let angle = ((sound.pan + track_pan).clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;

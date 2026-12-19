@@ -97,6 +97,28 @@ impl Prefs {
     }
 }
 
+/// The name the Linux desktop knows the app by: its .desktop file and icon.
+#[cfg(all(unix, not(target_os = "macos")))]
+const APP_ID: &str = "com.georgwav.samplermpc";
+
+/// The Dock and app switcher icon. A bundled app takes it from its bundle, but one started
+/// from a terminal (`cargo run`) would show a blank "exec" icon: this gives it the same one.
+#[cfg(target_os = "macos")]
+fn dock_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../assets/icon/SamplerMPC.icns"));
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    // SAFETY: on the main thread, with an image that lives as long as the app holds it.
+    unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(Some(&image)) };
+}
+
 /// A light tap from the trackpad, as a detent clicks under the finger.
 fn haptic() {
     #[cfg(target_os = "macos")]
@@ -179,6 +201,8 @@ struct Desk {
     /// Where the touch screen was shown last: nowhere, on the device, or over the window.
     os_where: Option<bool>,
     modifiers: ModifiersState,
+    /// Pad-mode keys pressed with Alt and not yet let go, so a bare letting go is not felt.
+    alt_keys: Vec<KeyCode>,
     /// Turning the device in the hand: where the pointer was, and how far it has gone.
     turning: Option<(Vec2, f32)>,
     last_detent: Instant,
@@ -265,6 +289,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         dropped: Vec::new(),
         os_where: None,
         modifiers: ModifiersState::empty(),
+        alt_keys: Vec::new(),
         turning: None,
         last_detent: Instant::now(),
         output,
@@ -285,6 +310,8 @@ impl ApplicationHandler<Event> for Desk {
             .with_min_inner_size(LogicalSize::new(560.0, 480.0))
             .with_visible(false);
         #[cfg(target_os = "macos")]
+        dock_icon();
+        #[cfg(target_os = "macos")]
         let looks = {
             use winit::platform::macos::WindowAttributesExtMacOS;
             looks
@@ -294,6 +321,15 @@ impl ApplicationHandler<Event> for Desk {
         };
         #[cfg(not(target_os = "macos"))]
         let looks = looks.with_window_icon(icon());
+        // On Linux the desktop finds the icon through the .desktop file with this name.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let looks = {
+            use winit::platform::{
+                wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11,
+            };
+            let looks = WindowAttributesExtWayland::with_name(looks, APP_ID, "samplermpc");
+            WindowAttributesExtX11::with_name(looks, APP_ID, "samplermpc")
+        };
         let proxy = std::sync::Mutex::new(self.proxy.clone());
         let bar = Bar::new(move |action| {
             if let Ok(proxy) = proxy.lock() {
@@ -622,13 +658,10 @@ impl Desk {
         let before = self.reading(control);
         match control {
             Control::Knob(VOLUME) => self.app.set_volume(share as f32),
-            Control::Knob(GAIN) => {
-                self.app.gain = (share as f32).clamp(0.0, 1.0);
-                self.app.changed = true;
-            }
+            Control::Knob(GAIN) => self.app.set_gain(share as f32),
             Control::Knob(SELECT) => {}
             Control::Knob(knob) => self.app.set_dial(knob, share),
-            _ => self.app.set_level(share as f32),
+            _ => self.app.set_fader(share as f32),
         }
         if self.reading(control) != before {
             self.detent();
@@ -788,7 +821,7 @@ impl Desk {
                 self.app.press_pad(pad, (127.0 - touch.at.y * 75.0) as u8);
             }
             Control::Knob(VOLUME) if twice => self.app.set_volume(0.8),
-            Control::Knob(GAIN) if twice => self.app.gain = 0.5,
+            Control::Knob(GAIN) if twice => self.app.set_gain(0.5),
             Control::Knob(knob) if twice && knob != SELECT => self.app.reset_dial(knob),
             Control::Screen => match screen::spot(&self.app.page(), touch.at.x, touch.at.y) {
                 // The corner button opens the screen to the whole window.
@@ -1098,6 +1131,18 @@ impl Desk {
             return;
         };
         let down = event.state == ElementState::Pressed;
+        // A pad key let go while Cmd/Ctrl is down or words are typed still lets its pad go.
+        let busy = self.modifiers.super_key()
+            || self.modifiers.control_key()
+            || self.app.typing().is_some();
+        if !down
+            && busy
+            && let Some(pad) = keys::pad(code)
+        {
+            self.stage.press(Control::Pad(pad), false, self.now());
+            self.app.release_pad(pad);
+            return;
+        }
         // Command keys belong to the menu bar.
         #[cfg(target_os = "macos")]
         if self.modifiers.super_key() {
@@ -1127,6 +1172,9 @@ impl Desk {
             if down {
                 self.app.nudge_trim(nudge, self.modifiers.shift_key());
             }
+            return;
+        }
+        if down && code == KeyCode::Escape && self.app.shut_sound_list() {
             return;
         }
         if down && code == KeyCode::Escape && self.app.os.is_some() {
@@ -1163,9 +1211,32 @@ impl Desk {
             }
             return;
         }
-        let Some(key) = keys::key(code) else {
+        let Some(shortcut) = keys::shortcut(code) else {
             return self.knob_key(code, down, event.repeat);
         };
+        let key = shortcut.key;
+        // A pad-mode key without Alt is a slip of the finger: it says what to hold and does
+        // nothing, and its letting go is only felt if it was pressed for real.
+        if shortcut.alt && down && !self.modifiers.alt_key() {
+            if !event.repeat {
+                self.app.say(format!(
+                    "{} needs {} held: press {}",
+                    shortcut.name,
+                    keys::ALT,
+                    shortcut.label
+                ));
+            }
+            return;
+        }
+        if shortcut.alt && !down && !self.alt_keys.contains(&code) {
+            return;
+        }
+        if shortcut.alt {
+            self.alt_keys.retain(|held| *held != code);
+            if down {
+                self.alt_keys.push(code);
+            }
+        }
         if !event.repeat {
             self.hold(Control::Key(key), down);
             if down {
@@ -1228,14 +1299,25 @@ impl Desk {
         if self.app.os.is_some() || self.app.screen != Screen::Tempo {
             return false;
         }
-        // Number keys stay pads and knobs here: SELECT (Enter) starts typing the BPM.
+        // Number keys stay pads and knobs here, and SELECT (Enter) is the device's own push:
+        // the number pad's digits, played on no pad, start typing the BPM.
+        if is_numpad_digit(code) {
+            if down {
+                self.app.start_typing_tempo();
+                if let Some(key) = typed {
+                    self.app.type_tempo(key);
+                }
+            }
+            return true;
+        }
         let by = match code {
             KeyCode::ArrowUp | KeyCode::ArrowRight => 1,
             KeyCode::ArrowDown | KeyCode::ArrowLeft => -1,
             _ => return false,
         };
         if down {
-            self.app.step_tempo(by, self.modifiers.shift_key());
+            let fine = self.modifiers.shift_key() || self.app.fine_tempo();
+            self.app.step_tempo(by, fine);
         }
         true
     }
@@ -1294,6 +1376,22 @@ fn digit(code: KeyCode) -> Option<u8> {
         .iter()
         .position(|(top, pad)| code == *top || code == *pad)
         .map(|at| at as u8)
+}
+
+fn is_numpad_digit(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::Numpad0
+            | KeyCode::Numpad1
+            | KeyCode::Numpad2
+            | KeyCode::Numpad3
+            | KeyCode::Numpad4
+            | KeyCode::Numpad5
+            | KeyCode::Numpad6
+            | KeyCode::Numpad7
+            | KeyCode::Numpad8
+            | KeyCode::Numpad9
+    )
 }
 
 fn is_modifier(code: KeyCode) -> bool {

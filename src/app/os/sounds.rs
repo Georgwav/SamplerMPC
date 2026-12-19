@@ -53,6 +53,12 @@ pub(in crate::app) struct Browse {
 const SORTS: [&str; 3] = ["Newest first", "A to Z", "Longest first"];
 
 impl App {
+    /// A new search shows its matches from the first, in both lists.
+    pub(in crate::app) fn searched(&mut self) {
+        self.browse.from = 0;
+        (self.shelf.from, self.shelf.chosen) = (0, 0);
+    }
+
     fn browse_ids(&self) -> Vec<SoundId> {
         let search = self.search.to_lowercase();
         let mut found: Vec<_> = self
@@ -107,6 +113,28 @@ impl App {
     /// Plays audio as it is, from the start, for at most `HEAR_SECONDS`. Gives back how long.
     pub(super) fn audition(&mut self, audio: &Audio) -> f32 {
         let frames = &audio.frames[..audio.frames.len().min(audio.rate as usize * HEAR_SECONDS)];
+        // On the device's SOUNDS the knobs set how it is heard, and it goes on a pad that way.
+        let (semitones, speed) = self.pending.hear;
+        if self.screen == crate::app::Screen::Sounds && (semitones, speed) != (0, 1.0) {
+            let sound = crate::project::model::Sound {
+                name: String::new(),
+                file: String::new(),
+                frames: frames.len() as u64,
+                rate: audio.rate,
+                bpm: None,
+                key: None,
+                origin: Origin::File,
+            };
+            let layer = crate::project::model::Layer {
+                speed,
+                semitones,
+                normalize: false,
+                ..crate::project::model::Layer::whole(SoundId(0), &sound)
+            };
+            let clip = crate::audio::clip::render(frames, audio.rate, &layer, &[], self.rate);
+            self.send(Command::Preview(Arc::new(clip)));
+            return frames.len() as f32 / audio.rate as f32 / speed as f32;
+        }
         let Some(&last) = frames.last() else {
             return 0.0;
         };
@@ -225,6 +253,9 @@ impl App {
         let Some(id) = chosen.filter(|id| self.project.sounds.contains_key(id)) else {
             return browser;
         };
+        if self.removing_asked() == Some(id) {
+            browser.removing = Some(self.pads_of(id).join(", "));
+        }
         self.read_sound(id);
         browser.peaks = self.outline_of(id, 0, u64::MAX);
         if let Some((pad, on)) = self.place_pad(id) {
@@ -315,6 +346,7 @@ impl App {
             Spot::SearchClear if first => {
                 self.text = None;
                 self.search.clear();
+                self.searched();
             }
             Spot::Sort if first => self.browse.sort = (self.browse.sort + 1) % SORTS.len(),
             Spot::Rename if first => match (self.typing(), self.browse_chosen()) {
@@ -324,7 +356,7 @@ impl App {
             },
             Spot::Remove if first => {
                 if let Some(id) = self.browse_chosen() {
-                    self.remove_sound(id);
+                    self.ask_remove_sound(id);
                 }
             }
             Spot::Split if first => {
@@ -478,6 +510,11 @@ mod tests {
                 .count()
         };
         let before = on_pads(&app);
+        // On pads, it asks first and names them.
+        press(&mut app, Spot::Remove);
+        assert!(app.project.sounds.contains_key(&id));
+        let asks = app.os_browser().removing.unwrap();
+        assert!(asks.starts_with('A'), "{asks}");
         press(&mut app, Spot::Remove);
         assert!(!app.project.sounds.contains_key(&id));
         assert_eq!(on_pads(&app), 0);

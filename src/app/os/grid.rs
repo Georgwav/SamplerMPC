@@ -4,7 +4,7 @@ use super::*;
 use crate::app::TIMINGS;
 use crate::project::model::PPQ;
 use crate::project::model::{Event, Sequence};
-use crate::screen::os::{Grid, GridTool, Keys};
+use crate::screen::os::{Grid, GridTool, Keys, lane_level};
 
 /// Keys of the piano roll the grid shows at once.
 pub(super) const KEYS: i8 = 16;
@@ -171,6 +171,17 @@ impl App {
             Spot::Cells { .. } => {
                 if let Some((row, step)) = hit.cell(x, y) {
                     let (pad, tune) = self.cell_at(row);
+                    // ERASE on: a cell with a hit loses it, as a lit step does on the device,
+                    // and a drag goes on erasing. Nothing is added.
+                    if self.erase && !self.clearing {
+                        self.select(pad);
+                        if self.has_hit(pad, step, tune) {
+                            self.set_hit(pad, step, tune, false);
+                            self.say("Hit erased. ERASE again: off");
+                        }
+                        self.os_paint = Some(false);
+                        return true;
+                    }
                     // In the piano roll a note is drawn by dragging right, and pressing
                     // where it runs on drags its end.
                     if let Some(tune) = tune
@@ -203,7 +214,9 @@ impl App {
             }
             Spot::Octave(by) => {
                 self.os_notes = self.os_notes.map(|low| {
-                    (i32::from(low) + by * 12).clamp(LOWEST, HIGHEST - i32::from(KEYS)) as i8
+                    // Whole octaves only, so the keys always start on a C.
+                    let top = (HIGHEST - i32::from(KEYS)).div_euclid(12) * 12;
+                    (i32::from(low) + by * 12).clamp(LOWEST, top) as i8
                 });
             }
             Spot::Key(row) => {
@@ -343,7 +356,7 @@ impl App {
     /// The lane under the pointer: how hard, how likely or how many times the selected pad
     /// plays on that step.
     fn set_lane(&mut self, hit: Hit, x: f32, y: f32) {
-        let up = hit.up(y);
+        let up = lane_level(hit.rect, y);
         match self.os_lane {
             1 => {
                 let chance = (up * 100.0).round().clamp(1.0, 100.0) as u8;
@@ -387,7 +400,7 @@ impl App {
         let Some((_, step)) = hit.cell(x, y) else {
             return;
         };
-        let velocity = (hit.up(y) * 126.0).round() as u8 + 1;
+        let velocity = (lane_level(hit.rect, y) * 126.0).round() as u8 + 1;
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
         // In the piano roll, only the notes shown.
         let notes = self.os_notes;
@@ -485,5 +498,37 @@ impl App {
                 self.say(format!("{} bars, playing what was there twice", bars * 2));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod erase_tests {
+    use super::super::tests::{app, find_on};
+    use super::*;
+
+    /// With ERASE lit, a click on the grid takes a hit away and never adds one, as ERASE and
+    /// a lit step do on the device.
+    #[test]
+    fn erase_on_the_grid_only_takes_hits_away() {
+        let mut app = app();
+        let cells = find_on(&mut app, Tab::Grid, |spot| {
+            matches!(spot, Spot::Cells { .. })
+        });
+        let [x, y, w, h] = cells.rect;
+        let steps = app.os_view().grid.steps as f32;
+        let (row_y, step_w) = (y + h / 16.0 * 5.5, w / steps);
+        let pad = app.bank * PADS_PER_BANK + 5;
+        if !app.has_hit(pad, 2, None) {
+            app.os_press(cells, (x + step_w * 2.5, row_y));
+            app.os_release(cells);
+        }
+        assert!(app.has_hit(pad, 2, None));
+        app.press(Key::Erase);
+        app.os_press(cells, (x + step_w * 2.5, row_y));
+        app.os_release(cells);
+        assert!(!app.has_hit(pad, 2, None), "the hit is erased");
+        app.os_press(cells, (x + step_w * 2.5, row_y));
+        app.os_release(cells);
+        assert!(!app.has_hit(pad, 2, None), "and not put back");
     }
 }

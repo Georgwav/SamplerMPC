@@ -160,7 +160,14 @@ impl App {
                 choose("Scale", &scales, self.scale.map_or(0, |scale| scale + 1)),
                 choose("Key", &ROOTS, self.root),
                 choose("Chords", &CHORD_NAMES, self.chords),
-                choose("Arpeggio", &arps, arp),
+                {
+                    // Held notes only take turns while REPEAT is on: the value says so.
+                    let mut arpeggio = choose("Arpeggio", &arps, arp);
+                    if self.repeat.is_none() {
+                        arpeggio.value = format!("{} (REPEAT plays it)", arpeggio.value);
+                    }
+                    arpeggio
+                },
                 choose("Octave", &OCTAVES, (self.octave + 2).clamp(0, 4) as usize),
                 choose(
                     "16 Levels",
@@ -244,36 +251,48 @@ impl App {
         match (notes, index) {
             (true, 0) => {
                 let at = choice(share, SCALES.len() + 1);
+                if let Some(scale) = at.checked_sub(1) {
+                    self.kept_scale = scale;
+                    self.notes_on();
+                }
                 self.scale = at.checked_sub(1);
-                self.levels = false;
             }
             (true, 1) => {
                 self.root = choice(share, ROOTS.len());
-                self.scale = self.scale.or(Some(0));
-                self.levels = false;
+                self.notes_on();
             }
             (true, 2) => {
                 self.chords = choice(share, CHORDS.len());
                 if self.chords > 0 {
-                    self.scale = self.scale.or(Some(0));
-                    self.levels = false;
+                    self.notes_on();
                 }
             }
-            (true, 3) => self.arp = ARPS[choice(share, ARPS.len())].0,
+            (true, 3) => {
+                self.arp = ARPS[choice(share, ARPS.len())].0;
+                if self.repeat.is_none() {
+                    self.say("Turn Repeat up, or press REPEAT, to hear it");
+                }
+            }
             (true, 4) => {
                 self.octave = choice(share, OCTAVES.len()) as i8 - 2;
-                self.scale = self.scale.or(Some(0));
-                self.levels = false;
+                self.notes_on();
             }
             // Choosing what the levels change turns them on, so it is heard at once.
             (true, _) => {
                 self.levels_of = LevelsOf::ALL[choice(share, LevelsOf::ALL.len())];
-                self.levels = true;
-                self.scale = None;
-                self.full = false;
+                let off = self.levels_on();
+                if !off.is_empty() {
+                    self.say(format!("16 Levels are on{off}"));
+                }
             }
             (false, 0) => {
                 self.repeat = choice(share, REPEATS.len() + 1).checked_sub(1);
+                // Rate Off is REPEAT off: what the latch kept going stops too.
+                // The REPEAT key comes back on at the rate last chosen, wherever it was.
+                match self.repeat {
+                    None => self.set_latch(false),
+                    Some(rate) => self.kept_repeat = rate,
+                }
                 self.send_pattern();
             }
             (false, 1) => self.grid = TIMINGS[choice(share, TIMINGS.len())].1,
@@ -407,5 +426,26 @@ mod tests {
         assert!(shape.filter < 0.1 && shape.length == 1.0);
         let ((_, tune, _), name, _) = LevelsOf::Pitch.play(15, 100);
         assert_eq!((tune, name.as_str()), (7, "+7"));
+    }
+
+    #[test]
+    fn the_repeat_knob_is_what_repeat_comes_back_with_and_arpeggio_says_it_needs_it() {
+        let mut app = app();
+        let (notes, timing) = (PAD_PAGES.len(), PAD_PAGES.len() + 1);
+        app.set_card(notes, 3, 1.0);
+        assert!(
+            app.os_cards()[notes].controls[3]
+                .value
+                .ends_with("(REPEAT plays it)")
+        );
+        assert!(app.message.as_ref().unwrap().0.contains("REPEAT"));
+        // 1/8, the second rate.
+        app.set_card(timing, 0, share_of(2, REPEATS.len() + 1));
+        assert_eq!(app.repeat, Some(1));
+        assert!(!app.os_cards()[notes].controls[3].value.contains("REPEAT"));
+        app.press(Key::Repeat);
+        assert_eq!(app.repeat, None);
+        app.press(Key::Repeat);
+        assert_eq!(app.repeat, Some(1));
     }
 }

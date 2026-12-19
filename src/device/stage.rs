@@ -218,10 +218,14 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Open(Screen::Pad) => "PAD: how this pad plays. SHIFT: loop it",
             Key::Open(Screen::Steps) => "STEPS: the pads become steps of the bar",
-            Key::Open(Screen::Mix) => "MIX: level, pan and echo per pad. SHIFT: master effects",
-            Key::Open(Screen::Song) => "SONG: the sequences, in the order they play",
+            Key::Open(Screen::Mix) => {
+                "MIX: each pad's level (as PAD LEVEL), pan and echo. SHIFT: MASTER FX"
+            }
+            Key::Open(Screen::Song) => {
+                "SONG: the sequences, in the order they play. SHIFT: save now"
+            }
             Key::Open(_) => "Opens a screen",
-            Key::Undo => "UNDO: takes the last change back",
+            Key::Undo => "UNDO: takes the last change back, and says what it was",
             Key::Redo => "REDO: brings back what UNDO took",
             Key::Tap => {
                 "TAP TEMPO: press it in time to set the tempo. SHIFT: match the sound's tempo"
@@ -230,9 +234,13 @@ pub fn help(control: Control) -> &'static str {
             Key::Repeat => {
                 "REPEAT: hold a pad and it repeats; the knobs pick how fast. SHIFT: it keeps going"
             }
-            Key::Levels => "SOFT TO HARD: the 16 pads play this sound, from soft to hard",
+            Key::Levels => {
+                "SOFT TO HARD: spreads this sound over all 16 pads in 16 levels, softer to \
+                 harder. SHIFT: pitch, filter or length instead. Press again: off"
+            }
             Key::Notes => {
-                "NOTES: the pads play a scale; the knobs pick scale, key, octave. SHIFT: chords"
+                "NOTES: the pads play this sound up and down a scale; knobs pick scale, key, \
+                 octave. Press again: off. SHIFT: chords"
             }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
             Key::Erase => "ERASE: press a pad to erase its hits. SHIFT: clear the pad itself",
@@ -247,8 +255,8 @@ pub fn help(control: Control) -> &'static str {
             Key::Fx => "FX PADS: the pads sweep the filter and echo while you hold them",
             Key::Auto => "KNOB REC: records your knob moves too. SHIFT: clear them",
             Key::Full => "ALWAYS HARD: every hit at full strength, however you hit",
-            Key::Tc => "SNAP: what recorded hits snap to. SHIFT: swing",
-            Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new one, copied from this",
+            Key::Tc => "SNAP: what recorded hits snap to. SHIFT: the beat's swing",
+            Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new, empty one",
             Key::Copy => {
                 "COPY: press a pad to copy the selected pad to it. SHIFT: double the sequence"
             }
@@ -261,11 +269,13 @@ pub fn help(control: Control) -> &'static str {
                 "A pad. Higher up plays harder. Alt with its key: a soft hit"
             }
         }
-        Control::Knob(VOLUME) => "VOLUME: how loud everything is",
+        Control::Knob(VOLUME) => "MAIN VOLUME: how loud everything is. PAD LEVEL sets one pad",
         Control::Knob(SELECT) => "SELECT: turn to move, push to choose",
         Control::Knob(GAIN) => "REC GAIN: how loud the input records",
         Control::Knob(_) => "Drag up or down. The screen names what it changes",
-        Control::Fader => "PAD LEVEL: how loud the selected pad is",
+        Control::Fader => {
+            "PAD LEVEL: how loud the selected pad is, in the mix. MAIN VOLUME sets all"
+        }
         Control::Screen => "Click what you want. The corner button opens the touch screen",
         Control::Setting(0) => "KEY SOUNDS: the keys and knobs click when you use them",
         Control::Setting(1) => "TRACKPAD: your trackpad ticks as knobs turn",

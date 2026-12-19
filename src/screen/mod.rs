@@ -51,10 +51,15 @@ pub struct Page {
     pub light: bool,
     /// The title leads back: not on Home.
     pub back: bool,
+    /// Whether the work is kept: "Saved", "Saving" or "Not saved".
+    pub saved: &'static str,
     /// The camera is down over the screen.
     pub zoomed: bool,
     /// Where the pointer rests on the screen, 0 to 1 across and down.
     pub pointer: Option<(f32, f32)>,
+    /// A mode that changes what the pads do is on: what it is, and how to leave it. Shown in the
+    /// accent colour over the title, so nobody plays on in it without knowing.
+    pub banner: Option<(String, String)>,
 }
 
 /// What the sequence is doing, shown next to the tempo.
@@ -133,6 +138,23 @@ pub enum Body {
         label: String,
         share: f32,
     },
+    /// Words over how loud the input is: SAMPLE before and while it listens. `level` is 0 to
+    /// 1; `mark` is the line a take waits to cross, as a share of the meter.
+    Meter {
+        big: String,
+        small: String,
+        level: f32,
+        mark: Option<f32>,
+    },
+}
+
+/// The quietest the input meter shows, in decibels: it runs from here to 0 dB.
+const METER_FLOOR: f32 = -60.0;
+
+/// A level from 0 to 1 as a share of the meter.
+fn meter_share(level: f32) -> f32 {
+    let db = 20.0 * level.max(1e-6).log10();
+    (1.0 - db / METER_FLOOR).clamp(0.0, 1.0)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -407,6 +429,9 @@ pub fn draw(page: &Page) -> Vec<u8> {
     canvas.pixels.fill(inks.back);
     let hover = page.pointer.and_then(|(x, y)| spot(page, x, y));
     header(&mut canvas, page, &inks, hover);
+    if let Some((what, leave)) = &page.banner {
+        banner(&mut canvas, what, leave, &inks);
+    }
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
     match &page.popup {
         Some(popup) => self::popup(&mut canvas, popup, &inks),
@@ -445,7 +470,9 @@ pub fn draw(page: &Page) -> Vec<u8> {
         );
         // The knobs mean something else on most pages, so their names read first.
         let name = if page.shift { inks.accent } else { inks.ink };
-        canvas.text(dial.name, (x, 552.0), 42.0, name, 0.0, room * 0.5);
+        // A long name takes what a short value leaves, never less than half.
+        let name_room = (room - measure(&DOTS, &dial.value, 56.0) - 20.0).max(room * 0.5);
+        canvas.text(dial.name, (x, 552.0), 42.0, name, 0.0, name_room);
         canvas.write(
             &DOTS,
             &dial.value,
@@ -453,7 +480,7 @@ pub fn draw(page: &Page) -> Vec<u8> {
             56.0,
             inks.ink,
             1.0,
-            room - measure(&TEXT, dial.name, 42.0).min(room * 0.5) - 20.0,
+            room - measure(&TEXT, dial.name, 42.0).min(name_room) - 20.0,
         );
     }
     canvas.pixels.take()
@@ -478,14 +505,27 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
     canvas.write(&DOTS, &page.title, (x, 74.0), 64.0, inks.ink, 0.0, room);
     let wide = measure(&DOTS, &page.title, 64.0).min(room);
     let left = room - wide - 24.0;
+    // Small, after the title: that the work is kept. Everything saves by itself.
+    let mut after = x + wide + 24.0;
     if !page.subject.is_empty() && left > 80.0 {
+        canvas.text(&page.subject, (after, 72.0), 40.0, inks.dim, 0.0, left);
+        after += measure(&TEXT, &page.subject, 40.0).min(left) + 28.0;
+    }
+    let saved_room = x + room - after - 30.0;
+    if !page.saved.is_empty() && saved_room >= measure(&TEXT, page.saved, 28.0) {
+        let mark = if page.saved == "Saved" {
+            inks.dim
+        } else {
+            inks.accent
+        };
+        canvas.rounded([after, 50.0, 12.0, 12.0], 6.0, mark, None);
         canvas.text(
-            &page.subject,
-            (x + wide + 24.0, 72.0),
-            40.0,
+            page.saved,
+            (after + 20.0, 66.0),
+            28.0,
             inks.dim,
             0.0,
-            left,
+            saved_room,
         );
     }
     if hover == Some(Spot::Note) {
@@ -517,6 +557,28 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
             Some(5.0),
         ),
     }
+}
+
+/// A mode that changes what the pads do, over the title's zone: what it is in dot type, and how
+/// to leave it under that, light on the accent colour.
+fn banner(canvas: &mut Canvas, what: &str, leave: &str, inks: &Inks) {
+    let on = rgb(design::color(&format!(
+        "os.{}.onAccent",
+        if inks.light { "light" } else { "dark" }
+    )));
+    let (x, wide) = (EDGE - 18.0, NOTE_FROM - EDGE);
+    canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
+    let room = wide - 36.0;
+    canvas.write(
+        &DOTS,
+        &what.to_uppercase(),
+        (EDGE, 52.0),
+        44.0,
+        on,
+        0.0,
+        room,
+    );
+    canvas.text(leave, (EDGE, 88.0), 28.0, on, 0.0, room);
 }
 
 /// The page's rows on the left when it has several, then the next step to take.
@@ -795,6 +857,26 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
             echo,
             crunch,
         } => effects(canvas, [*filter, *echo, *crunch], inks),
+        Body::Meter {
+            big,
+            small,
+            level,
+            mark,
+        } => {
+            canvas.text(big, (EDGE, middle - 30.0), 76.0, inks.ink, 0.0, wide);
+            canvas.text(small, (EDGE, middle + 28.0), 40.0, inks.dim, 0.0, wide);
+            let top = middle + 66.0;
+            canvas.rounded([EDGE, top, wide, 22.0], 11.0, inks.line, None);
+            let share = meter_share(*level);
+            if share > 0.0 {
+                // Near the top it turns to the accent: louder would clip.
+                let color = if share > 0.95 { inks.accent } else { inks.ink };
+                canvas.rounded([EDGE, top, wide * share.max(0.02), 22.0], 11.0, color, None);
+            }
+            if let Some(mark) = mark {
+                canvas.rect(EDGE + wide * mark - 2.0, top - 8.0, 4.0, 38.0, inks.accent);
+            }
+        }
         Body::Progress { label, share } => {
             canvas.text(label, (EDGE, middle - 24.0), 56.0, inks.ink, 0.0, wide);
             canvas.rounded([EDGE, middle + 20.0, wide, 22.0], 11.0, inks.line, None);
@@ -977,7 +1059,9 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
                 x >= cx - 8.0 && x <= cx + w + 8.0 && y >= cy - 8.0 && y <= cy + h + 8.0
             })
             .map(Spot::Item),
-        Body::Words { .. } | Body::Progress { .. } | Body::Effects { .. } => Some(Spot::Hint),
+        Body::Words { .. } | Body::Progress { .. } | Body::Effects { .. } | Body::Meter { .. } => {
+            Some(Spot::Hint)
+        }
     }
 }
 
@@ -1008,8 +1092,10 @@ mod tests {
             popup: None,
             light: false,
             back: true,
+            saved: "Saved",
             zoomed: false,
             pointer: Some((0.5, 0.5)),
+            banner: None,
         }
     }
 
@@ -1067,6 +1153,28 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_banner_draws_over_the_title() {
+        let mut shown = page(Body::Words {
+            big: String::new(),
+            small: String::new(),
+        });
+        let plain = draw(&shown);
+        shown.banner = Some((
+            "16 Levels: pitch".into(),
+            "Press 16 LEVELS again to leave".into(),
+        ));
+        let marked = draw(&shown);
+        assert_ne!(marked, plain);
+        // The title's zone is filled with the accent colour around the words.
+        let accent = inks(false).accent.to_color_u8();
+        let index = ((20 * SIZE.0 + (EDGE as u32 + 4)) * 4) as usize;
+        assert_eq!(
+            marked[index..index + 3],
+            [accent.red(), accent.green(), accent.blue()]
+        );
+    }
+
+    #[test]
     fn a_click_lands_on_the_cell_it_shows() {
         let cells = vec![(String::new(), String::new()); 6];
         let page = page(Body::Grid { cells, at: 0 });
@@ -1119,6 +1227,12 @@ mod tests {
                 filter: 0.3,
                 echo: 0.5,
                 crunch: 0.8,
+            },
+            Body::Meter {
+                big: "Listening".into(),
+                small: "Starts with the first sound".into(),
+                level: 0.3,
+                mark: Some(0.4),
             },
         ] {
             let pixels = draw(&page(body));

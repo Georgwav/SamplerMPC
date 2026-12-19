@@ -343,7 +343,7 @@ mod tests {
                         &["Off", "1", "2", "3", "4", "5", "6", "7", "8"],
                         0.0,
                     ),
-                    control("Gain", &[], 0.5),
+                    control("Sound gain", &[], 0.5),
                 ]
                 .into_iter()
                 .map(|control| Control { live, ..control })

@@ -24,11 +24,9 @@ impl App {
                 _ => self.start_typing(Field::Sequence(self.sequence().id)),
             },
             Spot::CopySequence => {
-                let name = self.sequence().name.clone();
+                // Named "<name> copy" in the same edit, so one UNDO takes it away.
                 self.new_sequence(true);
                 let last = self.project.sequences.len() - 1;
-                let copy = format!("{name} copy");
-                self.edit("rename", |project, _| project.sequences[last].name = copy);
                 self.show_sequence(last);
                 self.row = 0;
             }
@@ -49,6 +47,7 @@ impl App {
                 self.edit_pad("mode", |pad| pad.mode = mode);
             }
             Spot::Mute => self.edit_pad("mute", |pad| pad.mute = !pad.mute),
+            Spot::ClearPad => self.clear_pad(self.selection.pad),
             _ => return false,
         }
         true
@@ -62,7 +61,7 @@ impl App {
     }
 
     /// Takes the selected sequence away, and its place in the song. UNDO brings it back.
-    fn delete_sequence(&mut self) {
+    pub(in crate::app) fn delete_sequence(&mut self) {
         if self.project.sequences.len() < 2 {
             return;
         }

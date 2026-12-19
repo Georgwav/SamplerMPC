@@ -1,5 +1,7 @@
 //! Setting the tempo by number: typing a BPM, and stepping it by whole or tenth beats.
 
+use std::time::{Duration, Instant};
+
 use super::App;
 
 /// The slowest and fastest tempo a sequence can have.
@@ -38,10 +40,46 @@ impl App {
             return;
         }
         let tempo = tidy(tempo);
-        if tempo != self.sequence().tempo {
+        let was = self.sequence().tempo;
+        if tempo != was {
             self.edit_sequence("tempo", |one| one.tempo = tempo);
+            self.stretch_pass(was / tempo);
         }
         self.changed = true;
+    }
+
+    /// The tempo changed while a take runs: what is left of it is as many beats as before,
+    /// so it still ends where the sequence comes round.
+    fn stretch_pass(&mut self, by: f64) {
+        let Some((start, end)) = self.record_pass else {
+            return;
+        };
+        let now = Instant::now();
+        if now < start || end <= start {
+            return;
+        }
+        let whole = (end - start).as_secs_f64();
+        let done = (now - start).as_secs_f64();
+        let stretched = whole * by;
+        let start = now
+            .checked_sub(Duration::from_secs_f64(done * by))
+            .unwrap_or(start);
+        self.record_pass = Some((start, start + Duration::from_secs_f64(stretched)));
+    }
+
+    /// Pushing SELECT on the Tempo page: its turns go by tenths of a beat, or whole beats again.
+    pub fn toggle_fine_tempo(&mut self) {
+        self.fine_tempo = !self.fine_tempo;
+        self.say(if self.fine_tempo {
+            "SELECT steps tenths of a beat. Push again: whole beats"
+        } else {
+            "SELECT steps whole beats. Push again: tenths"
+        });
+    }
+
+    /// SELECT steps tenths on the Tempo page when pushed to, or with SHIFT held.
+    pub fn fine_tempo(&self) -> bool {
+        self.fine_tempo || self.shift
     }
 
     /// Steps the tempo up or down. Whole steps land on whole beats, so 120.4 goes to 121 or 120;
@@ -251,12 +289,13 @@ mod tests {
     }
 
     #[test]
-    fn select_on_the_tempo_page_and_a_click_on_the_bpm_start_typing() {
+    fn select_on_the_tempo_page_steps_tenths_and_a_click_on_the_bpm_starts_typing() {
         let mut app = app();
         app.screen = super::super::Screen::Tempo;
+        // The device has no digits: its push changes how SELECT steps, never starts typing.
         app.push_select();
-        assert_eq!(app.typed_tempo(), Some(""));
-        app.type_tempo(TypeKey::Cancel);
+        assert_eq!(app.typed_tempo(), None);
+        assert!(app.fine_tempo());
 
         app.open_os();
         let view = app.os_view();
@@ -269,6 +308,37 @@ mod tests {
         app.os_press(bpm, (x + w / 2.0, y + h / 2.0));
         app.os_release(bpm);
         assert_eq!(app.typed_tempo(), Some(""));
+    }
+
+    #[test]
+    fn the_click_sounds_while_overdubbing_too() {
+        let mut app = app();
+        assert!(app.click && !app.clicking());
+        app.overdub = true;
+        assert!(app.clicking(), "an overdub that runs clicks");
+        app.recording = super::super::Recording::Armed;
+        assert!(!app.clicking(), "an armed one waits");
+        app.click = false;
+        app.recording = super::super::Recording::On;
+        assert!(!app.clicking());
+    }
+
+    #[test]
+    fn a_new_tempo_mid_take_keeps_the_take_one_pass_long() {
+        let mut app = app();
+        app.set_tempo(120.0);
+        let now = Instant::now();
+        let whole = app.sequence().seconds();
+        let start = now - Duration::from_secs_f64(whole / 2.0);
+        app.record_pass = Some((start, start + Duration::from_secs_f64(whole)));
+        app.set_tempo(60.0);
+        let (start, end) = app.record_pass.unwrap();
+        let left = (end - Instant::now()).as_secs_f64();
+        assert!(
+            (left - whole).abs() < 0.05,
+            "half of a pass twice as long: {left}"
+        );
+        assert!(((end - start).as_secs_f64() - app.sequence().seconds()).abs() < 0.05);
     }
 
     #[test]

@@ -30,6 +30,8 @@ impl App {
             bars: self.take_bars,
             inputs,
             input,
+            level: self.input_level(),
+            gain_db: self.gain_db(),
             ..Rec::default()
         };
         if let Some(take) = &self.take {
@@ -49,13 +51,8 @@ impl App {
     /// A press on the recording choices. True if it was one of theirs.
     pub(super) fn record_press(&mut self, hit: Hit) -> bool {
         match hit.spot {
-            Spot::RecToggle => {
-                if self.take.is_none() {
-                    // Plugged in since: read the inputs again.
-                    self.inputs = None;
-                }
-                self.toggle_take();
-            }
+            // Starting a take reads the inputs again, for one plugged in since.
+            Spot::RecToggle => self.toggle_take(),
             Spot::RecFrom(index) => {
                 self.sample_self = false;
                 self.input_name = self.input_names().get(index).cloned();
@@ -70,7 +67,8 @@ impl App {
 
     /// The Starts slider: from at once, at the left, to only a loud sound.
     pub(super) fn set_threshold(&mut self, share: f64) {
-        self.threshold = (QUIETEST * (1.0 - share as f32)).round();
+        // Plus zero, so the top reads "0 dB", not "-0 dB".
+        self.threshold = (QUIETEST * (1.0 - share as f32)).round() + 0.0;
         self.changed = true;
     }
 }

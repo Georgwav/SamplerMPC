@@ -24,13 +24,13 @@ mod song;
 mod sounds;
 
 pub use export::{ExportSpot, ExportView};
-pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_words};
+pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_level, lane_words};
 pub use main::pad_velocity;
 pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
 pub use project::{ProjectSpot, ProjectView};
 pub use record::{LENGTHS, Rec, RecState};
-pub use sample::{BY_HAND, Sample, Stems};
+pub use sample::{BY_HAND, Sample, SoundChoice, SoundList, Stems};
 pub use song::{SongPart, SongView};
 pub use sounds::{Browser, SoundRow};
 
@@ -74,11 +74,18 @@ pub struct View {
     pub tab: Tab,
     pub light: bool,
     pub playing: bool,
-    /// Waiting for the first hit, or recording.
+    /// RECORD or OVERDUB waits for the first hit or PLAY: the armed key blinks.
     pub armed: bool,
+    /// A take runs: RECORD is lit.
     pub recording: bool,
+    /// OVERDUB is on, armed or adding.
+    pub overdub: bool,
+    /// The half second an armed key is lit.
+    pub blink: bool,
+    /// SHIFT is held: Tap reads MATCH, as printed under the device's key.
+    pub shift: bool,
     pub tempo: f64,
-    /// The metronome clicks while recording.
+    /// The metronome's light: on, and beating while it clicks.
     pub click: bool,
     /// There is something to undo, and something to redo.
     pub undo: (bool, bool),
@@ -104,6 +111,8 @@ pub struct View {
     pub chosen: Chosen,
     pub grid: Grid,
     pub sample: Option<Sample>,
+    /// The Sample tab's list of the project's sounds, to choose one to work on.
+    pub sound_list: SoundList,
     /// Recording: its choices, and the take while one runs.
     pub rec: Rec,
     /// Where the pointer is, in points.
@@ -131,7 +140,12 @@ pub struct View {
     pub project: Option<ProjectView>,
     /// The open project's name, and whether all of it is saved.
     pub project_name: String,
-    pub saved: bool,
+    /// A mode that changes what the pads do is on: what it is, and how to leave it. A strip in
+    /// the accent colour over every tab, with a key that leaves it.
+    pub banner: Option<(String, String)>,
+    /// Waiting for a press on the pad a sound should go on: the empty pads ask for it.
+    pub placing: bool,
+    pub saved: &'static str,
 }
 
 /// One value on a card, set by dragging along it.
@@ -176,6 +190,8 @@ pub struct PadCell {
     pub plays: Option<String>,
     /// With 16 Levels on, how hard it plays, 0 to 1.
     pub level: Option<f32>,
+    /// While COPY, MUTE, SOLO, ERASE or CLEAR PAD has the pads: what a press on this one does.
+    pub does: Option<String>,
 }
 
 /// The selected pad's main values.
@@ -217,6 +233,8 @@ pub enum Spot {
     Play,
     Stop,
     Record,
+    /// Adds to the beat, keeping what is there.
+    Overdub,
     /// Dragged up or across to change.
     Tempo,
     /// One beat a minute slower or faster.
@@ -252,6 +270,8 @@ pub enum Spot {
     /// How the selected pad plays: once, while held, or looped.
     Mode(usize),
     Mute,
+    /// Takes the selected pad's sound off, as CLEAR PAD does.
+    ClearPad,
     /// A pad's name in the grid: plays and picks it.
     Row(usize),
     Value(Value),
@@ -377,6 +397,19 @@ pub enum Spot {
     Remove,
     /// Chooses the folder of your own samples, for the Library.
     SamplesFolder,
+    /// The mode banner's key: leaves the mode it names.
+    LeaveMode,
+    /// The sound's name on the Sample tab, or its Choose a sound key: opens the list of the
+    /// project's sounds, or shuts it. Also everything round the open list.
+    SoundMenu,
+    /// A sound in that list, by its place in it.
+    SoundPick(usize),
+    /// The open list itself, so presses between its rows don't reach the page beneath.
+    SoundListCard,
+    /// Shows rows of that list further on or back, by this many.
+    SoundListBy(i32),
+    /// Zooms the wave to the part that plays, or back out to all of it.
+    ZoomFit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -510,7 +543,7 @@ const GAP: f32 = 14.0;
 /// Room for the window's own buttons at the top left.
 const WINDOW_BUTTONS: f32 = 76.0;
 /// How wide the keys on the right of the top bar are, from Undo to the zoom button.
-const RIGHT_KEYS: f32 = 654.0;
+const RIGHT_KEYS: f32 = 686.0;
 
 struct Ui {
     canvas: Canvas,
@@ -773,12 +806,18 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     ui.canvas.pixels.fill(ui.inks.back);
     let (wide, tall) = (size.0 as f32 / scale, size.1 as f32 / scale);
     top_bar(&mut ui, view, wide);
-    let area = [
+    let mut area = [
         EDGE,
         TOP_BAR + 6.0,
         wide - EDGE * 2.0,
         tall - TOP_BAR - STATUS - 10.0,
     ];
+    if let Some((what, leave)) = &view.banner {
+        // The page moves down under it, so nothing of the page is hidden.
+        let tall = mode_banner(&mut ui, what, leave, area);
+        area[1] += tall + GAP;
+        area[3] -= tall + GAP;
+    }
     match view.tab {
         Tab::Main => main_page(&mut ui, view, area),
         Tab::Grid => grid_page(&mut ui, view, area),
@@ -799,6 +838,32 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
         project::sheet(&mut ui, project, wide, tall);
     }
     (ui.canvas.pixels.take(), ui.hits)
+}
+
+/// A mode that changes what the pads do, across the top of the page in the accent colour:
+/// what it is, how to leave it, and a key that does. Gives back how tall it is.
+fn mode_banner(ui: &mut Ui, what: &str, leave: &str, [x, y, w, _]: [f32; 4]) -> f32 {
+    let tall = KEY_H.medium + 12.0;
+    ui.fill([x, y, w, tall], RADIUS.medium, ui.inks.accent);
+    let key = [x + w - 96.0 - 6.0, y + 6.0, 96.0, KEY_H.medium];
+    let room = key[0] - x - 32.0;
+    let middle = y + tall / 2.0 + 5.0;
+    let title = what.to_uppercase();
+    ui.text(&title, x + 16.0, middle, 15.0, ui.inks.on_accent, 0.0, room);
+    let used = measure(&TEXT, &title, on_scale(&TEXT_SIZES, 15.0)).min(room) + 20.0;
+    if room - used > 60.0 {
+        ui.text(
+            leave,
+            x + 16.0 + used,
+            middle,
+            13.0,
+            ui.inks.on_accent,
+            0.0,
+            room - used,
+        );
+    }
+    ui.button(key, "Leave", true, Spot::LeaveMode);
+    tall
 }
 
 /// While the pads are FX pads, a card over the page shows them as the square they are:
@@ -870,13 +935,25 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
     );
     // The project, and that it is saved: everything saves by itself, and this says so.
     if !view.project_name.is_empty() {
-        let state = if view.saved { "Saved" } else { "Saving" };
-        let words = format!("{}  ·  {state}", view.project_name);
+        let words = format!("{}  ·  {}", view.project_name, view.saved);
         let x = wide - EDGE - pad_w - 28.0;
         ui.text(&words, x, base, 13.0, ui.inks.dim, 1.0, wide * 0.18);
     }
     if let Some((share, words)) = &view.progress {
         ui.fill([EDGE, base - 12.0, 12.0, 12.0], 6.0, ui.inks.accent);
+        // Words too long for beside the bar (what an armed key waits for) take its room.
+        if measure(&TEXT, words, 14.0) > 220.0 {
+            ui.text(
+                words,
+                EDGE + 20.0,
+                base,
+                14.0,
+                ui.inks.ink,
+                0.0,
+                wide * 0.58,
+            );
+            return;
+        }
         ui.text(words, EDGE + 20.0, base, 14.0, ui.inks.ink, 0.0, 220.0);
         let bar = [EDGE + 240.0, base - 8.0, wide * 0.7 - 260.0, 5.0];
         ui.fill(bar, 2.5, ui.inks.line);
@@ -907,7 +984,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         .map(|(_, name)| measure(&TEXT, name, 22.0) + 24.0)
         .sum();
     let room = wide - left - EDGE - RIGHT_KEYS - 16.0;
-    let fit = (room / natural).clamp(0.6, 1.0);
+    let fit = (room / natural).clamp(0.55, 1.0);
     let mut x = left;
     for (tab, name) in TABS {
         let size = 22.0 * fit;
@@ -932,18 +1009,20 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     let close = [right - h, y, h, h];
     zoom_button(ui, close);
     right -= h + 16.0;
-    for spot in [Spot::Play, Spot::Stop, Spot::Record] {
-        let rect = [right - 50.0, y, 50.0, h];
+    // As the keys light: an armed one blinks, a running one stays lit.
+    for spot in [Spot::Play, Spot::Stop, Spot::Overdub, Spot::Record] {
+        let rect = [right - 46.0, y, 46.0, h];
         let on = match spot {
             Spot::Play => view.playing,
-            Spot::Record => view.armed || view.recording,
+            Spot::Record => view.recording || view.armed && !view.overdub && view.blink,
+            Spot::Overdub => view.overdub && (!view.armed || view.blink),
             _ => false,
         };
         let ink = ui.face(rect, on && spot == Spot::Play);
-        if on && spot == Spot::Record {
+        if on && matches!(spot, Spot::Record | Spot::Overdub) {
             ui.fill(rect, RADIUS.medium, ui.inks.accent);
         }
-        let (cx, cy) = (rect[0] + 25.0, y + h / 2.0);
+        let (cx, cy) = (rect[0] + 23.0, y + h / 2.0);
         match spot {
             Spot::Play => ui.path(
                 &[(cx - 5.0, cy - 8.0), (cx + 8.0, cy), (cx - 5.0, cy + 8.0)],
@@ -951,6 +1030,17 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
                 None,
             ),
             Spot::Stop => ui.fill([cx - 6.5, cy - 6.5, 13.0, 13.0], 2.0, ink),
+            // A ring with a plus: recording that adds, as the key is marked.
+            Spot::Overdub => {
+                let red = if on {
+                    ui.inks.on_accent
+                } else {
+                    ui.inks.accent
+                };
+                ui.outline([cx - 8.5, cy - 8.5, 17.0, 17.0], 8.5, red, 2.0);
+                ui.fill([cx - 4.5, cy - 1.0, 9.0, 2.0], 1.0, red);
+                ui.fill([cx - 1.0, cy - 4.5, 2.0, 9.0], 1.0, red);
+            }
             _ => {
                 let dot = if on {
                     ui.inks.on_accent
@@ -961,10 +1051,10 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
             }
         }
         ui.hit(rect, spot);
-        right -= 56.0;
+        right -= 50.0;
     }
     right -= 10.0;
-    // The metronome, lit while it clicks, beside the tempo it keeps.
+    // The metronome, lit as its key: on, and beating while it clicks.
     let click = [right - 46.0, y, 46.0, h];
     let ink = ui.face(click, view.click);
     metronome(ui, click, ink);
@@ -972,7 +1062,9 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     right -= 52.0;
     // The tempo: tap it in, step it, or drag the number.
     let tap = [right - 56.0, y, 56.0, h];
-    ui.button(tap, "Tap", false, Spot::Tap);
+    // SHIFT + TAP is MATCH, as on the device: the sound's speed fits the tempo.
+    let tap_name = if view.shift { "Match" } else { "Tap" };
+    ui.button(tap, tap_name, false, Spot::Tap);
     right -= 62.0;
     let more = [right - 36.0, y, 36.0, h];
     ui.button(more, "+", false, Spot::TempoBy(1));
@@ -1117,6 +1209,7 @@ mod tests {
                 lit: if index == 6 { 1.0 } else { 0.0 },
                 plays: None,
                 level: None,
+                does: None,
             })
             .collect();
         View {
@@ -1178,6 +1271,33 @@ mod tests {
             }),
             pointer: Some((300.0, 300.0)),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_mode_banner_has_a_key_to_leave_it_on_every_tab() {
+        for (tab, _) in TABS {
+            let mut shown = view(tab);
+            let (_, plain) = draw(&shown, (1080, 800), 1.0);
+            assert!(!plain.iter().any(|hit| hit.spot == Spot::LeaveMode));
+            shown.banner = Some((
+                "16 Levels: pitch".into(),
+                "Press 16 LEVELS again to leave".into(),
+            ));
+            let (_, hits) = draw(&shown, (1080, 800), 1.0);
+            let leave = hits
+                .iter()
+                .find(|hit| hit.spot == Spot::LeaveMode)
+                .expect("a Leave key");
+            // Nothing of the page is under the banner: the page moved down.
+            let bottom = leave.rect[1] + leave.rect[3];
+            assert!(
+                hits.iter()
+                    .filter(|hit| !matches!(hit.spot, Spot::LeaveMode | Spot::Tab(_)))
+                    .filter(|hit| hit.rect[1] > TOP_BAR)
+                    .all(|hit| hit.rect[1] >= bottom),
+                "{tab:?}"
+            );
         }
     }
 

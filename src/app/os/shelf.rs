@@ -94,7 +94,8 @@ impl App {
 
     fn shelf_chosen(&self) -> Option<&Shelved> {
         let found = self.shelf_found();
-        let at = found.get(self.shelf.chosen).or(found.first())?;
+        // The same row the list highlights: the last one when fewer are left.
+        let at = found.get(self.shelf.chosen.min(found.len().checked_sub(1)?))?;
         self.shelf.sounds.get(*at)
     }
 
@@ -144,6 +145,13 @@ impl App {
     /// The next empty pad, from the bank shown.
     fn place_pad_empty(&self) -> Option<usize> {
         let pads = self.pads();
+        // As placing does: the selected pad first, when it is empty.
+        if pads
+            .get(self.selection.pad)
+            .is_some_and(|pad| pad.layers.is_empty())
+        {
+            return Some(self.selection.pad);
+        }
         let from = self.bank * PADS_PER_BANK;
         (0..crate::project::model::PADS)
             .map(|step| (from + step) % crate::project::model::PADS)
@@ -173,13 +181,15 @@ impl App {
                 self.shelf.from = (self.shelf.from as i32 + by).clamp(0, last.max(0)) as usize;
             }
             Spot::Place => {
+                // The key names the pad it goes on: that one, nothing else.
                 if let Some(one) = self.shelf_chosen() {
                     let path = one.path.clone();
                     self.say(format!("Bringing in {}", one.name));
+                    let to = self.place_pad_empty().map_or(Goes::Pad, Goes::At);
                     self.worker.send(Job::Add {
                         path,
                         folder: self.folder.clone(),
-                        to: Goes::Pad,
+                        to,
                     });
                 }
             }
@@ -229,8 +239,18 @@ impl App {
         }
     }
 
-    /// Brings a Library sound into this project and onto a pad, from the device.
+    /// Brings a Library sound into this project, from the device: a push brings it in and then
+    /// waits for the pad pressed.
     pub(in crate::app) fn bring_in_at(&mut self, at: usize) {
+        self.bring_in(at, Goes::Pad);
+    }
+
+    /// Brings a Library sound into this project and onto the pad pressed.
+    pub(in crate::app) fn bring_in_to(&mut self, at: usize, pad: usize) {
+        self.bring_in(at, Goes::At(pad));
+    }
+
+    fn bring_in(&mut self, at: usize, to: Goes) {
         let Some(one) = self.shelf.sounds.get(at).cloned() else {
             return;
         };
@@ -238,8 +258,19 @@ impl App {
         self.worker.send(Job::Add {
             path: one.path,
             folder: self.folder.clone(),
-            to: Goes::Pad,
+            to,
         });
+    }
+
+    /// On SOUNDS, the Library sound SELECT is turned to: pressing an empty pad brings it in
+    /// onto that pad, as a sound of this beat does.
+    pub(in crate::app) fn shelf_turned_to(&self) -> Option<usize> {
+        let count = self.project.sounds.len();
+        if self.screen != crate::app::Screen::Sounds || self.erase || self.row <= count {
+            return None;
+        }
+        let at = self.row - count - 1;
+        (at < self.shelf.sounds.len()).then_some(at)
     }
 
     /// Sets the folder of your own samples, shown in the Library.

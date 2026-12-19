@@ -19,7 +19,7 @@ pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
 
-use super::{App, Key, Recording, Screen};
+use super::{App, Key, PadRole, Recording, Screen};
 use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
 use crate::screen::os::{
@@ -61,13 +61,21 @@ impl App {
         self.os = None;
         // The BPM being typed is on the screen that just closed.
         self.typing_tempo = None;
+        // A name being typed is kept as typed, and keys play pads again. Sheets close too.
+        self.finish_typing();
+        self.project_sheet = None;
+        if !self.exporting() {
+            self.export_choice.open = false;
+        }
         self.os_pointer = None;
         self.changed = true;
     }
 
     /// Something on the full-window screen moves by itself: a pad fading, a playhead.
     pub fn os_moving(&self) -> bool {
+        // An armed RECORD or OVERDUB blinks.
         self.playing()
+            || self.recording == Recording::Armed
             || self.play_share().is_some()
             || self
                 .lit
@@ -83,17 +91,20 @@ impl App {
         let pads = self.pads().to_vec();
         let chosen_pad = self.pad().cloned().unwrap_or_default();
         let chosen_name = self.name();
+        let role = self.pad_role();
         let cells = (first..first + PADS_PER_BANK)
             .map(|index| {
                 let key = index - first;
                 // Notes and 16 Levels: every pad plays the selected sound, its own way.
-                let plays = match self.scale {
-                    Some(scale) => Some((crate::app::note_name(self.pad_note(scale, key)), None)),
-                    None if self.levels => {
+                let plays = match role {
+                    PadRole::Notes(scale) => {
+                        Some((crate::app::note_name(self.pad_note(scale, key)), None))
+                    }
+                    PadRole::Levels => {
                         let (_, name, fill) = self.levels_of.play(key, 100);
                         Some((name, Some(fill)))
                     }
-                    None => None,
+                    _ => None,
                 };
                 if let Some((plays, level)) = plays {
                     return PadCell {
@@ -108,6 +119,7 @@ impl App {
                         },
                         plays: Some(plays),
                         level,
+                        does: None,
                     };
                 }
                 let pad = pads.get(index).cloned().unwrap_or_default();
@@ -127,6 +139,7 @@ impl App {
                     lit,
                     plays: None,
                     level: None,
+                    does: self.pad_does(role, index),
                 }
             })
             .collect();
@@ -166,9 +179,12 @@ impl App {
             light: self.light,
             playing: self.playing(),
             armed: self.recording == Recording::Armed,
-            recording: self.recording == Recording::On || self.overdub,
+            recording: self.recording == Recording::On,
+            overdub: self.overdub,
+            blink: crate::app::blink(),
+            shift: self.shift,
             tempo: sequence.tempo,
-            click: self.click,
+            click: self.click_light() > 0.5,
             undo: (!self.past.is_empty(), !self.future.is_empty()),
             counter: self.playing().then(|| self.counter()),
             typing: self.typed_tempo().map(str::to_owned),
@@ -223,6 +239,7 @@ impl App {
             chosen,
             grid,
             sample,
+            sound_list: self.os_sound_list(tab),
             rec: self.os_rec(),
             pointer: self.os_pointer,
             window: self.big_screen,
@@ -268,7 +285,9 @@ impl App {
             export: self.os_export(),
             project: self.os_project(),
             project_name: self.project.name.clone(),
-            saved: self.unsaved.is_none(),
+            saved: self.save_state(),
+            banner: self.banner(),
+            placing: self.placing.is_some(),
         }
     }
 
@@ -296,6 +315,11 @@ impl App {
         if self.project_press(hit) || self.export_press(hit) {
             return Ask::Nothing;
         }
+        // The mode banner's key, over every tab.
+        if hit.spot == Spot::LeaveMode {
+            self.leave_mode();
+            return Ask::Nothing;
+        }
         if self.os == Some(Tab::Sounds)
             && let Some(ask) = self.shelf_press(hit)
         {
@@ -307,9 +331,15 @@ impl App {
         match hit.spot {
             Spot::Tab(tab) => self.os = Some(tab),
             Spot::Close => self.close_os(),
+            // "Play song" while one sequence plays: the song starts, rather than all stopping.
+            Spot::Play if self.os == Some(Tab::Song) && self.playing() && !self.song => {
+                self.press(Key::Play);
+                self.press(Key::Play);
+            }
             Spot::Play => self.press(Key::Play),
             Spot::Stop => self.press(Key::Stop),
             Spot::Record => self.press(Key::Record),
+            Spot::Overdub => self.press(Key::Overdub),
             Spot::Tempo => self.os_from = self.sequence().tempo,
             // A beat a click, a tenth with SHIFT held.
             Spot::TempoBy(by) => self.step_tempo(by, self.shift),
@@ -333,7 +363,8 @@ impl App {
                     track.mute = !track.mute;
                 }
             }),
-            Spot::Bank(bank) => self.bank = bank,
+            // The selected pad moves along, as with the BANK key.
+            Spot::Bank(bank) => self.show_bank(bank),
             // Higher up on a pad is harder, as on the device.
             Spot::Pad(pad) | Spot::Row(pad) => {
                 let velocity = crate::screen::os::pad_velocity(hit.up(y));
@@ -400,6 +431,7 @@ impl App {
             }
             Spot::Pad(pad) | Spot::Row(pad) => self.release_pad(pad),
             Spot::Key(row) => self.release_pad(KEY_HELD + row),
+            Spot::Xy => self.end_xy(),
             _ => {}
         }
         self.os_paint = None;
@@ -513,10 +545,12 @@ mod tests {
         assert!(app.os_view().pads.iter().all(|pad| pad.plays.is_none()));
         app.press(Key::Notes);
         let pads = app.os_view().pads;
-        // Minor from C: the first pad is the sound as recorded, the eighth an octave up.
-        assert_eq!(pads[0].plays.as_deref(), Some("C3"));
-        assert_eq!(pads[2].plays.as_deref(), Some("D#3"));
-        assert_eq!(pads[7].plays.as_deref(), Some("C4"));
+        // Minor from C: the ninth pad is the sound as recorded, the pads below go down.
+        assert_eq!(pads[8].plays.as_deref(), Some("C3"));
+        assert_eq!(pads[10].plays.as_deref(), Some("D#3"));
+        assert_eq!(pads[15].plays.as_deref(), Some("C4"));
+        assert_eq!(pads[7].plays.as_deref(), Some("A#2"));
+        assert_eq!(pads[1].plays.as_deref(), Some("C2"));
         app.press(Key::Levels);
         let pads = app.os_view().pads;
         assert_eq!(pads[0].plays.as_deref(), Some("Level 7"));
@@ -575,8 +609,8 @@ mod tests {
         app.press(crate::app::Key::Notes);
         app.set_card(crate::app::pages::PAD_PAGES.len(), 4, 1.0);
         assert_eq!(app.octave, 2);
-        assert_eq!(app.os_view().pads[0].plays.as_deref(), Some("C5"));
-        assert_eq!(app.pad_note(0, 0), 24);
+        assert_eq!(app.os_view().pads[8].plays.as_deref(), Some("C5"));
+        assert_eq!(app.pad_note(0, 8), 24);
     }
 
     #[test]
@@ -997,7 +1031,10 @@ mod tests {
             app.os_press(key, middle(key));
             let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
             let [lx, ly, _, lh] = lane.rect;
-            app.os_press(lane, (lx + 1.0, ly + lh * (1.0 - share)));
+            // Where a bar that full has its handle, as drawn.
+            let y = ly + lh - 2.0 - share * (lh - 18.0);
+            assert!((crate::screen::os::lane_level(lane.rect, y) - share).abs() < 1e-4);
+            app.os_press(lane, (lx + 1.0, y));
             app.os_release(lane);
         }
         let event = first(&app);

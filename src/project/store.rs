@@ -37,7 +37,13 @@ pub fn load(folder: &Path) -> Result<Project, String> {
         return Err(format!("{name} needs a newer version of this app"));
     }
     // A project may only use what is in its own folder.
-    let escapes = |file: &str| file.starts_with('/') || file.split('/').any(|part| part == "..");
+    // Files are written with '/', so a '\\' or a drive is someone pointing elsewhere.
+    let escapes = |file: &str| {
+        file.contains('\\')
+            || !Path::new(file)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+    };
     if project.sounds.values().any(|sound| escapes(&sound.file)) {
         return Err(format!("{name} uses sounds outside its folder"));
     }
@@ -88,22 +94,37 @@ pub fn latest(home: &Path) -> Option<PathBuf> {
     all(home).into_iter().next()
 }
 
+/// A character every computer allows in a file name.
+pub fn file_safe(c: char) -> bool {
+    !c.is_control() && !matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+}
+
 /// A path in `folder` nothing uses yet: "Beat.wav", "Beat 2.wav" and so on.
 pub fn free_name(folder: &Path, stem: &str, extension: &str) -> PathBuf {
     let clean: String = stem
         .chars()
-        .map(|c| {
-            if matches!(c, '/' | ':' | '\\' | '\0') {
-                '-'
-            } else {
-                c
-            }
-        })
+        .map(|c| if file_safe(c) { c } else { '-' })
         .collect();
-    let clean = if clean.trim_matches(['.', ' ']).is_empty() {
-        "Sound"
+    // Windows drops a trailing dot and keeps some names for devices.
+    let clean = clean.trim().trim_end_matches(['.', ' ']);
+    let reserved = |stem: &str| {
+        let stem = stem
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let numbered = |prefix: &str| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        };
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+    };
+    let clean = if clean.is_empty() {
+        "Sound".to_owned()
+    } else if reserved(clean) {
+        format!("_{clean}")
     } else {
-        clean.trim()
+        clean.to_owned()
     };
     let dot = if extension.is_empty() { "" } else { "." };
     (1..)
@@ -153,6 +174,43 @@ mod tests {
         save(&home, &project).unwrap();
         assert!(load(&home).unwrap_err().contains("outside"));
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn refuses_windows_paths_outside_the_folder() {
+        let home = folder("escape-windows");
+        for file in ["audio\\..\\..\\x.wav", "C:\\x.wav", "\\\\server\\x.wav"] {
+            let mut project = Project::new("Bad");
+            project.add_sound(Sound {
+                name: "x".into(),
+                file: file.into(),
+                frames: 1,
+                rate: 1,
+                bpm: None,
+                key: None,
+                origin: Origin::File,
+            });
+            save(&home, &project).unwrap();
+            assert!(load(&home).unwrap_err().contains("outside"), "{file}");
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn names_files_any_computer_can_keep() {
+        let home = folder("names");
+        assert_eq!(
+            free_name(&home, "Vox? *hard* \"x\"", "wav"),
+            home.join("Vox- -hard- -x-.wav")
+        );
+        assert_eq!(free_name(&home, "Beat.", "wav"), home.join("Beat.wav"));
+        assert_eq!(free_name(&home, "con", "wav"), home.join("_con.wav"));
+        assert_eq!(
+            free_name(&home, "Com1.take", "wav"),
+            home.join("_Com1.take.wav")
+        );
+        assert_eq!(free_name(&home, "Comet", "wav"), home.join("Comet.wav"));
+        assert_eq!(free_name(&home, " . ", "wav"), home.join("Sound.wav"));
     }
 
     #[test]

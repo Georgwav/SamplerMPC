@@ -2310,11 +2310,11 @@ impl App {
             }
             // Held while pads were played, REPEAT works like an MPC's NOTE REPEAT: only while
             // it is down. LATCH (SHIFT + REPEAT) keeps it on.
-            Key::Repeat => {
-                if self.repeat_key.take() == Some(true) && self.repeat.is_some() && !self.latch {
-                    self.changed = true;
-                    self.repeat_off();
-                }
+            Key::Repeat
+                if self.repeat_key.take() == Some(true) && self.repeat.is_some() && !self.latch =>
+            {
+                self.changed = true;
+                self.repeat_off();
             }
             _ => {}
         }
@@ -3179,17 +3179,18 @@ impl App {
     /// put something on are left from any page; NOTES, 16 LEVELS, FX PADS, solos and a latch
     /// are left at HOME, so leaving a page never turns them off by surprise.
     fn back(&mut self) {
-        let edit = matches!(
-            self.pad_role(),
+        let edit = match self.pad_role() {
             PadRole::Place
-                | PadRole::Copy { .. }
-                | PadRole::Solo
-                | PadRole::Mute
-                | PadRole::Clear
-                | PadRole::EraseStep
-                | PadRole::Erase
-                | PadRole::Fx
-        );
+            | PadRole::Copy { .. }
+            | PadRole::Solo
+            | PadRole::Mute
+            | PadRole::Clear
+            | PadRole::EraseStep
+            | PadRole::Erase => true,
+            // Not while a pad holds the effects: then BACK is for the page.
+            PadRole::Fx => self.xy_held.is_empty(),
+            _ => false,
+        };
         if self.take.is_some() {
             // A take is a mode too: BACK ends it, what was heard then waits for its pad.
             self.end_take();

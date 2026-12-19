@@ -4,7 +4,7 @@ use super::*;
 use crate::app::TIMINGS;
 use crate::project::model::PPQ;
 use crate::project::model::{Event, Sequence};
-use crate::screen::os::{Grid, GridTool, Keys, lane_level};
+use crate::screen::os::{Grid, GridTool, Keys, LANES, lane_level, length_at, length_level};
 
 /// Keys of the piano roll the grid shows at once.
 pub(super) const KEYS: i8 = 16;
@@ -105,6 +105,7 @@ impl App {
                 let value = match lane_kind {
                     1 => f32::from(event.chance.max(1)) / 100.0,
                     2 => f32::from(event.ratchet.max(1)) / 8.0,
+                    3 => length_level((event.length / (PPQ / 4)).max(1)),
                     _ => level,
                 };
                 lane[step - from] = lane[step - from].max(value);
@@ -205,7 +206,7 @@ impl App {
                     }
                 }
             }
-            Spot::LaneKind(kind) => self.os_lane = kind.min(2),
+            Spot::LaneKind(kind) => self.os_lane = kind.min(LANES.len() - 1),
             Spot::Notes => {
                 self.os_notes = match self.os_notes {
                     Some(_) => None,
@@ -353,8 +354,8 @@ impl App {
         });
     }
 
-    /// The lane under the pointer: how hard, how likely or how many times the selected pad
-    /// plays on that step.
+    /// The lane under the pointer: how hard, how likely, how many times or how long the
+    /// selected pad plays on that step.
     fn set_lane(&mut self, hit: Hit, x: f32, y: f32) {
         let up = lane_level(hit.rect, y);
         match self.os_lane {
@@ -364,7 +365,11 @@ impl App {
             }
             2 => {
                 let ratchet = (up * 8.0).round().clamp(1.0, 8.0) as u8;
-                self.set_on_step(hit, x, y, "repeats", move |event| event.ratchet = ratchet);
+                self.set_on_step(hit, x, y, "roll", move |event| event.ratchet = ratchet);
+            }
+            3 => {
+                let length = length_at(up) * (PPQ / 4);
+                self.set_on_step(hit, x, y, "length", move |event| event.length = length);
             }
             _ => self.set_velocity(hit, x, y),
         }
@@ -407,7 +412,7 @@ impl App {
         let cell = self.cell_ticks();
         let shown =
             move |tune: i8| notes.is_none_or(|low| (low..low.saturating_add(KEYS)).contains(&tune));
-        self.edit_sequence("velocity", |sequence| {
+        self.edit_sequence("strength", |sequence| {
             for event in &mut sequence.tracks[track].events {
                 if event.pad == pad && (event.tick / cell) as usize == step && shown(event.tune) {
                     event.velocity = velocity;

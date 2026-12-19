@@ -1611,7 +1611,7 @@ fn a_new_beat_asks_first_and_starts_with_no_mode_on() {
     player.app.press(Key::Levels);
     let (title, leave) = player.app.page().banner.unwrap();
     assert!(
-        title.starts_with("16 Levels:") && title.ends_with("Loudness"),
+        title.starts_with("Soft to hard:") && title.ends_with("Loudness"),
         "{title}"
     );
     assert!(leave.contains("SOFT TO HARD"), "{leave}");
@@ -1875,5 +1875,36 @@ fn song_shows_its_order_at_a_glance_with_add_on_top() {
     assert_eq!(rows[1].0, "Part 1: Sequence 1");
     assert_eq!(rows[5].0, "Sequence 1");
     assert_eq!(rows[5].1, "3x in song");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_mixer_effect_is_picked_in_place_and_the_mixer_stays() {
+    use samplermpc::screen::os::{Spot, Tab, draw};
+    let mut player = Player::new("mixer-effect");
+    player.app.open_os();
+    player.app.os = Some(Tab::Mixer);
+    let find = |app: &mut App, spot: Spot| {
+        let (_, hits) = draw(&app.os_view(), (1440, 900), 1.0);
+        hits.into_iter()
+            .find(|hit| hit.spot == spot)
+            .expect("the Mixer shows it")
+    };
+    let middle = |rect: [f32; 4]| (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let cell = find(&mut player.app, Spot::StripEffects(0));
+    player.app.os_press(cell, middle(cell.rect));
+    player.app.os_release(cell);
+    let view = player.app.os_view();
+    assert_eq!(view.tab, Tab::Mixer);
+    assert_eq!(view.strips[0].effects, ["Filter"]);
+    assert!(view.hint.contains("Tap again"), "{}", view.hint);
+    // Another tap, the next effect; the pad still plays.
+    player.app.os_press(cell, middle(cell.rect));
+    player.app.os_release(cell);
+    assert_eq!(player.app.os_view().strips[0].effects, ["Tilt"]);
+    assert!(player.tap(0) > 0.01);
+    // UNDO takes back one tap at a time.
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.os_view().strips[0].effects, ["Filter"]);
     std::fs::remove_dir_all(&player.home).unwrap();
 }

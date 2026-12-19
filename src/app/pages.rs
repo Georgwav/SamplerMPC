@@ -132,6 +132,23 @@ fn neutral(kind: EffectKind) -> f32 {
     }
 }
 
+/// An effect turned on this far, mixed in as its knob sets it.
+pub(super) fn effect_of(kind: EffectKind, amount: f32) -> Effect {
+    let mix = match kind {
+        EffectKind::Space => 0.12 + 0.48 * amount,
+        EffectKind::Echo => 0.15 + 0.4 * amount,
+        EffectKind::Chorus => 0.5,
+        _ => 1.0,
+    };
+    Effect {
+        kind,
+        on: true,
+        amount,
+        mix,
+        params: [0.0; 3],
+    }
+}
+
 fn amount(pad: &Pad, kind: EffectKind) -> f32 {
     pad.inserts
         .iter()
@@ -1608,21 +1625,9 @@ impl App {
             self.say("A pad holds four effects. Turn one off first");
             return;
         }
-        let mix = match kind {
-            EffectKind::Space => 0.12 + 0.48 * amount,
-            EffectKind::Echo => 0.15 + 0.4 * amount,
-            EffectKind::Chorus => 0.5,
-            _ => 1.0,
-        };
         self.edit_pad("effect", |pad| {
             let place = pad.inserts.iter().position(|one| one.kind == kind);
-            let effect = Effect {
-                kind,
-                on: true,
-                amount,
-                mix,
-                params: [0.0; 3],
-            };
+            let effect = effect_of(kind, amount);
             match (place, off) {
                 (Some(place), true) => drop(pad.inserts.remove(place)),
                 (Some(place), false) => pad.inserts[place] = effect,

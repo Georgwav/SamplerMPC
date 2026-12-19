@@ -455,7 +455,7 @@ fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
             has && grid.snap + 1 < SNAP_NAMES.len(),
             GridTool::FixTiming,
         ),
-        ("Double", grid.can_double, GridTool::Double),
+        ("Double beat", grid.can_double, GridTool::Double),
     ];
     // The pad's name says whose hits the first four keys change.
     let whose = if view.chosen.name.is_empty() {

@@ -258,7 +258,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Tc => "SNAP: what recorded hits snap to. SHIFT: the beat's swing",
             Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new, empty one",
             Key::Copy => {
-                "COPY: press a pad to copy the selected pad to it. SHIFT: double the sequence"
+                "COPY: copies the selected pad to the next pad you press; on STEPS, the bar to the next. SHIFT: double the beat"
             }
             Key::Click => "METRONOME: a click while you record. SHIFT: tempo, swing and bars",
         },

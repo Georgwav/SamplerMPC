@@ -1966,6 +1966,11 @@ impl App {
                 if self.screen == Screen::Sounds {
                     self.fill_shelf();
                 }
+                // COPY copies the bar on STEPS, so a pad copy waiting is let go.
+                if self.screen == Screen::Steps && self.copy {
+                    self.copy = false;
+                    self.say("Copy is off. On STEPS, COPY copies the bar shown to the next");
+                }
             }
             (Key::Back, _) => self.back(),
             (Key::Undo, shift) => self.undo(!shift),
@@ -2017,6 +2022,8 @@ impl App {
             (Key::Copy, false) => {
                 if self.copy {
                     self.mode_off(placing::Takes::Copy);
+                } else if self.screen == Screen::Steps && self.os.is_none() {
+                    self.copy_bar();
                 } else if self.pad().is_none_or(|pad| pad.layers.is_empty()) {
                     self.say("Pick a pad with a sound, then COPY");
                 } else {
@@ -2217,8 +2224,8 @@ impl App {
             }
             // On SAMPLE, REC records a sample, as a push of SELECT does. SHIFT + REC: a sequence.
             (Key::Record, false) if self.screen == Screen::Sample => self.toggle_take(),
-            (Key::Record, _) => self.press_record(),
-            (Key::Overdub, _) => self.press_overdub(),
+            (Key::Record, _) => self.live_from_steps(Self::press_record),
+            (Key::Overdub, _) => self.live_from_steps(Self::press_overdub),
             (Key::Stop, _) => self.stop(),
             (Key::Play, true) => self.preview(),
             (Key::Play, false) if self.playing() => self.stop(),
@@ -2240,6 +2247,76 @@ impl App {
         if !matches!(key, Key::Shift) && self.shift && !self.shift_held {
             self.shift = false;
         }
+    }
+
+    /// RECORD or OVERDUB on STEPS goes HOME first, so the pads play live, and says so.
+    fn live_from_steps(&mut self, press: fn(&mut Self)) {
+        let from_steps = self.screen == Screen::Steps && self.os.is_none();
+        if from_steps {
+            self.screen = Screen::Home;
+            self.row = 0;
+            self.message = None;
+        }
+        press(self);
+        if from_steps {
+            let words = self.message.take().map(|(words, _)| words);
+            self.say(match words {
+                Some(words) => format!("Left STEPS. {words}"),
+                None => "Left STEPS: the pads play live".to_owned(),
+            });
+        }
+    }
+
+    /// COPY on STEPS: the bar shown, every sound of it, onto the next bar, which then shows.
+    /// On the last bar of a one-bar beat it doubles the beat, as SHIFT + COPY does.
+    fn copy_bar(&mut self) {
+        let per = self.bar_steps();
+        let bar = self.row / per;
+        let bars = self.step_levels().len().div_ceil(per);
+        if bar + 1 >= bars {
+            if bars == 1 {
+                self.double();
+                if self.step_levels().len() > per {
+                    self.row += per;
+                    self.say("Bar 1 copied to a new bar 2. The beat is 2 bars now");
+                }
+            } else {
+                self.say("Last bar: SHIFT + COPY doubles the beat");
+            }
+            return;
+        }
+        let long = per as u32 * (PPQ / 4);
+        let (from, to) = (bar as u32 * long, (bar as u32 + 1) * long);
+        let inside = move |tick: u32, start: u32| tick >= start && tick < start + long;
+        self.edit_sequence("copy bar", |sequence| {
+            for track in &mut sequence.tracks {
+                track.events.retain(|event| !inside(event.tick, to));
+                let copies: Vec<Event> = (track.events.iter())
+                    .filter(|event| inside(event.tick, from))
+                    .map(|event| Event {
+                        tick: event.tick + long,
+                        ..*event
+                    })
+                    .collect();
+                track.events.extend(copies);
+            }
+            sequence.moves.retain(|one| !inside(one.tick, to));
+            let moves: Vec<_> = (sequence.moves.iter())
+                .filter(|one| inside(one.tick, from))
+                .map(|one| Move {
+                    tick: one.tick + long,
+                    ..*one
+                })
+                .collect();
+            sequence.moves.extend(moves);
+        });
+        self.last_edit = None;
+        self.row += per;
+        self.say(format!(
+            "Bar {} copied to bar {}. UNDO brings back what was there",
+            bar + 1,
+            bar + 2
+        ));
     }
 
     /// RECORD: arms when stopped, records at once while it plays, and stops a take.
@@ -2891,6 +2968,26 @@ impl App {
         steps
     }
 
+    /// How many other sounds hit on each step: STEPS shows them as dots, so the whole beat
+    /// shows while one sound is edited.
+    fn others_at_steps(&self) -> Vec<u8> {
+        let count = (self.sequence().ticks() / (PPQ / 4)).max(1) as usize;
+        let mut pads = vec![Vec::new(); count];
+        for (index, track) in self.sequence().tracks.iter().enumerate() {
+            for event in &track.events {
+                let pad = usize::from(event.pad);
+                let mine = index == self.selection.track && pad == self.selection.pad;
+                if let Some(here) = pads.get_mut((event.tick / (PPQ / 4)) as usize)
+                    && !mine
+                    && !here.contains(&(index, pad))
+                {
+                    here.push((index, pad));
+                }
+            }
+        }
+        pads.iter().map(|here| here.len().min(255) as u8).collect()
+    }
+
     pub fn pad_shown(&self, index: usize) -> Option<usize> {
         (index / PADS_PER_BANK == self.bank).then_some(index % PADS_PER_BANK)
     }
@@ -3171,8 +3268,8 @@ mod light_tests {
         assert!(app.page().hint.contains("STEPS"), "Home says where to go");
         app.press(Key::Open(Screen::Steps));
         let page = app.page();
-        assert!(page.subject.ends_with("bar 1 of 2"), "{}", page.subject);
-        assert!(page.hint.starts_with("Pads 1-16 are the steps"));
+        assert!(page.subject.ends_with("bar 1 of 1"), "{}", page.subject);
+        assert!(page.hint.starts_with("Pads are the steps"));
         app.press(Key::Back);
         app.press(Key::Bank);
         let page = app.page();

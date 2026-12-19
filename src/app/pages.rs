@@ -235,22 +235,30 @@ impl App {
                 let bars = steps.len().div_ceil(per);
                 let body = Body::Steps {
                     steps: steps.iter().skip(from).take(per).copied().collect(),
+                    others: self
+                        .others_at_steps()
+                        .into_iter()
+                        .skip(from)
+                        .take(per)
+                        .collect(),
                     at: self.row - from,
                     now: now.and_then(|now| now.checked_sub(from)),
                 };
                 // The pads are this bar's steps; SELECT turns on past the last into the next bar.
                 steps_hint = if self.shift {
-                    "Press a pad to pick its sound. Push SELECT: snap its hits".into()
+                    "Press a pad to pick its sound. Turn SELECT: a bar at a time".into()
                 } else if self.step().is_some() {
                     "Push SELECT or its pad to take the hit away. SHIFT + pad picks the sound"
                         .into()
-                } else if bars > 1 {
-                    let other = if bar + 1 < bars { bar + 2 } else { bar };
+                } else if bar + 1 < bars {
                     format!(
-                        "Pads 1-{per} are the steps. SHIFT + pad: sound. Turn SELECT to bar {other}"
+                        "Pads are the steps. Turn SELECT past {per} to bar {}",
+                        bar + 2
                     )
+                } else if bars > 1 {
+                    format!("Pads are the steps. Turn SELECT back to bar {bar}")
                 } else {
-                    format!("Pads 1-{per} are the steps. SHIFT + pad picks the sound")
+                    "Pads are the steps. SHIFT + pad picks the sound. SHIFT + COPY: 2 bars".into()
                 };
                 ("STEPS".into(), body, steps_hint.as_str())
             }
@@ -1012,7 +1020,7 @@ impl App {
             Screen::Steps => match self.step() {
                 Some(step) => [
                     dial(
-                        "Strength",
+                        "How hard",
                         step.velocity.to_string(),
                         f64::from(step.velocity) / 127.0,
                     ),
@@ -1022,12 +1030,12 @@ impl App {
                         f64::from(step.chance) / 100.0,
                     ),
                     dial(
-                        "Roll",
+                        "Repeats",
                         format!("{}x", step.ratchet),
                         share_of(usize::from(step.ratchet) - 1, 8),
                     ),
                 ],
-                None => ["Strength", "Chance", "Roll"].map(|name| dial(name, "-", 0.0)),
+                None => ["How hard", "Chance", "Repeats"].map(|name| dial(name, "-", 0.0)),
             },
             Screen::Mix => [
                 dial("Pad level", percent(pad.level), pad.level.into()),
@@ -1430,7 +1438,7 @@ impl App {
             "Group" => 8.0,
             "Warp" | "Click" | "What" | "Files" => 1.0,
             "Times" => 7.0,
-            "Roll" => 7.0,
+            "Repeats" if self.screen == Screen::Steps => 7.0,
             "In song" => 16.0,
             "Tempo" => 200.0,
             "Swing" => 25.0,
@@ -1448,7 +1456,7 @@ impl App {
             | "Sound gain" => 0.5,
             "Tempo" => 0.4,
             "Pad level" => 0.9,
-            "Strength" => 100.0 / 127.0,
+            "How hard" => 100.0 / 127.0,
             "Chance" | "End" => 1.0,
             "Bars" => share_of(1, BAR_CHOICES),
             "Fade in" | "Fade out" => 0.06,
@@ -1600,6 +1608,13 @@ impl App {
             self.typing_tempo = None;
             return self.step_tempo(steps, self.fine_tempo());
         }
+        // On STEPS, SHIFT + SELECT turns a whole bar at a time.
+        let steps = if self.screen == Screen::Steps && self.shift {
+            self.shift = self.shift_held;
+            steps * self.bar_steps() as i32
+        } else {
+            steps
+        };
         if self.count() == 0 {
             let from = self.bank * PADS_PER_BANK;
             let pad = (self.selection.pad - from) as i32 + steps;

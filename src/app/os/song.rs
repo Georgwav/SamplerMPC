@@ -268,7 +268,7 @@ mod tests {
         let view = app.os_song();
         assert_eq!(view.at, Some(1));
         assert!(
-            view.length.starts_with("2 parts, 4 bars"),
+            view.length.starts_with("2 parts, 2 bars"),
             "{}",
             view.length
         );

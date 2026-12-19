@@ -295,7 +295,7 @@ fn a_bar_of_three_four_has_twelve_steps() {
     player.app.press(Key::Open(Screen::Song));
     player.app.set_dial(1, 0.25);
     assert_eq!(player.app.page().dials[1].value, "3/4");
-    assert_eq!(player.app.sequence().ticks(), 2 * 3 * 960);
+    assert_eq!(player.app.sequence().ticks(), 3 * 960);
     player.app.press(Key::Open(Screen::Steps));
     // The thirteenth pad is past the end of the bar and writes nothing.
     for pad in [11, 12] {
@@ -466,8 +466,8 @@ fn export_writes_the_mix_and_every_pad() {
     });
     let mix = files::read(&folder.join("Mix.wav")).unwrap();
     let kick = files::read(&folder.join("A01 Kick.wav")).unwrap();
-    // Two bars at 120 are four seconds.
-    assert!(mix.frames.len() >= RATE as usize * 4 && mix.frames == kick.frames);
+    // A new beat is one bar: at 120 that is two seconds.
+    assert!(mix.frames.len() >= RATE as usize * 2 && mix.frames == kick.frames);
     assert!(mix.frames[..4800].iter().any(|frame| frame[0].abs() > 0.2));
     std::fs::remove_dir_all(&player.home).unwrap();
 }
@@ -951,8 +951,9 @@ fn record_on_steps_says_play_starts_it() {
     let mut player = Player::new("record-steps");
     player.app.press(Key::Open(Screen::Steps));
     player.app.press(Key::Record);
+    // RECORD leaves STEPS, so the pads play and a hit starts the take.
     let (_, words) = player.app.record_progress().expect("armed");
-    assert!(words.starts_with("PLAY counts in"), "{words}");
+    assert!(words.starts_with("Play a pad to record"), "{words}");
     player.app.press(Key::Stop);
     std::fs::remove_dir_all(&player.home).unwrap();
 }
@@ -1350,4 +1351,110 @@ fn a_new_beat_asks_first_and_starts_with_no_mode_on() {
     assert_eq!(player.app.os, Some(samplermpc::screen::os::Tab::Song));
     assert_eq!(player.app.screen, Screen::Home);
     std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn steps_sit_like_the_pads_and_show_the_whole_beat() {
+    let mut player = Player::new("steps-beat");
+    // A new beat is one bar.
+    assert_eq!(
+        player.app.sequence().length,
+        samplermpc::project::model::Length::Bars(1)
+    );
+    // The kick on steps 1 and 9, then the snare (pad 2) on 5.
+    player.app.press(Key::Open(Screen::Steps));
+    for pad in [0, 8] {
+        player.app.press_pad(pad, 100);
+        player.app.release_pad(pad);
+    }
+    player.app.select(1);
+    player.app.press_pad(4, 100);
+    player.app.release_pad(4);
+    let page = player.app.page();
+    let Body::Steps { steps, others, .. } = &page.body else {
+        panic!()
+    };
+    assert!(steps[4] > 0.0 && steps[0] == 0.0, "the snare's own hits");
+    assert_eq!(
+        (others[0], others[8], others[4]),
+        (1, 1, 0),
+        "the kick shows"
+    );
+    // Step 1 is drawn bottom left and 13 top left, where those pads are.
+    let size = samplermpc::screen::SIZE;
+    let (wide, tall) = (size.0 as f32, size.1 as f32);
+    let spot = |x: f32, y: f32| samplermpc::screen::spot(&page, x / wide, y / tall);
+    let low_left = spot(100.0, 360.0);
+    let high_left = spot(100.0, 125.0);
+    let high_right = spot(wide - 100.0, 125.0);
+    assert_eq!(
+        (low_left, high_left, high_right),
+        (
+            Some(samplermpc::screen::Spot::Item(0)),
+            Some(samplermpc::screen::Spot::Item(12)),
+            Some(samplermpc::screen::Spot::Item(15)),
+        )
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn copy_on_steps_copies_the_bar_and_select_turns_to_it() {
+    let mut player = Player::new("steps-bars");
+    player.app.press(Key::Open(Screen::Steps));
+    assert!(player.app.page().subject.ends_with("bar 1 of 1"));
+    player.app.press_pad(0, 100);
+    player.app.press_pad(10, 100);
+    // COPY on a one-bar beat: bar 1 onto a new bar 2, and bar 2 shows. The pad keeps its sound.
+    let kick = pad_of(&player, 0);
+    player.app.press(Key::Copy);
+    assert!(
+        player.app.page().banner.is_none(),
+        "COPY on STEPS waits for no pad"
+    );
+    assert_eq!(pad_of(&player, 0), kick);
+    assert!(player.app.page().hint.starts_with("Bar 1 copied"));
+    assert!(player.app.page().subject.ends_with("bar 2 of 2"));
+    assert_eq!(player.events(), [(0, 0), (2400, 0), (3840, 0), (6240, 0)]);
+    // The last bar of two: COPY says how to grow the beat instead.
+    player.app.press(Key::Copy);
+    assert_eq!(player.app.sequence().ticks(), 2 * 3840);
+    assert!(player.app.page().hint.contains("SHIFT + COPY"));
+    // On bar 2, pad 2 changes bar 2 only; COPY from bar 1 brings bar 1 back over it.
+    player.app.press_pad(1, 100);
+    assert_eq!(player.events().len(), 5);
+    // SHIFT + SELECT turns a whole bar; plain SELECT past step 16 goes on to the next bar.
+    player.app.press(Key::Shift);
+    player.app.turn_select(-1);
+    assert!(player.app.page().subject.ends_with("bar 1 of 2"));
+    player.app.press(Key::Copy);
+    assert_eq!(player.events().len(), 4, "bar 1 copied over bar 2");
+    player.app.press(Key::Undo);
+    assert_eq!(player.events().len(), 5);
+    player.app.press(Key::Shift);
+    player.app.turn_select(-1);
+    player.app.turn_select(14);
+    let subject = player.app.page().subject;
+    assert!(subject.ends_with("bar 1 of 2"), "{subject}");
+    player.app.turn_select(1);
+    let subject = player.app.page().subject;
+    assert!(subject.ends_with("bar 2 of 2"), "{subject}");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn record_or_overdub_on_steps_goes_home_so_the_pads_play() {
+    for key in [Key::Record, Key::Overdub] {
+        let mut player = Player::new("steps-live");
+        player.app.press(Key::Open(Screen::Steps));
+        player.app.press(key);
+        assert_eq!(player.app.screen, Screen::Home);
+        let hint = player.app.page().hint;
+        assert!(
+            hint.starts_with("Left STEPS. ") && hint.contains("OVERDUB"),
+            "{hint}"
+        );
+        player.app.press(Key::Stop);
+        std::fs::remove_dir_all(&player.home).unwrap();
+    }
 }

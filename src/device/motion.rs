@@ -80,13 +80,24 @@ impl Press {
     }
 
     pub fn press(&mut self, now: f64) {
+        self.press_by(now, 1.0);
+    }
+
+    /// Goes down `share` of its full depth and speed: a soft hit gives a little, a hard one bottoms out.
+    pub fn press_by(&mut self, now: f64, share: f64) {
         self.held = true;
         self.release_at = None;
         self.down_at = now;
-        self.spring.target = -self.depth;
+        let depth = self.depth * share;
+        self.spring.target = -depth;
         // Adds to the speed it has, never resets it: no jump on a fast double tap.
         self.spring.velocity =
-            self.spring.velocity.min(0.0) - self.kick * self.depth * self.feel.stiffness.sqrt();
+            self.spring.velocity.min(0.0) - self.kick * depth * self.feel.stiffness.sqrt();
+    }
+
+    /// How far down it is, 0 at rest to 1 at full depth.
+    pub fn down(&self) -> f64 {
+        (-self.spring.value / self.depth).max(0.0)
     }
 
     pub fn release(&mut self, now: f64) {
@@ -157,6 +168,21 @@ mod tests {
             })
             .fold(0.0, f64::min);
         assert!(lowest < -0.9, "{lowest}");
+    }
+
+    #[test]
+    fn a_soft_hit_goes_less_deep_than_a_hard_one() {
+        let lowest = |share| {
+            let mut press = pad();
+            press.press_by(0.0, share);
+            (1..60)
+                .map(|frame| {
+                    press.step(f64::from(frame) / 120.0, 1.0 / 120.0);
+                    press.spring.value
+                })
+                .fold(0.0, f64::min)
+        };
+        assert!(lowest(0.6) > lowest(1.0) + 0.2);
     }
 
     #[test]

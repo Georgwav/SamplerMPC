@@ -402,8 +402,9 @@
     "glass": {
       "roughness": 0.35,
       "coat": 0.15,
-      "$comment": "The screen's cover glass: reflection is how strongly it mirrors the studio (by Fresnel, so mostly at glancing angles); the panel under it stays black.",
-      "reflection": 0.6
+      "$comment": "The screen's cover glass: reflection is how strongly it mirrors the studio (by Fresnel, so mostly at glancing angles); the panel under it stays black. glow is how much of the panel's light blooms past its pixels, as a backlit panel's does.",
+      "reflection": 0.6,
+      "glow": 0.3
     },
     "table": {
       "$comment": "Poured concrete, painted by the shader: tile is how many metres before the pattern repeats; tone its mean grey; clouds and mottle how strongly the large and middle patches show. Kept quiet, so it reads as stone at low angles rather than rippling.",

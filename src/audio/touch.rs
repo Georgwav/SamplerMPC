@@ -11,9 +11,11 @@ pub enum Touch {
     KeyUp,
     PadUp,
     Detent,
+    /// The soft thud of silicone bottoming out, under the pad's own sound.
+    PadDown,
 }
 
-pub struct Touches([Arc<Clip>; 4]);
+pub struct Touches([Arc<Clip>; 5]);
 
 impl Touches {
     pub fn new(rate: u32) -> Self {
@@ -23,6 +25,7 @@ impl Touches {
             make(rate, 460.0, 260.0, 0.4, 0.08),
             make(rate, 210.0, 170.0, 0.25, 0.07),
             make(rate, 1450.0, 900.0, 0.6, 0.045),
+            make(rate, 125.0, 95.0, 0.12, 0.06),
         ])
     }
 

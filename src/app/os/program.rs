@@ -164,7 +164,7 @@ impl App {
                     // Held notes only take turns while REPEAT is on: the value says so.
                     let mut arpeggio = choose("Arpeggio", &arps, arp);
                     if self.repeat.is_none() {
-                        arpeggio.value = format!("{} (REPEAT plays it)", arpeggio.value);
+                        arpeggio.value = format!("{} (on REPEAT)", arpeggio.value);
                     }
                     arpeggio
                 },
@@ -436,7 +436,7 @@ mod tests {
         assert!(
             app.os_cards()[notes].controls[3]
                 .value
-                .ends_with("(REPEAT plays it)")
+                .ends_with("(on REPEAT)")
         );
         assert!(app.message.as_ref().unwrap().0.contains("REPEAT"));
         // 1/8, the second rate.

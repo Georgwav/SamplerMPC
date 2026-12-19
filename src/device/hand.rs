@@ -87,6 +87,14 @@ impl Hand {
         }
     }
 
+    /// A knock while it is in the hand, as a spin about an axis of the world: the hand gives a
+    /// little and brings it back. On the table, or flying free, it changes nothing.
+    pub fn nudge(&mut self, spin: Vec3) {
+        if self.grip == Grip::Held {
+            self.spin += spin;
+        }
+    }
+
     /// The turn still to go, the shortest way round, as axis times angle.
     fn error(&self) -> Vec3 {
         let mut difference = self.aim * self.orientation.inverse();
@@ -169,6 +177,23 @@ mod tests {
         assert!(frames < 1200, "still moving");
         assert!(hand.orientation.angle_between(Quat::IDENTITY) < 1e-3);
         assert!(hand.lift.value.abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_knock_in_the_hand_dips_it_and_it_comes_back() {
+        let mut hand = Hand::default();
+        hand.nudge(Vec3::X);
+        assert!(
+            !hand.step(1.0 / 60.0),
+            "a device on the table takes no knock"
+        );
+        hand.grab();
+        hand.nudge(Vec3::X);
+        hand.step(1.0 / 60.0);
+        assert!(hand.orientation.angle_between(Quat::IDENTITY) > 1e-3);
+        let frames = (0..600).take_while(|_| hand.step(1.0 / 60.0)).count();
+        assert!(frames < 600, "still moving");
+        assert!(hand.orientation.angle_between(Quat::IDENTITY) < 1e-3);
     }
 
     #[test]

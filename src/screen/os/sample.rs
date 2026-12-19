@@ -207,7 +207,7 @@ fn header(ui: &mut Ui, sample: &Sample, open: bool, [x, y, w]: [f32; 3]) {
     let wide = |chips: &[(&str, Option<f32>, Spot)]| {
         chips
             .iter()
-            .map(|(words, ..)| measure(&TEXT, words, 13.0) + 32.0)
+            .map(|(words, ..)| measure(&TEXT, words, KEY_TEXT) + 40.0)
             .sum::<f32>()
     };
     // The name with a chevron after it, like a file's name in a list to choose from.
@@ -353,24 +353,23 @@ fn sound_list(ui: &mut Ui, rows: &[SoundChoice], from: usize, [x, y, w, h]: [f32
 /// Beside the length: a small key that acts on the whole sound, filled as far as `share` when
 /// it shows progress. Gives back how much room it took, nothing if there was too little.
 fn chip(ui: &mut Ui, words: &str, share: Option<f32>, spot: Spot, [x, y, room]: [f32; 3]) -> f32 {
-    let wide = measure(&TEXT, words, 13.0) + 24.0;
+    let wide = measure(&TEXT, words, KEY_TEXT) + 32.0;
     if wide > room {
         return 0.0;
     }
-    let rect = [x, y, wide, KEY_H.small];
-    let over = ui.over(rect);
+    // An ordinary key, as tall as the others in the row; a running job fills it from the left.
+    let rect = [x, y, wide, KEY_H.medium];
+    let ink = ui.face(rect, false);
     if let Some(share) = share {
-        ui.fill(rect, 12.0, ui.inks.tile);
-        let done = mix(ui.inks.back, ui.inks.accent, 0.5);
+        let done = mix(ui.inks.back, ui.inks.accent, 0.35);
         ui.fill(
-            [x, y, wide * share.clamp(0.0, 1.0), KEY_H.small],
-            KEY_H.small / 2.0,
+            [x, y, wide * share.clamp(0.0, 1.0), KEY_H.medium],
+            key_radius(rect),
             done,
         );
+        ui.outline(rect, key_radius(rect), ui.inks.line, 2.0);
     }
-    let ink = if over { ui.inks.ink } else { ui.inks.dim };
-    ui.outline(rect, 12.0, ink, 1.2);
-    ui.label(words, rect, 13.0, ink);
+    ui.label(words, rect, KEY_TEXT, ink);
     ui.hit(rect, spot);
     wide + 8.0
 }

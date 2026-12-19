@@ -264,7 +264,12 @@ impl App {
                         used: !pad.layers.is_empty(),
                     })
                     .collect();
-                let at = self.selection.pad - from;
+                // The pads may show another bank while a sound waits for one.
+                let at = if self.selection.pad / PADS_PER_BANK == self.bank {
+                    self.selection.pad - from
+                } else {
+                    PADS_PER_BANK
+                };
                 mix_hint = format!(
                     "SELECT or a pad picks a strip; push mutes it. Main volume {}: VOLUME knob",
                     percent(self.volume)
@@ -1638,7 +1643,7 @@ impl App {
         }
         if self.count() == 0 {
             let from = self.bank * PADS_PER_BANK;
-            let pad = (self.selection.pad - from) as i32 + steps;
+            let pad = (self.selection.pad % PADS_PER_BANK) as i32 + steps;
             self.select(from + pad.rem_euclid(PADS_PER_BANK as i32) as usize);
             return;
         }

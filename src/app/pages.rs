@@ -415,8 +415,9 @@ impl App {
         } else {
             (title, body, hint)
         };
-        let hint = match (&self.message, self.recording) {
-            (Some((message, _)), _) => message.clone(),
+        let said = self.said();
+        let hint = match said {
+            Some(message) => message.to_owned(),
             _ if let Some(help) = &self.help => help.clone(),
             // Recording, armed or overdubbing: what it does and how it ends.
             _ if let Some((_, words)) = self.record_progress()
@@ -441,7 +442,7 @@ impl App {
             note_lit: self.sequence_flash.is_some(),
             body,
             dials: self.dials(),
-            said: self.message.is_some(),
+            said: said.is_some(),
             hint,
             rows: self.rows_shown(),
             shift: self.shift && !matches!(self.screen, Screen::Sounds),
@@ -457,17 +458,27 @@ impl App {
     }
 
     /// The status on the right: the pad and the tempo, and which sequence once there are two.
+    /// While the song plays, the sequence and tempo are the ones heard, as the play counter is.
     fn note(&self) -> String {
+        let heard = self.sequence_heard();
         let pad = format!(
             "{}{:02} · {} BPM",
             bank_letter(self.selection.pad / PADS_PER_BANK),
             self.selection.pad % PADS_PER_BANK + 1,
-            bpm_words(self.sequence().tempo)
+            bpm_words(self.project.sequences[heard].tempo)
         );
         match self.project.sequences.len() {
             1 => pad,
-            _ => format!("SEQ {} · {pad}", self.selection.sequence + 1),
+            _ => format!("SEQ {} · {pad}", heard + 1),
         }
+    }
+
+    /// The sequence that sounds: the song's part while the song plays, else the selected one.
+    pub(super) fn sequence_heard(&self) -> usize {
+        (self.song && self.playing())
+            .then(|| crate::project::pattern::song_place(&self.project, self.rate, self.position()))
+            .flatten()
+            .map_or(self.selection.sequence, |(sequence, _)| sequence)
     }
 
     /// What the page is about, after its title.
@@ -490,18 +501,28 @@ impl App {
                 let bar = self.row / per + 1;
                 // With more than one sequence, it says which one the steps belong to.
                 match self.project.sequences.len() {
-                    1 => format!("{}, bar {bar} of {bars}", self.name()),
+                    1 => format!("{}, bar {bar} of {bars}", self.name_muted()),
                     _ => format!(
                         "{}: {}, bar {bar} of {bars}",
                         self.sequence().name,
-                        self.name()
+                        self.name_muted()
                     ),
                 }
             }
             Screen::Sounds => self.sounds_subject(),
             Screen::Beats => self.project.name.clone(),
             Screen::Export => String::new(),
-            Screen::Pad | Screen::Mix => self.name(),
+            Screen::Pad | Screen::Mix => self.name_muted(),
+        }
+    }
+
+    /// The selected pad's sound, saying so when MUTE has it silent: a pad that makes no sound
+    /// must not look like a fault on the page where it is being worked on.
+    fn name_muted(&self) -> String {
+        let muted = (self.pads().get(self.selection.pad)).is_some_and(|pad| pad.mute);
+        match muted {
+            true => format!("{} (muted)", self.name()),
+            false => self.name(),
         }
     }
 

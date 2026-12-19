@@ -512,6 +512,8 @@ pub struct App {
     lost: Vec<(u8, usize)>,
     taps: Vec<Instant>,
     message: Option<(String, Instant)>,
+    /// The pad and sequence the message was said about, noted when the screen first shows it.
+    message_about: std::cell::Cell<Option<(usize, usize)>>,
     played: Option<(usize, Instant)>,
     /// The MIDI keyboard or pads plugged in, by name.
     pub midi: Option<String>,
@@ -727,6 +729,7 @@ impl App {
             lost: Vec::new(),
             taps: Vec::new(),
             message: message.map(|message| (message, Instant::now())),
+            message_about: std::cell::Cell::new(None),
             played: None,
             midi: None,
             midi_in: None,
@@ -893,7 +896,19 @@ impl App {
 
     pub fn say(&mut self, words: impl Into<String>) {
         self.message = Some((words.into(), Instant::now()));
+        self.message_about.set(None);
         self.changed = true;
+    }
+
+    /// What was just said, while it is still true of what the screen shows. A message is about
+    /// the pad and the sequence that were selected when the screen first showed it: once another
+    /// pad or sequence is picked, it would name the wrong one, so the page's own hint is back.
+    pub(crate) fn said(&self) -> Option<&str> {
+        let (words, _) = self.message.as_ref()?;
+        let now = (self.selection.pad, self.selection.sequence);
+        let about = self.message_about.get().unwrap_or(now);
+        self.message_about.set(Some(about));
+        (about == now).then_some(words.as_str())
     }
 
     fn send(&mut self, command: Command) {
@@ -3644,9 +3659,10 @@ impl App {
             _ => {}
         }
         let level = match (empty, found.mute, selected) {
-            // A muted pad keeps a faint red, dimmer than any pad that plays, so it reads as
-            // quiet yet never looks empty.
-            (false, true, _) => return (MUTED_COLOR, if selected { 0.25 } else { MUTED }),
+            // A muted pad keeps a faint red, far dimmer than any pad that plays, so it reads as
+            // quiet yet never looks empty. Selected too: the screen names the selected pad, and
+            // a brighter red here came close to the pads that play.
+            (false, true, _) => return (MUTED_COLOR, MUTED),
             (true, _, false) => 0.0,
             (true, _, true) => 0.3,
             (false, _, false) => 0.35,
@@ -3919,6 +3935,64 @@ mod light_tests {
         let (color, level) = app.pad_light(2);
         assert_eq!(color, MUTED_COLOR);
         assert!(level > 0.0, "still shows once MUTE is off");
+        // Selected or not, it is far dimmer than every pad that plays, in MUTE and out of it.
+        for selected in [2, 5] {
+            app.select(selected);
+            let muted = app.pad_light(2).1;
+            for pad in (0..16).filter(|pad| *pad != 2 && *pad != 3) {
+                let plays = app.pad_light(pad).1;
+                assert!(plays >= muted * 2.5, "pad {pad}: {plays} against {muted}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_muted_pad_says_so_on_the_pages_that_work_on_it() {
+        let mut app = app();
+        app.press(Key::Mute);
+        app.press_pad(2, 100);
+        app.press(Key::Mute);
+        let name = app.name();
+        for screen in [Screen::Mix, Screen::Pad] {
+            app.press(Key::Open(screen));
+            assert_eq!(app.page().subject, format!("{name} (muted)"));
+        }
+        app.press(Key::Open(Screen::Steps));
+        let subject = app.page().subject;
+        assert!(
+            subject.starts_with(&format!("{name} (muted), bar")),
+            "{subject}"
+        );
+        app.select(3);
+        assert!(!app.page().subject.contains("muted"), "only the muted pad");
+    }
+
+    #[test]
+    fn a_hint_about_one_pad_goes_when_another_is_picked() {
+        let mut app = app();
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Bank);
+        let page = app.page();
+        assert!(page.hint.ends_with("Steps now for B01"), "{}", page.hint);
+        assert!(page.said);
+        // Another pad: the hint named B01, so it gives way to the page's own.
+        app.select(PADS_PER_BANK + 1);
+        let page = app.page();
+        assert!(!page.hint.contains("B01"), "stale: {}", page.hint);
+        assert!(!page.said);
+        // Said in the same move that picks the pad, it is about the new pad and stays.
+        app.say("Kept");
+        app.select(2);
+        assert_eq!(app.page().hint, "Kept");
+        app.select(3);
+        assert_ne!(app.page().hint, "Kept", "any message, not only the bank's");
+        // The same when another sequence is picked.
+        app.press(Key::Shift);
+        app.press(Key::Seq);
+        app.say("About the new sequence");
+        assert_eq!(app.page().hint, "About the new sequence");
+        app.pick_sequence(0);
+        assert_ne!(app.page().hint, "About the new sequence");
     }
 
     #[test]

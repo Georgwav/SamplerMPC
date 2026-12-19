@@ -22,6 +22,8 @@ pub const ROWS: usize = 4;
 const ZOOM: [f32; 4] = [WIDTH - EDGE - 72.0, 18.0, 72.0, 72.0];
 /// Where the title's zone ends and the note's begins.
 const NOTE_FROM: f32 = WIDTH * 0.6;
+/// The most room the note on the right takes.
+const NOTE_ROOM: f32 = 400.0;
 /// The hint line's baseline.
 const HINT: f32 = 430.0;
 /// Where the three values start, down to the bottom.
@@ -606,13 +608,23 @@ fn paint(page: &Page) -> Canvas {
     canvas
 }
 
+/// The size the note on the right (sequence, pad, tempo) is written at. A longer one is written
+/// smaller, so the pad and the tempo are always whole: the title's side gives way, never this.
+fn note_size(note: &str) -> f32 {
+    let mut size = 56.0 * (NOTE_ROOM / measure(&DOTS, note, 56.0)).min(1.0);
+    // The sum of the letters can land a hair over the room it was scaled to.
+    while measure(&DOTS, note, size) > NOTE_ROOM {
+        size *= 0.995;
+    }
+    size
+}
+
 /// The title in dot type with what it is about after it; the transport and tempo on the right.
 /// The note's size, and where the play counter and its mark start, from the right.
 fn right_block(page: &Page) -> (f32, f32) {
     let right = ZOOM[0] - 24.0;
-    // A longer note, with the sequence in front, is written smaller so none of it is cut.
-    let size = 56.0 * (400.0 / measure(&DOTS, &page.note, 56.0)).min(1.0);
-    let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
+    let size = note_size(&page.note);
+    let mut x = right - measure(&DOTS, &page.note, size) - 48.0;
     if let Some(position) = &page.transport.position {
         x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
     }
@@ -678,10 +690,11 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
     }
     let right = ZOOM[0] - 24.0;
     let ink = if page.note_lit { inks.accent } else { inks.ink };
-    canvas.write(&DOTS, &page.note, (right, 74.0), size, ink, 1.0, 400.0);
-    let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
+    canvas.write(&DOTS, &page.note, (right, 74.0), size, ink, 1.0, NOTE_ROOM);
+    let mut x = right - measure(&DOTS, &page.note, size) - 48.0;
     if let Some(position) = &page.transport.position {
-        canvas.write(&DOTS, position, (x, 74.0), 56.0, inks.ink, 1.0, 160.0);
+        let size = fitting(&DOTS, position, 56.0, 160.0);
+        canvas.write(&DOTS, position, (x, 74.0), size, inks.ink, 1.0, 160.0);
         x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
     }
     let (cx, cy) = (x - 14.0, 54.0);
@@ -1373,6 +1386,31 @@ mod tests {
             pointer: Some((0.5, 0.5)),
             banner: None,
             focus: None,
+        }
+    }
+
+    #[test]
+    fn the_pad_and_tempo_on_the_right_are_never_cut() {
+        let mut page = page(Body::Words {
+            big: String::new(),
+            small: String::new(),
+        });
+        page.title = "SONG".into();
+        page.subject = "plays 1 2 1 2 3 3 4 1 2 1 2 3 3 4".into();
+        let positions = [None, Some("1.1"), Some("12.4"), Some("128.4")];
+        for sequence in 1..=64 {
+            for tempo in ["90", "90.5", "123", "174.3", "300"] {
+                for position in positions {
+                    let note = format!("SEQ {sequence} · A01 · {tempo} BPM");
+                    page.note = note.clone();
+                    page.transport.position = position.map(str::to_owned);
+                    let cut = cut_words(&page);
+                    assert!(!cut.contains(&note), "{note} is cut: {cut:?}");
+                    if let Some(position) = position {
+                        assert!(!cut.iter().any(|words| words == position), "{position}");
+                    }
+                }
+            }
         }
     }
 

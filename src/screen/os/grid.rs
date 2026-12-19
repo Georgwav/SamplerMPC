@@ -433,17 +433,11 @@ fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     let base = y + h / 2.0 + size * 0.36;
     ui.text("Snap", x, base, size, ui.inks.dim, 0.0, 44.0);
     let each = if w < 720.0 { 40.0 } else { 52.0 };
-    let mut left = x + 44.0;
-    for (index, name) in SNAP_NAMES.iter().enumerate() {
-        let rect = [left, y, each - 4.0, h];
-        let on = index == grid.snap;
-        let ink = ui.face(rect, on);
-        ui.label(name, rect, size, ink);
-        if !on {
-            ui.hit(rect, Spot::Snap(index));
-        }
-        left += each;
-    }
+    let snaps = [x + 44.0, y, each * SNAP_NAMES.len() as f32, h];
+    ui.segments(snaps, &SNAP_NAMES, grid.snap, (true, size), |index| {
+        Some(Spot::Snap(index))
+    });
+    let mut left = snaps[0] + snaps[2];
     left += GAP;
     let has = grid.pad_hits > 0;
     let keys: [(&str, bool, GridTool); 5] = [
@@ -467,24 +461,19 @@ fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     let room = x + w - left - named;
     let wide = (room / 5.0).min(110.0);
     let start = x + w - wide * 5.0;
+    // Right against the keys it names.
     ui.text(
         &whose,
-        start - named,
+        start - 10.0,
         base,
         size,
         ui.inks.dim,
-        0.0,
+        1.0,
         named - 8.0,
     );
     for (index, (name, enabled, tool)) in keys.into_iter().enumerate() {
         let rect = [start + index as f32 * wide, y, wide - 4.0, h];
-        if enabled {
-            let ink = ui.face(rect, false);
-            ui.label(name, rect, size, ink);
-            ui.hit(rect, Spot::Tool(tool));
-        } else {
-            ui.off_key(rect, name);
-        }
+        ui.key(rect, name, enabled, Spot::Tool(tool));
     }
 }
 

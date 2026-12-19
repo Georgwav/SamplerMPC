@@ -470,7 +470,7 @@ fn paint(page: &Page) -> Canvas {
     let hover = page.pointer.and_then(|(x, y)| spot(page, x, y));
     header(&mut canvas, page, &inks, hover);
     if let Some((what, leave)) = &page.banner {
-        banner(&mut canvas, what, leave, &inks);
+        banner(&mut canvas, &page.title, what, leave, &inks);
     }
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
     match &page.popup {
@@ -614,7 +614,9 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
 
 /// A mode that changes what the pads do, over the title's zone: what it is in dot type, and how
 /// to leave it under that, light on the accent colour.
-fn banner(canvas: &mut Canvas, what: &str, leave: &str, inks: &Inks) {
+/// A pad mode, over the title zone. It starts with the page's title, so the page it covers is
+/// still named: "STEPS · MUTE".
+fn banner(canvas: &mut Canvas, title: &str, what: &str, leave: &str, inks: &Inks) {
     let on = rgb(design::color(&format!(
         "os.{}.onAccent",
         if inks.light { "light" } else { "dark" }
@@ -622,7 +624,17 @@ fn banner(canvas: &mut Canvas, what: &str, leave: &str, inks: &Inks) {
     let (x, wide) = (EDGE - 18.0, NOTE_FROM - EDGE);
     canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
     let room = wide - 36.0;
-    let what = what.to_uppercase();
+    let (title, what) = (title.to_uppercase(), what.to_uppercase());
+    let both = format!("{title} · {what}");
+    // Only when both fit: the mode itself must never be cut short.
+    let what = if title.is_empty()
+        || what.starts_with(&title)
+        || measure(&DOTS, &both, 44.0 * 2.0 / 3.0) > room
+    {
+        what
+    } else {
+        both
+    };
     let size = fitting(&DOTS, &what, 44.0, room);
     canvas.write(&DOTS, &what, (EDGE, 52.0), size, on, 0.0, room);
     let size = fitting(&TEXT, leave, 28.0, room);

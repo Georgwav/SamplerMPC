@@ -124,9 +124,9 @@
         "what the pads play: notes, soft to hard",
         "how they play: repeat, fx pads",
         "which and how hard: bank, always hard",
-        "recording: knob rec, snap",
-        "select",
         "tempo: tap tempo, metronome",
+        "select",
+        "recording: knob rec, snap",
         "transport"
       ]
     }

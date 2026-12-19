@@ -542,7 +542,8 @@ fn paint(page: &Page) -> Canvas {
     header(&mut canvas, page, &inks, hover);
     if let Some((what, leave)) = &page.banner {
         let (_, taken) = right_block(page);
-        banner(&mut canvas, &page.title, what, leave, taken, &inks);
+        let back = shows_back(page);
+        banner(&mut canvas, &page.title, what, leave, back, taken, &inks);
     }
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
     match &page.popup {
@@ -640,6 +641,16 @@ fn right_block(page: &Page) -> (f32, f32) {
     (size, left)
 }
 
+/// Whether the "<" is on the screen, so a click on the title goes back: every page but HOME
+/// has it, and so does a banner whose words name it (a take or a waiting sound at HOME).
+pub fn shows_back(page: &Page) -> bool {
+    page.back
+        || page
+            .banner
+            .as_ref()
+            .is_some_and(|(_, leave)| leave.contains('<'))
+}
+
 fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
     let (size, taken) = right_block(page);
     let mut x = EDGE;
@@ -721,7 +732,18 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
 /// to leave it under that, light on the accent colour.
 /// A pad mode, over the title zone. It starts with the page's title, so the page it covers is
 /// still named: "STEPS · MUTE".
-fn banner(canvas: &mut Canvas, title: &str, what: &str, leave: &str, taken: f32, inks: &Inks) {
+///
+/// The "<" stays at its left edge wherever the header shows it: it is the only way back the
+/// device has, and the banner's words may name it.
+fn banner(
+    canvas: &mut Canvas,
+    title: &str,
+    what: &str,
+    leave: &str,
+    back: bool,
+    taken: f32,
+    inks: &Inks,
+) {
     let on = rgb(design::color(&format!(
         "os.{}.onAccent",
         if inks.light { "light" } else { "dark" }
@@ -730,19 +752,26 @@ fn banner(canvas: &mut Canvas, title: &str, what: &str, leave: &str, taken: f32,
     let (x, wide) = (EDGE - 18.0, (NOTE_FROM - EDGE).min(taken - 12.0 - EDGE));
     canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
     let room = wide - 36.0;
+    // Beside the mode's name only: the line under it keeps the whole width for its words.
+    let mut from = EDGE;
+    if back {
+        canvas.chevron((EDGE + 12.0, 38.0), 13.0, on);
+        from += 42.0;
+    }
+    let top = room - (from - EDGE);
     let (title, what) = (title.to_uppercase(), what.to_uppercase());
     let both = format!("{title} · {what}");
     // Only when both fit: the mode itself must never be cut short.
     let what = if title.is_empty()
         || what.starts_with(&title)
-        || measure(&DOTS, &both, 44.0 * 2.0 / 3.0) > room
+        || measure(&DOTS, &both, 44.0 * 2.0 / 3.0) > top
     {
         what
     } else {
         both
     };
-    let size = fitting(&DOTS, &what, 44.0, room);
-    canvas.write(&DOTS, &what, (EDGE, 52.0), size, on, 0.0, room);
+    let size = fitting(&DOTS, &what, 44.0, top);
+    canvas.write(&DOTS, &what, (from, 52.0), size, on, 0.0, top);
     let size = fitting(&TEXT, leave, 28.0, room);
     canvas.text(leave, (EDGE, 88.0), size, on, 0.0, room);
 }
@@ -1491,6 +1520,34 @@ mod tests {
             marked[index..index + 3],
             [accent.red(), accent.green(), accent.blue()]
         );
+    }
+
+    #[test]
+    fn a_banner_keeps_the_way_back_in_sight() {
+        let mut shown = page(Body::Words {
+            big: String::new(),
+            small: String::new(),
+        });
+        shown.banner = Some(("Solo".into(), "SHIFT + MUTE again: off".into()));
+        let on = rgb(design::color("os.dark.onAccent")).to_color_u8();
+        // The point of the "<", at the banner's left edge.
+        let at = ((38 * SIZE.0 + (EDGE as u32 + 6)) * 4) as usize;
+        let with = draw(&shown);
+        assert_eq!(with[at..at + 3], [on.red(), on.green(), on.blue()]);
+        // HOME has no "<", so its banner has none either, unless its words name it.
+        shown.back = false;
+        assert!(!shows_back(&shown));
+        let accent = inks(false).accent.to_color_u8();
+        assert_eq!(
+            draw(&shown)[at..at + 3],
+            [accent.red(), accent.green(), accent.blue()]
+        );
+        shown.banner = Some(("Press a pad: Kick".into(), "<: cancel".into()));
+        assert!(shows_back(&shown));
+        assert_eq!(draw(&shown), {
+            shown.back = true;
+            draw(&shown)
+        });
     }
 
     #[test]

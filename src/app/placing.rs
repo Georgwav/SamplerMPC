@@ -142,7 +142,7 @@ impl App {
                         self.pad_name()
                     ),
                     _ => format!(
-                        "{} is on pad {}. Play it, or press REC to record it",
+                        "{} is on pad {}. Play it, or press RECORD to record it",
                         self.name(),
                         self.pad_name()
                     ),
@@ -340,7 +340,8 @@ impl App {
         if let Some(take) = self.take_banner() {
             return Some(take);
         }
-        // The device has no BACK key: the banner names the printed key that leaves.
+        // The device has no BACK key: the banner names the printed key that leaves, or the
+        // "<" it keeps in sight on the screen.
         let off = |key: &str| format!("{key} again: off");
         let (what, leave) = match self.pad_role() {
             PadRole::Place => {

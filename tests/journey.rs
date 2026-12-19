@@ -1960,21 +1960,42 @@ fn a_mixer_effect_is_picked_in_place_and_the_mixer_stays() {
             .expect("the Mixer shows it")
     };
     let middle = |rect: [f32; 4]| (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
-    let cell = find(&mut player.app, Spot::StripEffects(0));
-    player.app.os_press(cell, middle(cell.rect));
-    player.app.os_release(cell);
+    let tap = |player: &mut Player, spot: Spot| {
+        let hit = find(&mut player.app, spot);
+        player.app.os_press(hit, middle(hit.rect));
+        player.app.os_release(hit);
+    };
+    // The cell opens a list of every effect, over the strips.
+    tap(&mut player, Spot::StripEffects(0));
     let view = player.app.os_view();
     assert_eq!(view.tab, Tab::Mixer);
-    assert_eq!(view.strips[0].effects, ["Filter"]);
-    assert!(view.hint.contains("Tap again"), "{}", view.hint);
-    // Another tap, the next effect; the pad still plays.
-    player.app.os_press(cell, middle(cell.rect));
-    player.app.os_release(cell);
-    assert_eq!(player.app.os_view().strips[0].effects, ["Tilt"]);
+    assert!(view.fx_picker.is_some());
+    // Reverb is picked by name, and is heard at once; the pad still plays.
+    tap(&mut player, Spot::EffectPick(7));
+    let view = player.app.os_view();
+    assert_eq!(view.strips[0].effects, ["Space"]);
+    assert!(view.hint.contains("Drag Amount"), "{}", view.hint);
     assert!(player.tap(0) > 0.01);
-    // UNDO takes back one tap at a time.
+    // More of it, from the list's Amount: the device's PAD page shows the same.
+    let amount = find(&mut player.app, Spot::EffectAmount);
+    let [x, y, w, h] = amount.rect;
+    player.app.os_press(amount, (x + w * 0.8, y + h / 2.0));
+    player.app.os_release(amount);
+    let (shown, _) = player.app.os_view().fx_picker.unwrap().amount.unwrap();
+    assert_eq!(shown.value, "80%");
+    player.app.close_os();
+    player.app.press(Key::Open(Screen::Pad));
+    player.app.turn_select(4);
+    let dials = player.app.page().dials;
+    assert_eq!((dials[2].name, dials[2].value.as_str()), ("Space", "80%"));
+    // UNDO takes back one change at a time.
+    player.app.press(Key::Back);
+    player.app.open_os();
+    player.app.os = Some(Tab::Mixer);
     player.app.press(Key::Undo);
-    assert_eq!(player.app.os_view().strips[0].effects, ["Filter"]);
+    assert_eq!(player.app.os_view().strips[0].effects, ["Space"]);
+    player.app.press(Key::Undo);
+    assert!(player.app.os_view().strips[0].effects.is_empty());
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 

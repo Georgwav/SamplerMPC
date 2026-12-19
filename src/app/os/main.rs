@@ -53,6 +53,7 @@ impl App {
             }
             Spot::Mute => self.edit_pad("mute", |pad| pad.mute = !pad.mute),
             Spot::ClearPad => self.clear_pad(self.selection.pad),
+            Spot::ChangeSound => self.os = Some(Tab::Sounds),
             _ => return false,
         }
         true

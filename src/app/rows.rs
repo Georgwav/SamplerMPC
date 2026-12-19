@@ -7,7 +7,7 @@ use super::pages::{PAD_PAGES, choice, dial, percent, share_of};
 use super::{App, PADS_PER_BANK, PPQ, Screen};
 use crate::project::model::{ECHO_TIMES, Length};
 use crate::screen::Dial;
-use crate::screen::os::{GridTool, NOTE_LENGTHS as LENGTHS};
+use crate::screen::os::{GridTool, NOTE_LENGTHS as LENGTHS, length_words};
 
 /// The rows of the CHOP page, and what a push does on each.
 pub(super) const CHOP_ROWS: [(&str, &str); 4] = [
@@ -33,9 +33,9 @@ pub(super) const NOTES_ROWS: [(&str, &str); 2] = [
 /// The PAD page's last row, after the six the touch screen also shows as cards.
 pub(super) const FEEL: (&str, &str) = ("Feel", "Start, Dynamics, Hits");
 
-/// The touch screen's Notes and Timing cards, after the pad's own.
-const NOTES_CARD: usize = PAD_PAGES.len();
-const TIMING_CARD: usize = PAD_PAGES.len() + 1;
+/// The touch screen's Notes and Timing cards, after the pad's own and its Pitch card.
+const NOTES_CARD: usize = PAD_PAGES.len() + 1;
+const TIMING_CARD: usize = PAD_PAGES.len() + 2;
 /// How far the Fine knob moves a cut either side, as a share of the whole sound.
 const FINE: f32 = 0.04;
 
@@ -642,7 +642,7 @@ impl App {
             ),
             dial(
                 "Length",
-                format!("{sixteenths}/16"),
+                length_words(sixteenths),
                 share_of(at, LENGTHS.len()),
             ),
             dial(

@@ -176,6 +176,15 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         0.0,
         w - 44.0,
     );
+    if chosen.used {
+        // Its sound is changed in Sounds, which opens on this pad.
+        ui.key(
+            [x + w - 128.0, y - 2.0, 128.0, KEY_H.small],
+            "Change sound",
+            true,
+            Spot::ChangeSound,
+        );
+    }
     if !chosen.used {
         // An empty pad offers the one thing to do with it.
         let keys = ui.empty_state(
@@ -487,6 +496,7 @@ mod tests {
             Spot::TrackMute(0),
             Spot::Mute,
             Spot::ClearPad,
+            Spot::ChangeSound,
             Spot::Mode(2),
             Spot::Meter,
             Spot::Bars(1),

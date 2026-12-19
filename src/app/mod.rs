@@ -518,6 +518,9 @@ pub struct App {
     os_stretch: Option<(u32, i8)>,
     /// What the lane under the grid shows and sets: how hard, chance or repeats.
     os_lane: usize,
+    /// The Mixer's effect picker, open over the strips: for which pad, and the effect whose
+    /// amount it shows.
+    fx_pick: Option<(usize, Option<crate::project::model::EffectKind>)>,
     /// The part of the song the Song tab's keys change.
     song_at: usize,
     /// The grid as a piano roll of the selected pad, from this pitch up; None shows the pads.
@@ -705,6 +708,7 @@ impl App {
             os_paint: None,
             os_stretch: None,
             os_lane: 0,
+            fx_pick: None,
             song_at: 0,
             os_notes: None,
             chopped: std::cell::RefCell::new(None),

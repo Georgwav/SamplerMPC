@@ -449,8 +449,14 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
     by += KEY_H.medium + 8.0;
     // The pad the two keys below act on, and how to pick another, so it is never a guess.
     let target = match &browser.pad_sound {
-        Some(sound) => format!("Pad {}: {sound}. Play a pad to pick another", browser.pad),
-        None => format!("Pad {} is empty. Play a pad to pick another", browser.pad),
+        Some(sound) => format!(
+            "Pad {}: {sound}. Pick a pad on the Main tab or press a device pad",
+            browser.pad
+        ),
+        None => format!(
+            "Pad {} is empty. Pick a pad on the Main tab or press a device pad",
+            browser.pad
+        ),
     };
     ui.text(&target, ax, by + 14.0, 13.0, ui.inks.dim, 0.0, about_w);
     by += 24.0;

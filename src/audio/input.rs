@@ -64,6 +64,8 @@ impl Input {
 
     /// Everything heard since the last call.
     pub fn take(&mut self) -> Vec<Frame> {
-        std::iter::from_fn(|| self.sound.pop().ok()).collect()
+        // Only what is there now: a source that keeps up would keep this loop going forever.
+        let ready = self.sound.slots();
+        (0..ready).filter_map(|_| self.sound.pop().ok()).collect()
     }
 }

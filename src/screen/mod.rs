@@ -1301,10 +1301,12 @@ mod tests {
         ] {
             let mut quick = Canvas {
                 pixels: Pixmap::new(64, 64).unwrap(),
+                cut: Vec::new(),
             };
             quick.pixels.fill(Color::WHITE);
             let mut slow = Canvas {
                 pixels: quick.pixels.clone(),
+                cut: Vec::new(),
             };
             quick.fill_box(rect, r, ink);
             let [x, y, w, h] = rect;

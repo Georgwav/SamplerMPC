@@ -281,30 +281,44 @@ impl App {
                 let now = self.playing().then(|| self.step_now());
                 let from = bar * per;
                 let bars = steps.len().div_ceil(per);
+                let others: Vec<u8> = (self.others_at_steps().into_iter())
+                    .skip(from)
+                    .take(per)
+                    .collect();
+                // Grey dots on the steps are the other sounds: said while there are some.
+                let dots = if others.iter().any(|&count| count > 0) {
+                    ". Dots: other sounds' hits"
+                } else {
+                    ""
+                };
                 let body = Body::Steps {
                     steps: steps.iter().skip(from).take(per).copied().collect(),
-                    others: self
-                        .others_at_steps()
-                        .into_iter()
-                        .skip(from)
-                        .take(per)
-                        .collect(),
+                    others,
                     at: self.row - from,
                     now: now.and_then(|now| now.checked_sub(from)),
                 };
                 // The pads are this bar's steps; SELECT turns on past the last into the next bar.
                 steps_hint = if self.shift {
                     "Press a pad to pick its sound. Turn SELECT: a bar at a time".into()
+                } else if let Some((_, row, _)) = self.step_held {
+                    format!("Step {}: turn the knobs. Let go untouched: off", row + 1)
                 } else if self.step().is_some() {
-                    "Push SELECT or its pad to take the hit away. SHIFT + pad picks the sound"
-                        .into()
+                    "Lit pad: a tap takes it away. Hold it and turn a knob: change it".into()
+                } else if self.bar_empty(bar) && bar > 0 && !self.bar_empty(bar - 1) {
+                    format!(
+                        "Bar {} is empty. COPY: bar {bar} onto bar {}",
+                        bar + 1,
+                        bar + 1
+                    )
                 } else if bar + 1 < bars {
                     format!(
-                        "Pads are the steps. Turn SELECT past {per} to bar {}",
+                        "Pads are the steps. Turn SELECT past {per}: bar {}{dots}",
                         bar + 2
                     )
                 } else if bars > 1 {
-                    format!("Pads are the steps. Turn SELECT back to bar {bar}")
+                    format!("Pads are the steps. Turn SELECT back: bar {bar}{dots}")
+                } else if !dots.is_empty() {
+                    format!("Press pads to add steps{dots}. SHIFT + pad: sound")
                 } else {
                     "Pads are the steps. SHIFT + pad picks the sound. SHIFT + COPY: 2 bars".into()
                 };
@@ -1393,6 +1407,7 @@ impl App {
     /// Turns one of the three knobs to a share of its range.
     pub fn set_dial(&mut self, index: usize, share: f64) {
         let share = share.clamp(0.0, 1.0);
+        self.keep_held_step();
         self.popup = Some((index.min(2), std::time::Instant::now()));
         let tempo = (40.0 + share * 200.0).round();
         let swing = 0.5 + (share * 25.0).round() / 100.0;

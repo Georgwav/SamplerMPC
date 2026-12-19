@@ -528,6 +528,18 @@ pub struct App {
     meters: std::cell::RefCell<os::mixer::Meters>,
     /// While recording: when it started and when one pass is over.
     record_pass: Option<(Instant, Instant)>,
+    /// While recording: the engine's clock last seen, and how many ticks the playhead has
+    /// gone through the pass since (below zero while it counts in). The pass ends on this,
+    /// so it is one pass of what is heard even when the clock on the wall disagrees.
+    pass_ticks: Option<(u64, f64)>,
+    /// Hits written in the pass that runs, to say how many when it ends.
+    pass_hits: usize,
+    /// STEPS: the step pad held, its step, and whether a knob turned it or the press put it
+    /// there; either way letting go keeps the hit. Let go untouched, a lit step goes.
+    step_held: Option<(usize, usize, bool)>,
+    /// ERASE while it plays: the pad held, the tick the playhead was last seen at, and how
+    /// many of its hits went as they passed under it.
+    erase_held: Option<(usize, u32, usize)>,
     browse: os::Browse,
     /// The BPM typed so far, while one is being typed.
     typing_tempo: Option<String>,
@@ -698,6 +710,10 @@ impl App {
             chopped: std::cell::RefCell::new(None),
             meters: Default::default(),
             record_pass: None,
+            pass_ticks: None,
+            pass_hits: 0,
+            step_held: None,
+            erase_held: None,
             browse: os::Browse::default(),
             typing_tempo: None,
             count_first: false,
@@ -1188,10 +1204,7 @@ impl App {
     }
 
     fn send_pattern(&mut self) {
-        let clock = self
-            .remote
-            .as_ref()
-            .map_or(0, |remote| remote.status.clock.load(Relaxed));
+        let clock = self.clock();
         self.fresh.retain(|(_, after)| *after > clock);
         let song = if self.song {
             pattern::song(&self.project, self.rate)
@@ -1299,6 +1312,7 @@ impl App {
         self.follow_take();
         self.follow_moves();
         self.follow_pass();
+        self.follow_erase();
         let mut recorded = false;
         while let Some(report) = self.remote.as_mut().and_then(Remote::report) {
             self.send_midi(&report);
@@ -1419,6 +1433,7 @@ impl App {
                     (old.tick, old.pad, old.tune) != (event.tick, event.pad, event.tune)
                 });
                 track.events.push(event);
+                self.pass_hits += 1;
                 true
             }
             Report::Release { pad, clock, .. } => {
@@ -1646,15 +1661,10 @@ impl App {
             }
             PadRole::Clear => self.clear_or_ask(index),
             PadRole::EraseStep => self.erase_step(pad),
+            PadRole::Erase if self.playing() && !self.song => self.hold_erase(index),
             PadRole::Erase => self.erase_pad(index),
             PadRole::Fx => self.hold_xy(pad),
-            PadRole::Steps => {
-                let per = self.bar_steps();
-                if pad < per {
-                    self.row = self.row / per * per + pad;
-                    self.toggle_step(velocity);
-                }
-            }
+            PadRole::Steps => self.press_step(pad, velocity),
             // NOTES or 16 LEVELS with SHIFT: this pad's sound is the one they play now.
             PadRole::Pick => {
                 self.select(index);
@@ -1771,6 +1781,15 @@ impl App {
     }
 
     pub fn release_pad(&mut self, pad: usize) {
+        if self.step_held.is_some_and(|(held, ..)| held == pad) {
+            self.let_go_step();
+        }
+        if self
+            .erase_held
+            .is_some_and(|(held, ..)| held % PADS_PER_BANK == pad)
+        {
+            self.end_erase_hold();
+        }
         if let Some(at) = self.xy_held.iter().position(|held| *held == pad) {
             self.xy_held.remove(at);
             match self.xy_held.last() {
@@ -1920,6 +1939,82 @@ impl App {
         ));
     }
 
+    /// ERASE, then a pad held while it plays: only the hits that pass under the playhead
+    /// while it is held go, as on an MPC. The hit just heard goes too.
+    fn hold_erase(&mut self, index: usize) {
+        self.select(index);
+        let ticks = self.sequence().ticks().max(1);
+        let from = (self.now_tick() + ticks - (PPQ / 8).min(ticks)) % ticks;
+        self.erase_held = Some((index, from, 0));
+        self.say(format!(
+            "Erasing {} as it passes. Let go to stop",
+            self.sound_on(index)
+                .unwrap_or_else(|| Self::label_of(index))
+        ));
+        self.follow_erase();
+    }
+
+    /// While a pad is held in ERASE: the hits the playhead went past since it last looked go.
+    fn follow_erase(&mut self) {
+        let Some((index, from, erased)) = self.erase_held else {
+            return;
+        };
+        if !self.playing() {
+            return;
+        }
+        let ticks = self.sequence().ticks().max(1);
+        let to = self.now_tick();
+        // From just after where it was to where it is now, round the end of the loop too.
+        let passed = move |tick: u32| {
+            let tick = tick % ticks;
+            if from <= to {
+                tick > from && tick <= to
+            } else {
+                tick > from || tick <= to
+            }
+        };
+        let pad = index as u8;
+        self.erase_held = Some((index, to, erased));
+        let tracks = &self.sequence().tracks;
+        let hits = |event: &Event| event.pad == pad && passed(event.tick);
+        if !tracks.iter().any(|track| track.events.iter().any(hits)) {
+            return;
+        }
+        // The first hit to go keeps the beat as it was, so one UNDO brings the hold back.
+        if erased == 0 {
+            self.push_past(self.project.clone(), "erase");
+            self.future.clear();
+            self.last_edit = None;
+        }
+        let mut gone = 0;
+        for track in &mut self.project.sequences[self.selection.sequence].tracks {
+            let before = track.events.len();
+            track
+                .events
+                .retain(|event| event.pad != pad || !passed(event.tick));
+            gone += before - track.events.len();
+        }
+        self.erase_held = Some((index, to, erased + gone));
+        self.send_pattern();
+        self.touched();
+    }
+
+    /// The pad held in ERASE is let go: it says how many hits went.
+    fn end_erase_hold(&mut self) {
+        self.follow_erase();
+        let Some((index, _, erased)) = self.erase_held.take() else {
+            return;
+        };
+        let name = self
+            .sound_on(index)
+            .unwrap_or_else(|| Self::label_of(index));
+        self.say(match erased {
+            0 => format!("No {name} hits passed while held. Hold it longer"),
+            1 => format!("Erased 1 {name} hit. UNDO brings it back"),
+            erased => format!("Erased {erased} {name} hits. UNDO brings them back"),
+        });
+    }
+
     /// CLEAR PAD, then a pad, or the touch screen's Clear pad: its sound comes off, its hits
     /// stay. Like COPY, the mode is done after one pad.
     pub(super) fn clear_pad(&mut self, index: usize) {
@@ -2027,6 +2122,65 @@ impl App {
             })
     }
 
+    /// STEPS, a pad pressed: an empty step gets its hit at once. A lit step is held to
+    /// change it with the knobs, and goes when it is let go untouched.
+    fn press_step(&mut self, pad: usize, velocity: u8) {
+        let per = self.bar_steps();
+        if pad >= per {
+            return;
+        }
+        self.row = self.row / per * per + pad;
+        let lit = self.step().is_some();
+        if lit {
+            self.say(format!(
+                "{}. Knobs change it. Let go: off",
+                self.step_words()
+            ));
+        } else {
+            self.toggle_step(velocity);
+        }
+        self.step_held = Some((pad, self.row, !lit));
+    }
+
+    /// The step SELECT is on, and its values: "Step 5: Strength 110, Chance 100%".
+    pub(crate) fn step_words(&self) -> String {
+        let Some(step) = self.step() else {
+            return format!("Step {}: empty", self.row + 1);
+        };
+        let roll = match step.ratchet {
+            0 | 1 => String::new(),
+            rolls => format!(", Roll {rolls}x"),
+        };
+        format!(
+            "Step {}: Strength {}, Chance {}%{roll}",
+            self.row + 1,
+            step.velocity,
+            step.chance
+        )
+    }
+
+    /// A held step let go: if no knob turned it, a lit step goes, as a tap takes it away.
+    fn let_go_step(&mut self) {
+        let Some((_, row, kept)) = self.step_held.take() else {
+            return;
+        };
+        if kept || self.screen != Screen::Steps {
+            return;
+        }
+        self.row = row;
+        if self.step().is_some() {
+            self.toggle_step(100);
+            self.say(format!("Step {} off. UNDO brings it back", row + 1));
+        }
+    }
+
+    /// A knob turned while a step is held: letting go keeps the step.
+    pub(super) fn keep_held_step(&mut self) {
+        if let Some((.., kept)) = &mut self.step_held {
+            *kept = true;
+        }
+    }
+
     fn toggle_step(&mut self, velocity: u8) {
         let (tick, pad) = (self.step_ticks(), self.selection.pad as u8);
         let track = self.selection.track;
@@ -2075,6 +2229,15 @@ impl App {
             self.popup = None;
             self.clear_asked = None;
             self.copy_offer = None;
+        }
+        // A pad copy belongs to the page it was asked on: a page key lets it go, and a step
+        // held on STEPS is not held on the next page.
+        let left_copy = self.copy && matches!(key, Key::Open(_));
+        if matches!(key, Key::Open(_)) {
+            self.step_held = None;
+        }
+        if left_copy {
+            self.mode_off(placing::Takes::Copy);
         }
         match (key, self.shift) {
             (Key::Shift, _) => self.shift = !self.shift,
@@ -2131,8 +2294,7 @@ impl App {
                     self.fill_shelf();
                 }
                 // COPY copies the bar on STEPS, so a pad copy waiting is let go.
-                if self.screen == Screen::Steps && self.copy {
-                    self.copy = false;
+                if self.screen == Screen::Steps && left_copy {
                     self.say("Copy is off. On STEPS, COPY copies the bar shown to the next");
                 }
             }
@@ -2392,8 +2554,10 @@ impl App {
                         "CLEAR PAD: press a pad to take its sound off"
                     } else if self.screen == Screen::Steps {
                         "ERASE: press a lit step to take it away"
+                    } else if self.playing() {
+                        "ERASE: hold a pad, its hits go as they pass"
                     } else {
-                        "ERASE: press a pad to erase its hits"
+                        "ERASE: press a pad to wipe its hits"
                     };
                     self.say(format!("{words}{off}"));
                 }
@@ -2449,6 +2613,15 @@ impl App {
         let per = self.bar_steps();
         let bar = self.row / per;
         let bars = self.step_levels().len().div_ceil(per);
+        // An empty bar after one with hits takes those, as the hint line offers.
+        if bar > 0 && self.bar_empty(bar) && !self.bar_empty(bar - 1) {
+            self.copy_bar_onto(bar - 1, bar);
+            self.say(format!(
+                "Bar {bar} copied to bar {}. UNDO takes it away",
+                bar + 1
+            ));
+            return;
+        }
         if bar + 1 >= bars {
             if bars == 1 {
                 self.double();
@@ -2461,8 +2634,20 @@ impl App {
             }
             return;
         }
-        let long = per as u32 * (PPQ / 4);
-        let (from, to) = (bar as u32 * long, (bar as u32 + 1) * long);
+        self.copy_bar_onto(bar, bar + 1);
+        self.row += per;
+        self.say(format!(
+            "Bar {} copied to bar {}. UNDO brings back what was there",
+            bar + 1,
+            bar + 2
+        ));
+    }
+
+    /// Every hit and knob move of bar `bar` onto bar `onto`, in place of what was there.
+    fn copy_bar_onto(&mut self, bar: usize, onto: usize) {
+        let long = self.bar_steps() as u32 * (PPQ / 4);
+        let (from, to) = (bar as u32 * long, onto as u32 * long);
+        let shift = to - from;
         let inside = move |tick: u32, start: u32| tick >= start && tick < start + long;
         self.edit_sequence("copy bar", |sequence| {
             for track in &mut sequence.tracks {
@@ -2470,7 +2655,7 @@ impl App {
                 let copies: Vec<Event> = (track.events.iter())
                     .filter(|event| inside(event.tick, from))
                     .map(|event| Event {
-                        tick: event.tick + long,
+                        tick: event.tick + shift,
                         ..*event
                     })
                     .collect();
@@ -2480,19 +2665,13 @@ impl App {
             let moves: Vec<_> = (sequence.moves.iter())
                 .filter(|one| inside(one.tick, from))
                 .map(|one| Move {
-                    tick: one.tick + long,
+                    tick: one.tick + shift,
                     ..*one
                 })
                 .collect();
             sequence.moves.extend(moves);
         });
         self.last_edit = None;
-        self.row += per;
-        self.say(format!(
-            "Bar {} copied to bar {}. UNDO brings back what was there",
-            bar + 1,
-            bar + 2
-        ));
     }
 
     /// RECORD: arms when stopped, records at once while it plays, and stops a take.
@@ -2521,9 +2700,7 @@ impl App {
             Recording::Armed => {
                 self.say("Pads you play replace their old hits. OVERDUB keeps them")
             }
-            Recording::Off if was == Recording::On && self.playing() => {
-                self.say("Recording stopped. It keeps playing. UNDO takes it back");
-            }
+            Recording::Off if was == Recording::On && self.playing() => self.say_recorded(),
             Recording::Off => {}
         }
         self.past_record();
@@ -2586,14 +2763,48 @@ impl App {
 
     /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.
     fn start_pass(&mut self) {
-        self.start_pass_after(Duration::ZERO);
+        self.start_pass_after(Duration::ZERO, 0.0);
     }
 
-    fn start_pass_after(&mut self, wait: Duration) {
+    /// A pass that starts after `wait`, which is `count` ticks of count-in.
+    fn start_pass_after(&mut self, wait: Duration, count: f64) {
         self.replaced.clear();
         let seconds = self.sequence().seconds().max(0.1);
         let start = Instant::now() + wait;
         self.record_pass = Some((start, start + Duration::from_secs_f64(seconds)));
+        self.pass_ticks = Some((self.clock(), -count));
+        self.pass_hits = 0;
+    }
+
+    /// Frames the engine has run since Play, or since it started.
+    fn clock(&self) -> u64 {
+        self.remote
+            .as_ref()
+            .map_or(0, |remote| remote.status.clock.load(Relaxed))
+    }
+
+    /// Ticks the playhead has gone through the pass so far, below zero while counting in.
+    /// None without an engine: then the clock on the wall says.
+    fn pass_done(&self) -> Option<f64> {
+        self.remote.as_ref()?;
+        self.record_pass.and(self.pass_ticks).map(|(_, done)| done)
+    }
+
+    /// Moves the pass on by what the engine played since it was last looked at.
+    fn follow_pass_ticks(&mut self) {
+        let Some((seen, done)) = self.pass_ticks else {
+            return;
+        };
+        let clock = self.clock();
+        // PLAY starts the engine's clock again from zero.
+        let frames = if clock < seen { clock } else { clock - seen };
+        let per_tick = pattern::frames_per_tick(self.sequence(), self.rate).max(1e-9);
+        let done = if self.playing() {
+            done + frames as f64 / per_tick
+        } else {
+            done
+        };
+        self.pass_ticks = Some((clock, done));
     }
 
     /// Armed, PLAY clicks one bar first, then records from the top.
@@ -2603,6 +2814,7 @@ impl App {
         let every = (per_tick * f64::from(PPQ * 4 / u32::from(unit).max(1))).round() as u64;
         let wait =
             Duration::from_secs_f64((every * u64::from(beats)) as f64 / f64::from(self.rate));
+        let count = f64::from(u32::from(beats) * PPQ * 4 / u32::from(unit).max(1));
         self.song = false;
         // The count itself shows on the hint line, so nothing said earlier covers it.
         self.message = None;
@@ -2611,9 +2823,10 @@ impl App {
             self.recording = Recording::Off;
             let start = Instant::now() + wait;
             self.record_pass = Some((start, start));
+            self.pass_ticks = Some((self.clock(), -count));
         } else {
             self.recording = Recording::On;
-            self.start_pass_after(wait);
+            self.start_pass_after(wait, count);
         }
         self.past_record();
         self.send(Command::CountIn {
@@ -2625,33 +2838,55 @@ impl App {
 
     /// Still clicking the count-in: nothing played yet is recorded.
     fn counting_in(&self) -> bool {
-        self.record_pass
-            .is_some_and(|(start, _)| Instant::now() < start)
+        match self.pass_done() {
+            Some(done) => done < 0.0,
+            None => (self.record_pass).is_some_and(|(start, _)| Instant::now() < start),
+        }
     }
 
+    /// One pass recorded: the playhead went all the way round once.
+    fn pass_over(&self) -> bool {
+        match self.pass_done() {
+            Some(done) => done >= f64::from(self.sequence().ticks()),
+            None => self
+                .record_pass
+                .is_some_and(|(_, end)| Instant::now() >= end),
+        }
+    }
+
+    /// One pass recorded, recording stops by itself and the beat keeps playing, so the
+    /// groove goes on; it says how many hits went in and how to take them back.
     fn follow_pass(&mut self) {
-        let Some((start, end)) = self.record_pass else {
+        if self.record_pass.is_none() {
+            self.pass_ticks = None;
             return;
-        };
+        }
+        self.follow_pass_ticks();
         if self.overdubbing() {
             // Counting in to an overdub: once the count is done, it just adds.
-            if Instant::now() >= start {
+            if !self.counting_in() {
                 self.record_pass = None;
             }
             self.changed = true;
         } else if self.recording != Recording::On {
             self.record_pass = None;
-        } else if Instant::now() >= end {
+        } else if self.pass_over() {
             self.record_pass = None;
             self.recording = Recording::Off;
             self.send_pattern();
-            self.say(format!(
-                "Recorded {}. It keeps playing. OVERDUB adds more, UNDO takes it back",
-                self.length_words()
-            ));
+            self.say_recorded();
         } else {
             self.changed = true;
         }
+    }
+
+    /// A take is over and the beat plays on: how many hits went in, and how to lose them.
+    fn say_recorded(&mut self) {
+        self.say(match self.pass_hits {
+            0 => "Recording stopped: no hits. It keeps playing".to_owned(),
+            1 => "Recorded 1 hit. It keeps playing. UNDO takes it back".to_owned(),
+            hits => format!("Recorded {hits} hits. It keeps playing. UNDO takes them back"),
+        });
     }
 
     /// How far through the sequence it is playing, from 0 to 1.
@@ -2690,7 +2925,7 @@ impl App {
             (Recording::Armed, _) => Some((
                 0.0,
                 format!(
-                    "Play a pad to record {}, or PLAY to count in first",
+                    "Waiting for your first hit, then records {}. PLAY: count in",
                     self.length_words()
                 ),
             )),
@@ -3238,6 +3473,15 @@ impl App {
             }
         }
         pads.iter().map(|here| here.len().min(255) as u8).collect()
+    }
+
+    /// No sound hits in bar `bar` (from 0) of the sequence.
+    pub(super) fn bar_empty(&self, bar: usize) -> bool {
+        let long = self.bar_steps() as u32 * (PPQ / 4);
+        let from = bar as u32 * long;
+        (self.sequence().tracks.iter())
+            .flat_map(|track| &track.events)
+            .all(|event| event.tick < from || event.tick >= from + long)
     }
 
     pub fn pad_shown(&self, index: usize) -> Option<usize> {

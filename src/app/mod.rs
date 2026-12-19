@@ -1946,6 +1946,11 @@ impl App {
 
     pub fn press(&mut self, key: Key) {
         self.changed = true;
+        // A page key moves on: what was said before it is old news, so the page shows its own
+        // hint, unless the key itself has something to say.
+        if matches!(key, Key::Open(_)) && !self.shift {
+            self.message = None;
+        }
         if let Key::Open(screen) = key
             && !self.shift
             && self.placing.is_some()
@@ -1996,10 +2001,6 @@ impl App {
                     Screen::Song => self.sequence_row(self.selection.sequence),
                     _ => 0,
                 };
-                // A page just opened says what it does, not what was said before it.
-                if self.screen != Screen::Home {
-                    self.message = None;
-                }
                 // The Library is looked through again each time Sounds opens.
                 if self.screen == Screen::Sounds {
                     self.fill_shelf();

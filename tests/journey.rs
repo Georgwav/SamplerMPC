@@ -1557,7 +1557,7 @@ fn loop_on_b1(player: &mut Player) {
         player.run(0.01);
         player.app.page().banner.is_some()
     });
-    player.app.press(Key::Bank);
+    // Bank A holds the kit, so the pads already show bank B.
     player.app.press_pad(0, 100);
     assert_eq!(player.app.page().title, "Soul Loop 90bpm");
 }

@@ -631,8 +631,10 @@ fn the_extra_keys_do_their_jobs() {
     assert_eq!(player.app.selection.sequence, 1);
     player.app.press(Key::Seq);
     assert_eq!(player.app.selection.sequence, 0);
-    // The click is on from the start, so a first recording has a beat to follow; it and
-    // copy light while on.
+    // The click is off until its key is pressed, and lit means heard; it and copy light
+    // while on.
+    assert!(!lit(&player, "led-click"));
+    player.app.press(Key::Click);
     assert!(lit(&player, "led-click"));
     player.app.press(Key::Copy);
     assert!(lit(&player, "led-click") && lit(&player, "led-copy"));
@@ -1807,8 +1809,14 @@ fn record_or_overdub_on_steps_goes_home_so_the_pads_play() {
         player.app.press(key);
         assert_eq!(player.app.screen, Screen::Home);
         let hint = player.app.page().hint;
+        // RECORD on an empty beat, with the click off, names the key that gives one.
+        let names = if key == Key::Record {
+            "METRONOME"
+        } else {
+            "OVERDUB"
+        };
         assert!(
-            hint.starts_with("Left STEPS. ") && hint.contains("OVERDUB"),
+            hint.starts_with("Left STEPS. ") && hint.contains(names),
             "{hint}"
         );
         player.app.press(Key::Stop);

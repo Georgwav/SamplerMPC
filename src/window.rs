@@ -19,6 +19,7 @@ use crate::audio::touch::Touch as Sound;
 use crate::device::camera::{Pose, View};
 use crate::device::model::Model;
 use crate::device::render::{PartState, Placement, Renderer, gpu};
+use crate::device::seats::Seats;
 use crate::device::stage::{Control, GAIN, PORTS, SELECT, Stage, Touch, VOLUME, help, rim_help};
 use crate::keys;
 use crate::menu::{Action, Bar};
@@ -43,6 +44,14 @@ const ON_DEVICE: f32 = 1.2;
 const OS_TICK: Duration = Duration::from_millis(33);
 /// Detents closer together than this make one click.
 const DETENT_GAP: Duration = Duration::from_millis(28);
+/// A smooth pot or the fader on its way makes a grain of friction this often at most.
+const SLIDE_GAP: Duration = Duration::from_millis(45);
+/// Its whole travel in this many seconds is as fast as friction gets; so is a stop at its end.
+const SLIDE_FAST: f32 = 0.35;
+/// How far off the table the device is before it counts as lifted, and as landed again.
+const LIFTED: (f64, f64) = (0.06, 0.03);
+/// It comes down this fast (of its whole lift, a second) when it lands hardest.
+const LAND_FAST: f64 = 1.2;
 
 /// What stays the same from one start to the next: the volume and the settings on the front.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -206,6 +215,14 @@ struct Desk {
     /// Turning the device in the hand: where the pointer was, and how far it has gone.
     turning: Option<(Vec2, f32)>,
     last_detent: Instant,
+    /// Where each control sits on the device, for its sound.
+    seats: Seats,
+    /// When a smooth control last made its friction, and how far it has travelled since.
+    slid: (Instant, f32),
+    /// The device is off the table.
+    aloft: bool,
+    /// How fast it was coming down when last seen in the air, of its whole lift a second.
+    falling: f64,
     /// Sound lives as long as this does.
     output: Output,
     /// When the screen last said the sound broke up, so it says so once, not on and on.
@@ -261,9 +278,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.light = setting(3);
     app.big_screen = setting(4);
     let model = Model::load()?;
+    let stage = Stage::new(&model);
+    let seats = Seats::new(&stage);
     let mut desk = Desk {
         app,
-        stage: Stage::new(&model),
+        stage,
         model: Some(model),
         proxy,
         shown: None,
@@ -292,6 +311,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         alt_keys: Vec::new(),
         turning: None,
         last_detent: Instant::now(),
+        seats,
+        slid: (Instant::now(), 0.0),
+        aloft: false,
+        falling: 0.0,
         output,
         broke_up: None,
     };
@@ -388,6 +411,7 @@ impl ApplicationHandler<Event> for Desk {
             // Gathered, so a drop of many files is added as one.
             WindowEvent::DroppedFile(path) => self.dropped.push(path),
             WindowEvent::CursorLeft { .. } => {
+                self.stage.point(None);
                 self.app.set_help(None);
                 if self.app.os.is_some() && self.os_held.is_none() {
                     self.os_hover = None;
@@ -402,6 +426,11 @@ impl ApplicationHandler<Event> for Desk {
                     .map_or(1.0, |shown| shown.window.scale_factor());
                 let point = position.to_logical::<f32>(scale);
                 self.pointer = Vec2::new(point.x, point.y);
+                // The viewer leans toward what they reach for, unless they work on the touch screen or drag a bar on the small one.
+                let covered = self.app.os.is_some() || self.screen_dial.is_some();
+                if let Some((size, _, _)) = self.view() {
+                    self.stage.point((!covered).then_some(self.pointer / size));
+                }
                 self.drag();
             }
             WindowEvent::MouseInput {
@@ -433,6 +462,7 @@ impl ApplicationHandler<Event> for Desk {
             // Nothing stays held when you look away.
             WindowEvent::Focused(false) => {
                 self.mouse_up();
+                self.stage.press(Control::Knob(SELECT), false, self.now());
                 for pad in 0..16 {
                     self.app.release_pad(pad);
                     self.stage.press(Control::Pad(pad), false, self.now());
@@ -524,18 +554,28 @@ impl Desk {
     fn strike(&mut self, pad: usize, at: Vec2, velocity: u8) {
         let strength = (f32::from(velocity) - 52.0) / 75.0;
         self.stage.hit(Control::Pad(pad), at, strength, self.now());
-        self.click(Control::Pad(pad), true);
+        self.sound(Sound::PadDown, Control::Pad(pad), strength);
     }
 
+    /// A heavy cap is lower and fuller than a small key, and SELECT's push is a knob's.
     fn click(&mut self, control: Control, down: bool) {
+        let heavy = self.seats.of(control).heavy;
         let sound = match (control, down) {
-            (Control::Key(_) | Control::Knob(SELECT), true) => Sound::KeyDown,
-            (Control::Key(_) | Control::Knob(SELECT), false) => Sound::KeyUp,
-            (Control::Pad(_), true) => Sound::PadDown,
+            (Control::Knob(SELECT), true) => Sound::PushDown,
+            (Control::Knob(SELECT), false) => Sound::PushUp,
+            (Control::Key(_), true) if heavy => Sound::CapDown,
+            (Control::Key(_), false) if heavy => Sound::CapUp,
+            (Control::Key(_), true) => Sound::KeyDown,
+            (Control::Key(_), false) => Sound::KeyUp,
             (Control::Pad(_), false) => Sound::PadUp,
             _ => return,
         };
-        self.app.touch(sound);
+        self.sound(sound, control, 1.0);
+    }
+
+    /// A control makes its small sound, from where it sits on the device.
+    fn sound(&mut self, sound: Sound, control: Control, force: f32) {
+        self.app.touch(sound, force, self.seats.of(control).side);
     }
 
     fn now(&self) -> f64 {
@@ -572,9 +612,9 @@ impl Desk {
         if self.painting {
             return;
         }
-        let Some((_, _, pose)) = self.view() else {
+        if self.shown.is_none() {
             return;
-        };
+        }
         self.stage.follow(&mut self.app);
         let now = Instant::now();
         // After a rest the clock starts afresh, so nothing leaps.
@@ -582,6 +622,12 @@ impl Desk {
             .last_frame
             .map_or(1.0 / 60.0, |last| (now - last).as_secs_f64());
         let moving = self.stage.step(self.now(), since.min(1.0 / 30.0));
+        self.land_or_lift();
+        // The camera as it stands after this step: what is drawn is what the next click is
+        // measured against.
+        let Some((_, _, pose)) = self.view() else {
+            return;
+        };
         let zoomed = self.stage.view() == View::Screen;
         if self.app.zoomed != zoomed {
             self.app.zoomed = zoomed;
@@ -654,12 +700,12 @@ impl Desk {
     }
 
     /// A value moved one visible step: a small click, heard and felt.
-    fn detent(&mut self) {
+    fn detent(&mut self, control: Control) {
         if self.last_detent.elapsed() < DETENT_GAP {
             return;
         }
         self.last_detent = Instant::now();
-        self.app.touch(Sound::Detent);
+        self.sound(Sound::Detent, control, 1.0);
         if self.app.feel {
             haptic();
         }
@@ -677,6 +723,7 @@ impl Desk {
 
     fn set(&mut self, control: Control, share: f64) {
         let before = self.reading(control);
+        let from = self.share(control) as f32;
         match control {
             Control::Knob(VOLUME) => self.app.set_volume(share as f32),
             Control::Knob(GAIN) => self.app.set_gain(share as f32),
@@ -685,10 +732,60 @@ impl Desk {
             _ => self.app.set_fader(share as f32),
         }
         // The three knobs over the pads click from step to step; MAIN VOLUME, REC GAIN and the
-        // fader are smooth pots and slide without a click, as real ones do.
+        // fader are smooth pots and slide without a click, as real ones do: only their
+        // friction is heard, and the soft stop at either end.
         let smooth = matches!(control, Control::Knob(VOLUME | GAIN) | Control::Fader);
         if !smooth && self.reading(control) != before {
-            self.detent();
+            self.detent(control);
+        }
+        let to = self.share(control) as f32;
+        if smooth {
+            self.slide_on(control, (to - from).abs());
+        }
+        let inside = |share: f32| share > 0.0 && share < 1.0;
+        if control != Control::Knob(SELECT) && inside(from) && !inside(to) {
+            // How hard it arrives: its last move, as if it made sixty of them a second.
+            let speed = (to - from).abs() * 60.0 * SLIDE_FAST;
+            self.sound(Sound::Stop, control, speed);
+        }
+    }
+
+    /// A smooth control moved this much of its travel: every so often a grain of friction,
+    /// louder the faster it goes.
+    fn slide_on(&mut self, control: Control, moved: f32) {
+        let (last, travelled) = self.slid;
+        let since = last.elapsed();
+        // What an earlier drag left over is forgotten.
+        let travelled = if since > SLIDE_GAP * 2 {
+            moved
+        } else {
+            travelled + moved
+        };
+        if since < SLIDE_GAP || travelled <= 0.0 {
+            self.slid.1 = travelled;
+            return;
+        }
+        // After a rest only the last move counts, not the time it sat still.
+        let seconds = since.as_secs_f32().min(SLIDE_GAP.as_secs_f32() * 2.0);
+        self.slid = (Instant::now(), 0.0);
+        self.sound(Sound::Slide, control, travelled / seconds * SLIDE_FAST);
+    }
+
+    /// The device leaves the table with a faint sound of its feet, and comes back onto them
+    /// with a soft thump, harder the faster it comes down.
+    fn land_or_lift(&mut self) {
+        let lift = self.stage.hand.lift;
+        // The table takes its speed the moment it lands, so the last one seen in the air counts.
+        if lift.value > 0.0 {
+            self.falling = -lift.velocity;
+        }
+        if !self.aloft && lift.value > LIFTED.0 {
+            self.aloft = true;
+            self.app.touch(Sound::Lift, 1.0, 0.0);
+        } else if self.aloft && lift.target <= 0.0 && lift.value < LIFTED.1 {
+            self.aloft = false;
+            self.app
+                .touch(Sound::Land, (self.falling / LAND_FAST) as f32, 0.0);
         }
     }
 
@@ -703,7 +800,7 @@ impl Desk {
     fn select(&mut self, steps: i32) {
         self.stage.selected += steps;
         self.app.turn_select(steps);
-        self.detent();
+        self.detent(Control::Knob(SELECT));
     }
 
     /// Something pressed on a wall of the device.
@@ -712,7 +809,7 @@ impl Desk {
             Control::Setting(which) => {
                 let on = !self.app.setting(which);
                 self.app.set_setting(which, on);
-                self.app.touch(Sound::KeyDown);
+                self.sound(Sound::Switch, control, 1.0);
                 if self.app.feel {
                     haptic();
                 }
@@ -1155,6 +1252,8 @@ impl Desk {
             dialog = dialog.set_parent(&*shown.window);
         }
         self.mouse_up();
+        // The dialog swallows the key's way up: SELECT comes back out by itself.
+        self.stage.press(Control::Knob(SELECT), false, self.now());
         self.app.add_files(dialog.pick_files().unwrap_or_default());
     }
 

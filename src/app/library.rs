@@ -736,6 +736,9 @@ impl App {
 
     /// Selects the pad a sound is on, or puts it on the next empty one. Never replaces a sound.
     pub(super) fn place(&mut self, id: SoundId) -> bool {
+        if !self.project.sounds.contains_key(&id) {
+            return false;
+        }
         let Some((pad, on)) = self.place_pad(id) else {
             self.say("All 128 pads are full");
             return false;

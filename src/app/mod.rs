@@ -386,6 +386,8 @@ pub struct App {
     /// What each layer plays until its new version is ready.
     last: HashMap<(usize, usize), Arc<Clip>>,
     outline: Option<Outline>,
+    /// Counts sounds sent to be heard, so one made late never cuts in on a newer one.
+    preview_ticket: u64,
     past: Vec<Project>,
     future: Vec<Project>,
     /// What each step of `past` and `future` was, lined up from their ends: undo names it.
@@ -606,6 +608,7 @@ impl App {
             asked: HashSet::new(),
             last: HashMap::new(),
             outline: None,
+            preview_ticket: 0,
             past: Vec::new(),
             future: Vec::new(),
             past_what: Vec::new(),
@@ -1010,6 +1013,13 @@ impl App {
         to_what.push(what);
         self.project.mix = mix;
         self.last_edit = None;
+        // A sound waiting for its pad that the undo took away waits no more.
+        if let Some(placing::Placing::Sound(id)) = &self.placing
+            && !self.project.sounds.contains_key(id)
+        {
+            self.placing = None;
+            self.pending.fresh = None;
+        }
         let mut place = String::new();
         // What changed comes into view, so the undo is seen: its sequence, then its pad.
         // While it plays, what plays stays: the sequence is only named.
@@ -1262,6 +1272,11 @@ impl App {
             match done {
                 Done::Clip(key, clip) => {
                     self.clips.insert(key, clip);
+                }
+                Done::Preview(ticket, clip) => {
+                    if ticket == self.preview_ticket {
+                        self.send(Command::Preview(clip));
+                    }
                 }
                 Done::Heard(path, Ok(audio)) => self.shelf_heard(path, audio),
                 Done::Heard(_, Err(message)) => self.say(message),
@@ -2786,8 +2801,14 @@ impl App {
             .get(&(self.selection.pad, self.selection.layer))
             .cloned();
         if let Some(clip) = clip {
-            self.send(Command::Preview(clip));
+            self.hear(clip);
         }
+    }
+
+    /// Plays a clip on its own, in place of whatever was being heard, and of any still being made.
+    pub(super) fn hear(&mut self, clip: Arc<Clip>) {
+        self.preview_ticket += 1;
+        self.send(Command::Preview(clip));
     }
 
     fn tap(&mut self) {
@@ -3632,6 +3653,56 @@ mod undo_tests {
         let _ = std::fs::remove_dir_all(&home);
         let wake: worker::Wake = Arc::new(|| {});
         App::new(&home, None, 48_000, &wake)
+    }
+
+    #[test]
+    fn a_sound_undone_while_it_waits_for_a_pad_is_not_placed() {
+        let mut app = app();
+        let file =
+            std::env::temp_dir().join(format!("sampler-undo-wait-{}.wav", std::process::id()));
+        let mut wav = Vec::new();
+        for part in [
+            &b"RIFF"[..],
+            &1036u32.to_le_bytes(),
+            b"WAVEfmt ",
+            &16u32.to_le_bytes(),
+        ] {
+            wav.extend_from_slice(part);
+        }
+        for part in [1u16, 1].map(u16::to_le_bytes) {
+            wav.extend_from_slice(&part);
+        }
+        for part in [48_000u32, 96_000].map(u32::to_le_bytes) {
+            wav.extend_from_slice(&part);
+        }
+        for part in [2u16, 16].map(u16::to_le_bytes) {
+            wav.extend_from_slice(&part);
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&1000u32.to_le_bytes());
+        wav.extend((0..500i16).flat_map(|at| (at * 50).to_le_bytes()));
+        std::fs::write(&file, wav).unwrap();
+        app.add_files(vec![file.clone()]);
+        let start = Instant::now();
+        while app.pending.fresh.is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the sound never came in"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            app.tick();
+        }
+        let id = app.pending.fresh.unwrap().id;
+        app.undo(true);
+        assert!(!app.project.sounds.contains_key(&id));
+        // REC on SAMPLE would put the waiting sound on the next pad: it is gone, so nothing.
+        assert!(!app.keep_take_on_next_pad());
+        assert!(
+            app.pads()
+                .iter()
+                .all(|pad| pad.layers.iter().all(|layer| layer.sound != id))
+        );
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

@@ -970,7 +970,7 @@ fn the_pads_follow_one_mode_and_both_screens_name_it() {
     assert_eq!(touch.banner, device, "both screens say the same");
     let (what, leave) = device.expect("MUTE is named");
     assert_eq!(what, "Mute");
-    assert!(leave.contains("MUTE or BACK"), "{leave}");
+    assert!(leave.contains("MUTE again: off"), "{leave}");
     assert_eq!(touch.pads[2].does.as_deref(), Some("Mute it"));
     // A click on the touch pad mutes it, as the banner says.
     player.app.press_pad(2, 100);

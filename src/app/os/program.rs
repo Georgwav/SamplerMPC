@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app::pages::{PAD_PAGES, choice, share_of, split, split_evenly};
-use crate::app::{CHORDS, LevelsOf, REPEATS, ROOTS, SCALES, TIMINGS};
+use crate::app::{CHORDS, LevelsOf, REPEATS, ROOTS, SCALES};
 use crate::audio::engine::{Arp, Command};
 use crate::project::model::{EffectKind, MAX_INSERTS, PADS};
 use crate::screen::Dial;
@@ -22,6 +22,10 @@ const GROUPS: [&str; 9] = ["Off", "1", "2", "3", "4", "5", "6", "7", "8"];
 const STARTS: [&str; 2] = ["At once", "On the beat"];
 /// What a pad still sounding does when it is hit again.
 const AGAIN: [&str; 2] = ["Cuts it", "Rings on"];
+
+/// The Drive card, and where Pitch sits on it: before Fine.
+const DRIVE: usize = 3;
+const PITCH: usize = 2;
 
 fn choose(name: &str, names: &[&str], at: usize) -> Control {
     let at = at.min(names.len() - 1);
@@ -123,10 +127,29 @@ impl App {
                 live,
             });
         }
+        // The PITCH knob's semitones, right before Fine, so both ways to tune a pad sit together.
+        if let Some(drive) = cards.get_mut(DRIVE) {
+            let semitones = layer.map_or(0, |layer| layer.semitones);
+            drive.controls.insert(
+                PITCH,
+                Control {
+                    name: "Pitch".into(),
+                    value: if live {
+                        format!("{semitones:+}")
+                    } else {
+                        "-".into()
+                    },
+                    share: (f32::from(semitones) + 24.0) / 48.0,
+                    options: Vec::new(),
+                    middle: true,
+                    live,
+                },
+            );
+        }
         if let Some(layers) = cards.get_mut(5) {
             let mut how = choose(
                 "Hits",
-                &["All play", "Soft to hard"],
+                &["All play", "By strength"],
                 usize::from(split(&pad)),
             );
             how.live = live && pad.layers.len() > 1;
@@ -170,7 +193,7 @@ impl App {
                 },
                 choose("Octave", &OCTAVES, (self.octave + 2).clamp(0, 4) as usize),
                 choose(
-                    "16 Levels",
+                    "Soft to hard",
                     &LevelsOf::ALL.map(LevelsOf::name),
                     LevelsOf::ALL
                         .iter()
@@ -182,14 +205,6 @@ impl App {
         let repeats: Vec<&str> = std::iter::once("Off")
             .chain(REPEATS.iter().map(|(name, _)| *name))
             .collect();
-        let snaps: Vec<&str> = TIMINGS
-            .iter()
-            .map(|(name, _)| if *name == "as played" { "Off" } else { *name })
-            .collect();
-        let snap = TIMINGS
-            .iter()
-            .position(|(_, grid)| *grid == self.grid)
-            .unwrap_or(0);
         cards.push(Card {
             note: String::new(),
             ranges: Vec::new(),
@@ -197,9 +212,9 @@ impl App {
             name: "Timing".into(),
             shared: true,
             controls: vec![
+                // Snap and the metronome are not here: they are the whole beat's, on the
+                // Grid tab and the top bar, as SNAP and METRONOME are keys of their own.
                 choose("Repeat", &repeats, self.repeat.map_or(0, |at| at + 1)),
-                choose("Snap", &snaps, snap),
-                choose("Metronome", &["Off", "On"], usize::from(self.click)),
                 choose(
                     "Let go",
                     &["Repeat stops", "Keeps going"],
@@ -232,6 +247,16 @@ impl App {
                             .for_each(|layer| layer.velocity = (1, 127));
                     }
                 });
+                return;
+            }
+            // Pitch stands where Fine was on the PAD page; Fine is one along.
+            if card == DRIVE && index >= PITCH {
+                if index == PITCH {
+                    let semitones = (share * 48.0 - 24.0).round() as i8;
+                    self.edit_layer("pitch", |layer| layer.semitones = semitones);
+                } else {
+                    self.set_pad_dial_at(card, PITCH, share);
+                }
                 return;
             }
             if (card, index) == (0, 3) {
@@ -282,7 +307,7 @@ impl App {
                 self.levels_of = LevelsOf::ALL[choice(share, LevelsOf::ALL.len())];
                 let off = self.levels_on();
                 if !off.is_empty() {
-                    self.say(format!("16 Levels are on{off}"));
+                    self.say(format!("Soft to hard is on{off}"));
                 }
             }
             (false, 0) => {
@@ -293,11 +318,6 @@ impl App {
                     None => self.set_latch(false),
                     Some(rate) => self.kept_repeat = rate,
                 }
-                self.send_pattern();
-            }
-            (false, 1) => self.grid = TIMINGS[choice(share, TIMINGS.len())].1,
-            (false, 2) => {
-                self.click = share > 0.5;
                 self.send_pattern();
             }
             (false, _) => self.set_latch(share > 0.5),
@@ -350,7 +370,7 @@ mod tests {
             cards[1..]
                 .iter()
                 .filter(|card| {
-                    !["Notes", "Timing", "Layers", "Shape"].contains(&card.name.as_str())
+                    !["Notes", "Timing", "Layers", "Shape", "Drive"].contains(&card.name.as_str())
                 })
                 .all(|card| card.controls.len() == 3)
         );
@@ -371,20 +391,57 @@ mod tests {
     }
 
     #[test]
+    fn pitch_sits_before_fine_and_turns_the_pitch_knob_semitones() {
+        let mut app = app();
+        // The default kit's first pad has a sound.
+        app.select(0);
+        let names: Vec<String> = app.os_cards()[DRIVE]
+            .controls
+            .iter()
+            .map(|control| control.name.clone())
+            .collect();
+        assert_eq!(names, ["Crunch", "Punch", "Pitch", "Fine"]);
+        let pitch = find_on(&mut app, Tab::Program, |spot| {
+            *spot
+                == Spot::Knob {
+                    card: DRIVE,
+                    index: PITCH,
+                }
+        });
+        let [x, _, w, _] = pitch.rect;
+        app.os_press(pitch, (x + w * 0.75, super::super::tests::middle(pitch).1));
+        let layer = app.selection.layer_of(&app.project).unwrap();
+        // Three quarters across is an octave up, the same as on the PITCH knob.
+        assert_eq!((layer.semitones, layer.cents), (12, 0));
+        assert_eq!(app.os_cards()[DRIVE].controls[PITCH].value, "+12");
+        // Fine still sets the cents, one along.
+        app.set_card(DRIVE, PITCH + 1, 0.75);
+        let layer = app.selection.layer_of(&app.project).unwrap();
+        assert_eq!((layer.semitones, layer.cents), (12, 25));
+    }
+
+    #[test]
     fn a_choice_is_one_click_and_an_empty_pad_has_nothing_to_set() {
         let mut app = app();
-        // Metronome: Off and On side by side.
+        // Let go: Repeat stops and Keeps going side by side.
         let timing = PAD_PAGES.len() + 1;
         let on = find_on(&mut app, Tab::Program, |spot| {
             *spot
                 == Spot::Choose {
                     card: timing,
-                    index: 2,
+                    index: 1,
                     pick: 1,
                 }
         });
         app.os_press(on, super::super::tests::middle(on));
-        assert!(app.click);
+        assert!(app.latch);
+        // Snap and the metronome are the whole beat's: not among one pad's values.
+        let names: Vec<String> = app.os_cards()[timing]
+            .controls
+            .iter()
+            .map(|control| control.name.clone())
+            .collect();
+        assert_eq!(names, ["Repeat", "Let go"]);
         // Nothing on the pad yet: its values can't be set, and Sounds is a click away.
         if app.selection.layer_of(&app.project).is_none() {
             let cards = app.os_cards();

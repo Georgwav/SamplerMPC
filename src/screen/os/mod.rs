@@ -24,7 +24,10 @@ mod song;
 mod sounds;
 
 pub use export::{ExportSpot, ExportView};
-pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_level, lane_words};
+pub use grid::{
+    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, SNAP_NAMES, lane_level, lane_words, length_at,
+    length_level,
+};
 pub use main::pad_velocity;
 pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};

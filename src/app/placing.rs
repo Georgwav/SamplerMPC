@@ -187,7 +187,7 @@ impl App {
         }
         if keep != Takes::Levels && self.levels {
             self.levels = false;
-            off.push("16 Levels are off");
+            off.push("Soft to hard is off");
         }
         if keep != Takes::Mute && self.mute {
             self.mute = false;
@@ -411,7 +411,7 @@ impl App {
                 };
                 (
                     format!(
-                        "16 Levels: {} {}{}",
+                        "Soft to hard: {} {}{}",
                         self.name(),
                         self.levels_of.name(),
                         self.repeat_words()
@@ -537,7 +537,7 @@ impl App {
             }
             Takes::Levels => {
                 self.levels = false;
-                self.say("16 Levels are off");
+                self.say("Soft to hard is off");
             }
         }
         self.changed = true;
@@ -812,7 +812,7 @@ mod pad_role_tests {
         app.levels_of = LevelsOf::Loudness;
         app.press(Key::Full);
         assert!(!app.levels);
-        assert!(said(&app).contains("16 Levels are off"));
+        assert!(said(&app).contains("Soft to hard is off"));
         // LEVELS keeps the scale Notes had, and leaves its page.
         app.press(Key::Notes);
         app.kept_scale = 0;

@@ -1560,11 +1560,11 @@ impl App {
             PadRole::Pick => {
                 self.select(index);
                 let what = if self.scale.is_some() {
-                    "Notes"
+                    "Notes now play"
                 } else {
-                    "16 Levels"
+                    "Soft to hard now plays"
                 };
-                self.say(format!("{what} now play {}", self.name()));
+                self.say(format!("{what} {}", self.name()));
             }
             PadRole::Notes(_)
             | PadRole::Levels
@@ -2047,7 +2047,7 @@ impl App {
                 // Full strength and 16 levels of loudness cannot both be: the levels go.
                 let off = if self.full && self.levels && self.levels_of == LevelsOf::Loudness {
                     self.levels = false;
-                    ". 16 Levels are off"
+                    ". Soft to hard is off"
                 } else {
                     ""
                 };
@@ -2935,8 +2935,9 @@ fn undo_words(what: &'static str) -> &'static str {
         "copy" => "pad copy",
         "step" | "step value" => "step",
         "paint" => "hits on the grid",
-        "hits" => "soft to hard layers",
+        "hits" => "layers by strength",
         "echo" => "echo",
+        "fx" => "effect",
         "level" => "pad level",
         "gain" => "sound gain",
         "song" => "song order",

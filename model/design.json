@@ -411,9 +411,14 @@
     "glass": {
       "roughness": 0.35,
       "coat": 0.15,
-      "$comment": "The screen's cover glass: reflection is how strongly it mirrors the studio (by Fresnel, so mostly at glancing angles); the panel under it stays black. glow is how much of the panel's light blooms past its pixels, as a backlit panel's does.",
+      "$comment": "The screen's cover glass: reflection is how strongly it mirrors the studio (by Fresnel, so mostly at glancing angles); the panel under it stays black. glow is how much of the panel's light blooms past its pixels, as a backlit panel's does. smudge: faint finger marks on the glass, thickest low down: share is how strong they are (0 keeps it spotless), blur how far they soften the reflection, haze how much light they scatter face on.",
       "reflection": 0.6,
-      "glow": 0.3
+      "glow": 0.3,
+      "smudge": {
+        "share": 0.8,
+        "blur": 0.09,
+        "haze": 0.025
+      }
     },
     "table": {
       "$comment": "Poured concrete, painted by the shader: tile is how many metres before the pattern repeats; tone its mean grey; clouds and mottle how strongly the large and middle patches show. Kept quiet, so it reads as stone at low angles rather than rippling.",
@@ -434,17 +439,22 @@
       "metalness": 1
     },
     "lens": {
-      "$comment": "Every LED's window, as the app draws it: smoked, glossy plastic that reads dark when off, faintly tinted by the colour behind it. Lit, the die makes a hot core that falls off to the lens edge, and a little light spills into the cap round it. tint: how much of the LED's colour shows through when off; core and edge: brightness at the centre and the rim of a lit lens; spill: how much of its light the cap round it carries; reach: how far that spill goes, m.",
+      "$comment": "Every LED's window, as the app draws it: smoked, glossy plastic that reads dark when off, faintly tinted by the colour behind it. Lit, the die makes a hot core that falls off to the lens edge, and a little light spills into the cap round it. tint: how much of the LED's colour shows through when off; core and edge: brightness at the centre and the rim of a lit lens; spill: how much of its light the cap round it carries; reach: how far that spill goes, m. hit: a struck pad's flash lights the whole silicone, as light from the LED under it scatters through: reach is how far the flash carries from the LED, m; wash is the glow it leaves across the rest of the pad; edge is the extra light that escapes where the silicone thins at the pad's rim.",
       "color": "#2A2B2E",
       "roughness": 0.16,
       "tint": 0.03,
       "core": 2.4,
       "edge": 0.45,
       "spill": 0.22,
-      "reach": 0.0028
+      "reach": 0.0028,
+      "hit": {
+        "reach": 0.012,
+        "wash": 0.10,
+        "edge": 0.35
+      }
     },
     "plastic": {
-      "$comment": "Moulded caps, as the app draws them. Keys and knobs are hard plastic with a fine spark-eroded texture; pads are silicone, softer, with a velvet sheen at grazing angles and light that scatters inside them, so their shade and gaps are never dead. size and strength: the texture's grain, m and how much it tilts the surface; satin: how much the sheen varies across a cap; translucency: how much light the silicone and the hard caps let through; sheen: the silicone's grazing glow.",
+      "$comment": "Moulded caps, as the app draws them. Keys and knobs are hard plastic with a fine spark-eroded texture; pads are silicone, softer, with a velvet sheen at grazing angles and light that scatters inside them, so their shade and gaps are never dead. size and strength: the texture's grain, m and how much it tilts the surface; satin: how much the sheen varies across a cap; translucency: how much light the silicone and the hard caps let through; sheen: the silicone's grazing glow. wear: the middle of each pad, polished by fingers: radius, m; polish, how much smoother it is there; darken, how much the skin's oil dulls it.",
       "size": 0.00011,
       "strength": 0.06,
       "roughnessJitter": 0.05,
@@ -453,7 +463,12 @@
         "pad": 0.45,
         "cap": 0.15
       },
-      "sheen": 0.14
+      "sheen": 0.14,
+      "wear": {
+        "radius": 0.008,
+        "polish": 0.18,
+        "darken": 0.025
+      }
     },
     "ringLight": {
       "$comment": "A knob's light ring: a frosted guide over a row of LEDs, so it shows each LED as a soft hot spot, is brightest along its middle, and leaks a little light past the lit end. hotspots: LEDs round the full circle; ripple: how much they show; leak: how much light runs past the end.",

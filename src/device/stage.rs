@@ -98,9 +98,8 @@ const FRONT_RIM: f32 = 0.016;
 const BACK_RIM: f32 = 0.01;
 /// How far the last setting knob's name runs right of its dots (m).
 const NAME_REACH: f32 = 0.015;
-/// Clicks this far outside a control still count as on it: past half the widest gap on the deck
-/// (about 3.5 mm between the pads' faces), so a click between two keys or pads never falls through.
-const MARGIN: f32 = 0.002;
+/// Clicks this far outside a control still count as on it.
+const MARGIN: f32 = 0.001;
 const SWEEP: f32 = PI * 5.0 / 3.0;
 const FLASH_DECAY: f32 = 9.0;
 

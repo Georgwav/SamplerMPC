@@ -166,7 +166,7 @@ fn surface(material: &gltf::Material) -> Material {
         } else {
             0.0
         },
-        grain: if matches!(name, "aluminium" | "satin" | "milled" | "deck") {
+        grain: if matches!(name, "aluminium" | "satin" | "milled") {
             1.0
         } else {
             0.0

@@ -251,14 +251,12 @@ def engrave(target, group, shape, fill, top=CAP_Z, depth=ENGRAVE, overlapping=Tr
     return remember(group, paint)
 
 
-DECK = SHAPE["deck"]
 PAD_SHAPE = SHAPE["pad"]
-DECK_Z = DECK["z"]
-# Every cap's outline, for its hole in the deck.
-cap_holes: list = []
+GAP = SHAPE["gap"]
+PAD_Z = CAP_Z + PAD_SHAPE["lift"]  # the pads' faces stand above every key's
 
 
-def cell(c, r, w, h, gap=DECK["keyGap"]):
+def cell(c, r, w, h, gap=GAP):
     x0 = LEFT + c * G + gap / 2
     x1 = LEFT + (c + w) * G - gap / 2
     y1 = TOPY - r * G - gap / 2
@@ -267,30 +265,26 @@ def cell(c, r, w, h, gap=DECK["keyGap"]):
 
 
 def cap(c, r, w, h, material=KEY, name="static", pad=False):
-    """A cap standing up through the deck. A hard key is cut: its top edge one crisp chamfer.
-    A pad is soft rubber: rounder corners and a thick rolled edge, in the pads' own bed."""
-    x0, y0, x1, y1, cx, cy = cell(c, r, w, h, gap=PAD_SHAPE["gap"] if pad else DECK["keyGap"])
+    """A moulded cap. A pad is the soft one: taller, with rounder corners and a thick rolled edge."""
     if pad:
-        corner = PAD_SHAPE["corner"]
-        obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, CAP_Z, material, corner=corner, edge=PAD_SHAPE["edge"], edge_segments=8, draft=SHAPE["capDraft"])
+        x0, y0, x1, y1, cx, cy = cell(c, r, w, h, gap=PAD_SHAPE["gap"])
+        obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, PAD_Z, material, corner=PAD_SHAPE["corner"], edge=PAD_SHAPE["edge"], edge_segments=10, draft=SHAPE["capDraft"])
     else:
+        x0, y0, x1, y1, cx, cy = cell(c, r, w, h)
         corner = min(SHAPE["capCorner"], (x1 - x0) / 4, (y1 - y0) / 4)
-        obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, CAP_Z, material, corner=corner, edge=SHAPE["keyChamfer"], edge_segments=1, draft=SHAPE["capDraft"])
-        obj.modifiers["edge"].harden_normals = False
-        obj.modifiers["edge"].mark_sharp = True
-        cap_holes.append((x0, y0, x1, y1, corner))
+        obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, CAP_Z, material, corner=corner, edge=min(SHAPE["capEdge"], corner * 0.9), edge_segments=8, draft=SHAPE["capDraft"])
     return remember(name, obj), (x0, y0, x1, y1, cx, cy)
 
 
-def led(owner, name, x, y, r=0.09, seat=None):
+def led(owner, name, x, y, r=0.09, seat=None, top=CAP_Z):
     """A status light that moves with its key and is lit by the app: a flat lens set into a drilled seat in
     `seat` (its cap), a hair below the face, so it reads as part of the cap and not a bead stuck on it."""
     if seat is not None:
-        hole = cylinder("led_seat", x, y, r + 0.018, CAP_Z - 0.05, CAP_Z + 1, LED, edge=0, verts=48)
+        hole = cylinder("led_seat", x, y, r + 0.018, top - 0.05, top + 1, LED, edge=0, verts=48)
         for poly in hole.data.polygons:
             poly.use_smooth = False
         subtract(seat, hole)
-    o = cylinder(name, x, y, r, CAP_Z - 0.06, CAP_Z - 0.01, LED, edge=0.006, segments=1, verts=48)
+    o = cylinder(name, x, y, r, top - 0.06, top - 0.01, LED, edge=0.006, segments=1, verts=48)
     for poly in o.data.polygons:
         poly.use_smooth = False
     remember(name, o)
@@ -1285,7 +1279,7 @@ for ri in range(4):
         name = f"pad-{pad_id}"
         obj, info = cap(5 + ci * 3, 10 + ri * 3, 3, 3, material=CAP, name=name, pad=True)
         x0, y0, x1, y1, cx, cy = info
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=128, ring_count=64, radius=1.0, location=(cx * M, (cy + 0.1) * M, (CAP_Z + 3.0 - 0.1) * M))
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=128, ring_count=64, radius=1.0, location=(cx * M, (cy + 0.1) * M, (PAD_Z + 3.0 - 0.1) * M))
         scoop = bpy.context.object
         # Smooth, so the dish takes the sphere's true normals and shows no rings.
         for poly in scoop.data.polygons:
@@ -1293,31 +1287,11 @@ for ri in range(4):
         scoop.scale = (3.4 * M, 3.4 * M, 3.0 * M)
         subtract(obj, scoop)
         # Mirrors the number in the other corner, clear of the cap's rounded edge so its lens sits flat.
-        led(name, f"led-pad-{pad_id}", x1 - 0.45, y1 - 0.45, r=0.11, seat=obj)
+        led(name, f"led-pad-{pad_id}", x1 - 0.45, y1 - 0.45, r=0.11, seat=obj, top=PAD_Z)
         # Its number, small in the other top corner.
-        engrave(obj, name, lambda z0, z1, k=str(pad_id + 1), x=x0 + 0.33, y=y1 - 0.45: solid_text(k, x, y, 0.26, z0, z1, align="LEFT"), PRINT_SOFT)
+        engrave(obj, name, lambda z0, z1, k=str(pad_id + 1), x=x0 + 0.33, y=y1 - 0.45: solid_text(k, x, y, 0.26, z0, z1, align="LEFT"), PRINT_SOFT, top=PAD_Z)
 
 
-
-# ---------- deck ----------
-# One milled metal panel over the whole face, every key and module up through its own hole, and the
-# pads lower down in a dark rubber bed cut out of it: hard keys on metal, soft pads in rubber.
-BED = (LEFT + 5 * G + PAD_SHAPE["gap"] / 2 - DECK["bedMargin"], TOPY - 22 * G + PAD_SHAPE["gap"] / 2 - DECK["bedMargin"], LEFT + 17 * G - PAD_SHAPE["gap"] / 2 + DECK["bedMargin"], TOPY - 10 * G - PAD_SHAPE["gap"] / 2 + DECK["bedMargin"])
-DECK_METAL = mat("deck", BODY_COLORS["deck"], rough=0.5, metal=1.0)
-deck = prism("deck", LEFT, TOPY - ROWS * G, LEFT + COLS * G, TOPY, FLOOR_Z + 0.02, DECK_Z, DECK_METAL, corner=0.3, edge=0)
-room = DECK["clearance"]
-cuts = [prism("hole", x0 - room, y0 - room, x1 + room, y1 + room, FLOOR_Z, DECK_Z + 1, MILLED, corner=corner + room, edge=0) for x0, y0, x1, y1, corner in cap_holes]
-cuts.append(prism("bed_hole", *BED, FLOOR_Z, DECK_Z + 1, MILLED, corner=DECK["bedCorner"], edge=0))
-bpy.ops.object.select_all(action="DESELECT")
-for o in cuts:
-    for poly in o.data.polygons:
-        poly.use_smooth = False
-    o.select_set(True)
-bpy.context.view_layer.objects.active = cuts[0]
-bpy.ops.object.join()
-subtract(deck, bpy.context.object)
-remember("frame", deck)
-remember("frame", prism("pad_bed", *BED, DECK_Z - DECK["bedDepth"] - 0.03, DECK_Z - DECK["bedDepth"], RUBBER, corner=DECK["bedCorner"], edge=0))
 
 # Move it all so the feet stand on the table.
 for o in list(bpy.context.scene.objects):

@@ -413,6 +413,7 @@ impl App {
             let project = store::load(&folder).ok()?;
             Some((folder, project))
         });
+        let made = next.is_none();
         let (folder, project) = next.unwrap_or_else(|| {
             let folder = store::free_name(&self.home, "Beat", "");
             let project = fresh(&folder);
@@ -421,10 +422,15 @@ impl App {
         // So opening the next one saves nothing back into the thrown-away folder.
         (self.folder, self.project) = (folder.clone(), project.clone());
         self.open_project(folder, project);
+        // The last beat thrown away leaves a new one with the starter kit, not the same beat.
+        let open = if made {
+            "A new, empty beat is open".into()
+        } else {
+            format!("{} is open", self.project.name)
+        };
         self.say(format!(
-            "{name} is in the {}. {} is open",
-            crate::platform::TRASH,
-            self.project.name
+            "{name} is in the {}. {open}",
+            crate::platform::TRASH
         ));
     }
 

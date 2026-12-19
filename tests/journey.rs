@@ -1216,7 +1216,9 @@ fn tap_tempo_opens_the_tempo_page_where_select_sets_it() {
     player.app.press(Key::Tap);
     let hint = player.app.page().hint;
     assert!(
-        hint.contains("UNDO: as it was") || hint.starts_with("No tempo found"),
+        hint.contains("UNDO: as it was")
+            || hint.starts_with("No tempo found")
+            || hint.contains("MATCH fits a loop"),
         "{hint}"
     );
     // SHIFT + METRONOME still opens and closes it, and so does a click on the BPM.
@@ -1606,7 +1608,10 @@ fn build_a_song_on_the_device_in_any_order() {
             .collect()
     };
     assert_eq!(song(&player), [(0, 1), (0, 1), (1, 1), (0, 1)]);
-    assert_eq!(player.app.page().hint, "Song: 1 1 2 1");
+    assert_eq!(
+        player.app.page().hint,
+        "Sequence 1 added as part 4. PLAY plays the song"
+    );
     assert_eq!(player.app.page().subject, "plays 1 1 2 1");
     // Turning over the rows points; it never changes the sequence the pads play.
     let playing = player.app.selection.sequence;

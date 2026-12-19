@@ -66,14 +66,25 @@ fn shift_is_the_red_print_on_sounds_as_everywhere() {
 }
 
 #[test]
-fn song_knobs_are_tempo_swing_bars_and_bars_offers_undo() {
+fn song_knobs_are_tempo_beats_per_bar_and_bars_and_say_what_they_did() {
     let mut app = app();
     app.press(Key::Open(Screen::Song));
+    assert_eq!(names(&mut app), ["Tempo", "Beats per bar", "Bars"]);
+    let was = app.sequence().length;
+    // The beats in a bar are set here and nowhere else, and it says what changed.
+    app.set_dial(1, 0.25);
+    assert_eq!(app.sequence().meter, (3, 4));
+    let hint = app.page().hint;
+    assert!(
+        hint.contains("3 beats in a bar") && hint.contains("UNDO"),
+        "{hint}"
+    );
+    app.press(Key::Undo);
+    assert_eq!(app.sequence().meter, (4, 4));
+    // Swing is SHIFT's here, as on every page.
+    app.set_shift(true);
     assert_eq!(names(&mut app), ["Tempo", "Swing", "Bars"]);
-    let (meter, was) = (app.sequence().meter, app.sequence().length);
-    app.set_dial(1, 0.6);
-    assert_eq!(app.sequence().meter, meter, "no knob changes the meter");
-    assert_eq!(app.sequence().swing, 0.65);
+    app.set_shift(false);
     app.set_dial(2, 0.6);
     let now = app.sequence().length;
     assert_ne!(now, was);

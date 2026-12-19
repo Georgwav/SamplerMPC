@@ -9,13 +9,13 @@ pub use placing::PadRole;
 #[cfg(test)]
 mod key_tests;
 #[cfg(test)]
-mod repeat_tests;
+mod knob_page_tests;
 #[cfg(test)]
 mod knob_unit_tests;
 #[cfg(test)]
 mod mute_tests;
 #[cfg(test)]
-mod knob_page_tests;
+mod repeat_tests;
 mod rows;
 mod tempo;
 mod text;
@@ -3998,6 +3998,7 @@ fn undo_words(what: &'static str) -> &'static str {
         "song" => "song order",
         "song repeats" => "song repeats",
         "moves" => "knob moves",
+        "meter" => "beats per bar",
         other => other,
     }
 }

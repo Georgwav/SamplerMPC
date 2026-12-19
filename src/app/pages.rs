@@ -1326,9 +1326,19 @@ impl App {
                         ),
                     ]
                 }
-                // No part selected: what the red words say, as on TEMPO. The knobs do one job
-                // with or without SHIFT, so nothing here changes the beat unseen.
-                _ => self.tempo_dials(bars_dial),
+                // No part selected: the sequence's tempo and length, as on TEMPO, and between
+                // them how many beats a bar has, which lives here and nowhere else. Swing is
+                // SHIFT's, as on every page.
+                _ => {
+                    let at = METERS.iter().position(|meter| *meter == sequence.meter);
+                    let mut dials = self.tempo_dials(bars_dial);
+                    dials[1] = dial(
+                        "Beats per bar",
+                        format!("{}/{}", sequence.meter.0, sequence.meter.1),
+                        share_of(at.unwrap_or(0), METERS.len()),
+                    );
+                    dials
+                }
             },
         }
     }
@@ -1659,7 +1669,17 @@ impl App {
                 }
             },
             (Screen::Song, 0) => self.set_tempo(tempo),
-            (Screen::Song, 1) => self.edit_sequence("swing", |one| one.swing = swing),
+            (Screen::Song, 1) => {
+                let meter = METERS[choice(share, METERS.len())];
+                if self.sequence().meter != meter {
+                    self.edit_sequence("meter", |one| one.meter = meter);
+                    let name = self.sequence().name.clone();
+                    self.say(format!(
+                        "{name}: {} beats in a bar now. UNDO puts it back",
+                        meter.0
+                    ));
+                }
+            }
             (Screen::Song, _) => self.set_song_bars(bars),
         }
         // A knob that could not act pops no "= -": the hint line says why, unless the turn

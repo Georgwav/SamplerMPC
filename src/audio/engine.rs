@@ -441,7 +441,9 @@ impl Remote {
 
     /// What the device played since the last call, while it is listened to.
     pub fn heard(&mut self) -> Vec<Frame> {
-        std::iter::from_fn(|| self.heard.pop().ok()).collect()
+        // Only what is there now: a source that keeps up would keep this loop going forever.
+        let ready = self.heard.slots();
+        (0..ready).filter_map(|_| self.heard.pop().ok()).collect()
     }
 
     /// Frees what the engine is done with.

@@ -792,6 +792,46 @@ mod pad_role_tests {
     }
 
     #[test]
+    fn copy_onto_a_bar_with_hits_copies_only_the_sound_shown() {
+        let mut app = app();
+        steps(&mut app, 0, &[0, 8]);
+        app.edit_sequence("bars", |one| one.length = Length::Bars(2));
+        // Pad 1 plays something of its own in bar 2.
+        steps(&mut app, 1, &[]);
+        app.press(Key::Open(Screen::Steps));
+        app.turn_select(16);
+        app.press_pad(4, 100);
+        app.press(Key::Back);
+        // Back on pad 0, bar 1: COPY puts its bar 1 on bar 2 and leaves pad 1's hit there.
+        app.select(0);
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Copy);
+        assert!(said(&app).contains("Only "), "{}", said(&app));
+        assert_eq!(
+            app.step_levels()
+                .iter()
+                .filter(|level| **level > 0.0)
+                .count(),
+            4
+        );
+        app.select(1);
+        let levels = app.step_levels();
+        assert!(levels[16 + 4] > 0.0, "pad 1's own bar 2 hit stays");
+    }
+
+    #[test]
+    fn a_page_key_ends_erase_so_the_next_page_is_safe() {
+        let mut app = app();
+        app.press(Key::Erase);
+        assert!(app.erase);
+        app.press(Key::Open(Screen::Song));
+        assert!(
+            !app.erase,
+            "SONG opens with ERASE off: a push there deletes nothing"
+        );
+    }
+
+    #[test]
     fn erase_says_hold_while_playing_and_press_when_stopped() {
         let mut app = app();
         app.press(Key::Erase);

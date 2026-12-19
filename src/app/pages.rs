@@ -39,12 +39,25 @@ pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
     ("Layers", ["Layer", "From", "Pick"]),
 ];
 
-/// The rows of the BEATS page after the beats: what can be done with the open one.
+/// The rows at the top of BEAT, always in the same place: save, a new beat, export.
+const BEAT_HEAD: usize = 3;
+/// The row of BEAT that opens EXPORT, where BACK from EXPORT lands.
+pub(super) const BEAT_EXPORT_ROW: usize = 2;
+
+/// The rows of BEAT after the beats to open: what can be done with the open one.
 const BEAT_ACTIONS: [(&str, &str); 3] = [
     ("Rename this beat", "on the touch screen"),
     ("Make a copy", "and open it"),
     ("Move to the Trash", ""),
 ];
+
+/// A new empty sequence that a push on SELECT can still make a copy of another.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CopyOffer {
+    pub made: SequenceId,
+    pub from: SequenceId,
+    pub at: std::time::Instant,
+}
 
 /// What a row of the SONG page is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,8 +69,8 @@ pub(super) enum SongRow {
     Sequence(usize),
     New,
     Copy,
-    Export,
-    Beats,
+    /// Opens BEAT: save, new, open, export.
+    Beat,
 }
 
 /// Whether a pad's layers take different hits, rather than all playing together.
@@ -308,7 +321,7 @@ impl App {
                 let (rows, hint) = self.beats_page();
                 song_hint = hint;
                 (
-                    "BEATS".into(),
+                    "BEAT".into(),
                     Body::List { rows, at: self.row },
                     song_hint.as_str(),
                 )
@@ -384,7 +397,7 @@ impl App {
                 Some(take) if take.started => format!("Recording {:.1} s", take.seconds()),
                 _ => format!("Rec gain {:+.0} dB", self.gain_db()),
             },
-            Screen::Song => self.sequence().name.clone(),
+            Screen::Song => self.song_order(),
             Screen::Chop => match self.cuts().len() {
                 1 => "1 part".into(),
                 parts => format!("{parts} parts"),
@@ -395,7 +408,8 @@ impl App {
                 format!("{}, bar {} of {bars}", self.name(), self.row / per + 1)
             }
             Screen::Sounds => self.sounds_subject(),
-            Screen::Export | Screen::Beats => String::new(),
+            Screen::Beats => self.project.name.clone(),
+            Screen::Export => String::new(),
             Screen::Pad | Screen::Mix => self.name(),
         }
     }
@@ -698,7 +712,7 @@ impl App {
                 big: "Nothing to export".into(),
                 small: "Record a beat first".into(),
             };
-            return ("EXPORT".into(), body, "BACK goes to the song");
+            return ("EXPORT".into(), body, "BACK goes to BEAT");
         }
         let choice = &self.export_choice;
         let what = if has_song && !choice.sequence_only {
@@ -1368,7 +1382,7 @@ impl App {
                 1 => {
                     let to = choice(share, self.project.song.len());
                     self.song_move(at, to);
-                    self.row = self.song_at;
+                    self.row = Self::part_row(self.song_at);
                 }
                 _ => {
                     let index = choice(share, self.project.sequences.len());
@@ -1586,8 +1600,8 @@ impl App {
             Screen::Pad => PAD_PAGES.len() + 1,
             Screen::Chop | Screen::Master | Screen::Notes => self.rows_here().map_or(0, <[_]>::len),
             Screen::Steps => self.step_levels().len(),
-            Screen::Song => self.project.song.len() + 1 + self.project.sequences.len() + 4,
-            Screen::Beats => self.projects().len() + BEAT_ACTIONS.len(),
+            Screen::Song => self.project.song.len() + 1 + self.project.sequences.len() + 3,
+            Screen::Beats => BEAT_HEAD + self.projects().len() - 1 + BEAT_ACTIONS.len(),
             Screen::Sounds => self.project.sounds.len() + 1 + self.shelf.sounds.len(),
             _ => 0,
         }
@@ -1595,6 +1609,7 @@ impl App {
 
     pub fn turn_select(&mut self, steps: i32) {
         self.changed = true;
+        self.copy_offer = None;
         if self.screen == Screen::Tempo {
             // SELECT steps the tempo here, a beat a turn; pushed (or with SHIFT), a tenth.
             self.typing_tempo = None;
@@ -1657,6 +1672,9 @@ impl App {
 
     fn push_select_here(&mut self) -> bool {
         self.changed = true;
+        if self.take_copy_offer() {
+            return false;
+        }
         match self.screen {
             Screen::Home if self.splitting_here().is_some() => self.cancel_split(),
             Screen::Home => match self.can_split() {
@@ -1759,11 +1777,46 @@ impl App {
         }
     }
 
+    /// Just after SHIFT + NEXT SEQ, a push on SELECT makes the new empty sequence a copy of
+    /// the one it came after. It stays the same step of undo: one UNDO takes it all away.
+    fn take_copy_offer(&mut self) -> bool {
+        let Some(offer) = self.copy_offer.take() else {
+            return false;
+        };
+        let last = self.project.sequences.len() - 1;
+        let made = &self.project.sequences[last];
+        // As long as the screen offers it.
+        let still = offer.at.elapsed() < super::MESSAGE
+            && made.id == offer.made
+            && self.selection.sequence == last
+            && made.tracks.iter().all(|track| track.events.is_empty());
+        let Some(from) = self.sequence_place(offer.from).filter(|_| still) else {
+            return false;
+        };
+        let mut copy = self.project.sequences[from].clone();
+        copy.id = offer.made;
+        copy.name = format!("{} copy", copy.name);
+        self.project.sequences[last] = copy;
+        self.touched();
+        self.sync();
+        self.send_pattern();
+        self.say(format!(
+            "{} is made, with every hit. UNDO takes it away",
+            self.sequence().name
+        ));
+        true
+    }
+
     // ---------- SONG ----------
 
-    /// The row of the SONG page a sequence is on, after the song's parts and "Add a part".
+    /// The row of the SONG page a part is on, under "Add a part".
+    fn part_row(at: usize) -> usize {
+        1 + at
+    }
+
+    /// The row of the SONG page a sequence is on, after "Add a part" and the song's parts.
     pub(super) fn sequence_row(&self, index: usize) -> usize {
-        self.project.song.len() + 1 + index
+        1 + self.project.song.len() + index
     }
 
     /// What the row SELECT is on does, on the SONG page.
@@ -1771,16 +1824,41 @@ impl App {
         let parts = self.project.song.len();
         let sequences = self.project.sequences.len();
         match self.row {
-            row if row < parts => SongRow::Part(row),
-            row if row == parts => SongRow::Add,
+            0 => SongRow::Add,
+            row if row <= parts => SongRow::Part(row - 1),
             row if row <= parts + sequences => SongRow::Sequence(row - parts - 1),
             row => match row - parts - 1 - sequences {
                 0 => SongRow::New,
                 1 => SongRow::Copy,
-                2 => SongRow::Export,
-                _ => SongRow::Beats,
+                _ => SongRow::Beat,
             },
         }
+    }
+
+    /// The song's order at a glance, by sequence number: "Order 1 1 [2] 1". The part playing
+    /// is marked, or else the one SELECT is on.
+    fn song_order(&self) -> String {
+        if self.project.song.is_empty() {
+            return "No parts yet".into();
+        }
+        let marked = if self.song && self.playing() {
+            self.song_now().map(|(at, _)| at)
+        } else if let SongRow::Part(at) = self.song_row() {
+            Some(at)
+        } else {
+            None
+        };
+        let parts = self.project.song.iter().enumerate().map(|(at, step)| {
+            let number = self
+                .sequence_place(step.sequence)
+                .map_or("?".to_owned(), |place| (place + 1).to_string());
+            if marked == Some(at) {
+                format!("[{number}]")
+            } else {
+                number
+            }
+        });
+        format!("Order {}", parts.collect::<Vec<_>>().join(" "))
     }
 
     /// Where a sequence is in the list, by its id.
@@ -1788,27 +1866,28 @@ impl App {
         self.project.sequences.iter().position(|one| one.id == id)
     }
 
-    /// The SONG page's rows, and its hint for the row SELECT is on: the song's parts in the
-    /// order they play, "Add a part", the sequences, then what can be made from them.
+    /// The SONG page's rows, and its hint for the row SELECT is on: "Add a part" on top, the
+    /// song's parts in the order they play, the sequences, then what can be made from them.
     fn song_page(&self) -> (Vec<(String, String)>, String) {
         let shown = self.sequence().name.clone();
-        let mut rows: Vec<(String, String)> = (self.project.song.iter().enumerate())
-            .map(|(at, step)| {
-                let name = self
-                    .sequence_place(step.sequence)
-                    .map_or_else(String::new, |place| {
-                        self.project.sequences[place].name.clone()
-                    });
-                (format!("{}. {name}", at + 1), format!("{}x", step.repeats))
-            })
-            .collect();
         let add = if self.project.song.is_empty() {
             format!("{shown} as part 1")
         } else {
             let after = self.song_at.min(self.project.song.len() - 1) + 1;
             format!("{shown} after part {after}")
         };
-        rows.push(("Add a part".into(), add));
+        let mut rows = vec![("Add a part".to_owned(), add)];
+        rows.extend(self.project.song.iter().enumerate().map(|(at, step)| {
+            let name = self
+                .sequence_place(step.sequence)
+                .map_or_else(String::new, |place| {
+                    self.project.sequences[place].name.clone()
+                });
+            (
+                format!("Part {}: {name}", at + 1),
+                format!("{}x", step.repeats),
+            )
+        }));
         rows.extend(self.project.sequences.iter().map(|one| {
             let times = self.times(one.id);
             let note = if times > 0 {
@@ -1820,8 +1899,7 @@ impl App {
         }));
         rows.push(("New sequence".into(), "empty".into()));
         rows.push(("Copy this sequence".into(), String::new()));
-        rows.push(("Export".into(), "as a sound file".into()));
-        rows.push(("Beats".into(), "new, or open another".into()));
+        rows.push(("Beat".into(), "save, new, open, export".into()));
         let hint = match self.song_row() {
             SongRow::Part(_) => {
                 "Knobs: repeats, place, sequence. ERASE + push: take it out".to_owned()
@@ -1831,6 +1909,7 @@ impl App {
             }
             SongRow::Add => format!("Push: {shown} goes in. PLAY plays the song"),
             SongRow::Sequence(_) => "Push: add it to the song. ERASE + push: delete it".to_owned(),
+            SongRow::Beat => "Push: save, a new beat, open one, export. Or SHIFT + SONG".to_owned(),
             _ if self.project.song.is_empty() => {
                 "Add a part first. PLAY plays this sequence".to_owned()
             }
@@ -1897,85 +1976,98 @@ impl App {
                     format!("{} is made, empty", self.sequence().name)
                 });
             }
-            SongRow::Export => self.open_device_export(),
-            SongRow::Beats => {
-                self.screen = Screen::Beats;
-                self.beats_ask = None;
-                self.row = self
-                    .projects()
-                    .iter()
-                    .position(|row| row.1 == "open")
-                    .unwrap_or(0);
-            }
+            SongRow::Beat => self.open_beat_page(),
         }
     }
 
-    // ---------- BEATS ----------
+    // ---------- BEAT ----------
 
-    /// The BEATS page's rows: a new beat, every beat, then what can be done with the open one.
+    /// Opens BEAT on its top row, "Saved"; BACK goes back to the page it came from.
+    pub(super) fn open_beat_page(&mut self) {
+        if !matches!(self.screen, Screen::Beats | Screen::Export) {
+            self.beat_from = self.screen;
+        }
+        self.screen = Screen::Beats;
+        self.beats_ask = None;
+        self.row = 0;
+    }
+
+    /// BEAT's rows: saved, a new beat and export on top where they are always found, the
+    /// other beats to open, then what can be done with the open one.
     fn beats_page(&self) -> (Vec<(String, String)>, String) {
         let projects = self.projects();
-        let count = projects.len();
+        let others = projects.len() - 1;
         let asked = self.beats_ask == Some(self.row);
         let open = self.project.name.clone();
-        let mut rows: Vec<(String, String)> = projects
-            .into_iter()
-            .map(|(name, note, _)| match note.as_str() {
-                "" if name == "New project" => ("New beat".to_owned(), "empty".to_owned()),
+        let mut rows = vec![
+            (self.save_state().to_owned(), open.clone()),
+            ("New beat".to_owned(), "empty".to_owned()),
+            ("Export".to_owned(), "as a sound file".to_owned()),
+        ];
+        rows.extend(
+            (projects.into_iter().skip(1)).map(|(name, note, _)| match note.as_str() {
                 "open" => (name, "open now".to_owned()),
+                "" => (name, "push: open".to_owned()),
                 _ => (name, note),
-            })
-            .collect();
+            }),
+        );
         rows.extend(
             (BEAT_ACTIONS.iter()).map(|(name, note)| ((*name).to_owned(), (*note).to_owned())),
         );
+        let actions = BEAT_HEAD + others;
         let hint = match self.row {
-            0 if asked => "PUSH again for a new, empty beat. Turn SELECT to keep this one".into(),
-            0 => format!("Push: a new beat. {open} is saved and stays"),
-            row if row < count && rows[row].1 == "open now" => {
+            0 => "It also saves by itself. Turn SELECT: new, open, export".into(),
+            1 if asked => "PUSH again for a new, empty beat. Turn SELECT to keep this one".into(),
+            1 => format!("Push: a new beat. {open} is saved and stays"),
+            BEAT_EXPORT_ROW => "Push: write the song or this sequence as a sound file".into(),
+            row if row < actions && rows[row].1 == "open now" => {
                 "This beat is open. Its song is on SONG".into()
             }
-            row if row < count => "Push to open it. This one is saved as you go".into(),
-            row if row == count + 2 && asked => format!(
+            row if row < actions => "Push to open it. This one is saved as you go".into(),
+            row if row == actions + 2 && asked => format!(
                 "PUSH again: {open} goes to the {}. Turn SELECT to keep it",
                 crate::platform::TRASH
             ),
-            row if row == count + 2 => format!(
+            row if row == actions + 2 => format!(
                 "Push, then push again: {open} goes to the {}",
                 crate::platform::TRASH
             ),
-            row if row == count => "Push: type its new name, then Enter".into(),
+            row if row == actions => "Push: type its new name, then Enter".into(),
             _ => format!("Push: a copy of {open}, opened"),
         };
         (rows, hint)
     }
 
-    /// A push on the BEATS page. Making a new beat or throwing one away asks first.
+    /// A push on BEAT. Making a new beat or throwing one away asks first.
     fn push_beats(&mut self) {
         let projects = self.projects();
-        let count = projects.len();
+        let actions = BEAT_HEAD + projects.len() - 1;
         let asked = self.beats_ask.take() == Some(self.row);
         match self.row {
-            0 if !asked => {
-                self.beats_ask = Some(0);
+            0 => {
+                self.save();
+                if !self.save_failed {
+                    self.say(format!("{} is saved", self.project.name));
+                }
+            }
+            1 if !asked => {
+                self.beats_ask = Some(1);
                 self.say("New beat? PUSH again. Turn SELECT to keep this one");
             }
-            0 => {
+            1 => {
                 self.choose_project(0);
-                self.say(format!(
-                    "{} is new and empty. SONG, then Beats: rename it",
-                    self.project.name
-                ));
+                self.say(format!("{} is new and empty", self.project.name));
             }
-            row if row < count && projects[row].1 == "open" => {
+            BEAT_EXPORT_ROW => self.open_device_export(),
+            row if row < actions && projects[row - BEAT_HEAD + 1].1 == "open" => {
                 self.say("This beat is already open");
             }
-            row if row < count => self.choose_project(row),
-            row if row == count => {
+            row if row < actions => self.choose_project(row - BEAT_HEAD + 1),
+            row if row == actions => {
                 self.open_project_sheet(true);
                 self.say("Type the new name, then Enter");
             }
-            row if row == count + 1 => self.duplicate_project(),
+            row if row == actions + 1 => self.duplicate_project(),
             _ if !asked => {
                 self.beats_ask = Some(self.row);
                 self.say(format!(
@@ -1993,7 +2085,7 @@ impl App {
         let Some(at) = self.song_add(index) else {
             return;
         };
-        self.row = at;
+        self.row = Self::part_row(at);
         let name = self.project.sequences[index].name.clone();
         self.say(format!(
             "{name} is part {} of {}. Knob 1: how many times",

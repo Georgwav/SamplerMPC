@@ -222,7 +222,7 @@ pub fn help(control: Control) -> &'static str {
                 "MIX: each pad's level (as PAD LEVEL), pan and echo. SHIFT: MASTER FX"
             }
             Key::Open(Screen::Song) => {
-                "SONG: the sequences, in the order they play. SHIFT: save now"
+                "SONG: the sequences, in the order they play. SHIFT: save, new beat, open, export"
             }
             Key::Open(_) => "Opens a screen",
             Key::Undo => "UNDO: takes the last change back, and says what it was",
@@ -256,7 +256,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Auto => "KNOB REC: records your knob moves too. SHIFT: clear them",
             Key::Full => "ALWAYS HARD: every hit at full strength, however you hit",
             Key::Tc => "SNAP: what recorded hits snap to. SHIFT: the beat's swing",
-            Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new, empty one",
+            Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new one, empty or a copy",
             Key::Copy => {
                 "COPY: press a pad to copy the selected pad to it. SHIFT: double the sequence"
             }

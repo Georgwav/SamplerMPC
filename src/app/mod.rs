@@ -22,6 +22,7 @@ pub use tempo::{TypeKey, bpm_words};
 pub use text::{Field, TextKey};
 
 use library::{Splitting, Take};
+use pages::CopyOffer;
 use worker::{Done, Goes, Job, Wake, Worker};
 
 use crate::audio::engine::{Arp, Clip, Command, Kit, KitLayer, KitPad, Remote, Report};
@@ -95,9 +96,10 @@ pub enum Screen {
     Notes,
     /// How a held pad repeats with REPEAT on.
     Repeat,
-    /// Writing the beat out as a file, from the last row of SONG.
+    /// Writing the beat out as a file, from BEAT.
     Export,
-    /// Starting a new beat or opening another, from the last row of SONG.
+    /// BEAT, from SHIFT + SONG (SAVE): it saves, then offers a new beat, another to open and
+    /// export.
     Beats,
 }
 
@@ -359,8 +361,9 @@ pub struct App {
     missing: HashSet<SoundId>,
     /// Words being typed, and what they go into.
     text: Option<(Field, String)>,
-    /// The project sheet, while it is open: whether Move to Trash has been pressed once.
-    project_sheet: Option<bool>,
+    /// The Beat sheet, while it is open, and the key on it pressed once that waits for a
+    /// second press (Move to Trash, New beat).
+    project_sheet: Option<Option<crate::screen::os::ProjectSpot>>,
     /// Sounds whose tempo and key are still being found.
     analysing: HashSet<SoundId>,
     /// The Library: sounds from other projects and the samples folder.
@@ -381,8 +384,13 @@ pub struct App {
     /// What each step of `past` and `future` was, lined up from their ends: undo names it.
     past_what: Vec<&'static str>,
     future_what: Vec<&'static str>,
-    /// A push on BEATS that asks first, on this row: PUSH again does it.
+    /// A push on BEAT that asks first, on this row: PUSH again does it.
     beats_ask: Option<usize>,
+    /// The page BEAT was opened from: BACK goes there.
+    beat_from: Screen,
+    /// A new empty sequence just made with SHIFT + NEXT SEQ: for a moment, a push on SELECT
+    /// makes it a copy of the one it came after instead.
+    copy_offer: Option<CopyOffer>,
     /// The last edit: what, on which pad and sequence, and when. Knob turns join it.
     last_edit: Option<(&'static str, Selection, Instant)>,
     unsaved: Option<Instant>,
@@ -586,6 +594,8 @@ impl App {
             past_what: Vec::new(),
             future_what: Vec::new(),
             beats_ask: None,
+            beat_from: Screen::Home,
+            copy_offer: None,
             last_edit: None,
             unsaved: None,
             save_failed: false,
@@ -1919,6 +1929,10 @@ impl App {
 
     pub fn press(&mut self, key: Key) {
         self.changed = true;
+        // Any other key moves on from the offer to copy a new sequence.
+        if key != Key::Shift {
+            self.copy_offer = None;
+        }
         match (key, self.shift) {
             (Key::Shift, _) => self.shift = !self.shift,
             (Key::Open(Screen::Pad), true) => {
@@ -1930,14 +1944,17 @@ impl App {
                     };
                 });
             }
-            // SHIFT + SONG = SAVE: it saves by itself too, this makes sure and says so.
+            // SHIFT + SONG = SAVE: it saves by itself too, this makes sure and says so, then
+            // shows BEAT: new, open, export. With the touch screen up, its Beat sheet.
             (Key::Open(Screen::Song), true) => {
                 self.save();
+                if self.os.is_some() {
+                    self.open_project_sheet(false);
+                } else {
+                    self.open_beat_page();
+                }
                 if !self.save_failed {
-                    self.say(format!(
-                        "{} is saved. It also saves by itself",
-                        self.project.name
-                    ));
+                    self.say(format!("{} is saved", self.project.name));
                 }
             }
             // With the touch screen up, a page key opens its tab there: the device's own
@@ -1958,10 +1975,8 @@ impl App {
                 } else {
                     screen
                 };
-                self.row = match self.screen {
-                    Screen::Song => self.sequence_row(self.selection.sequence),
-                    _ => 0,
-                };
+                // SONG opens on "Add a part", at its top.
+                self.row = 0;
                 // The Library is looked through again each time Sounds opens.
                 if self.screen == Screen::Sounds {
                     self.fill_shelf();
@@ -2005,12 +2020,20 @@ impl App {
                 self.pick_sequence(next);
             }
             // SHIFT + NEXT SEQ, printed NEW: an empty one, as the touch screen's New.
+            // For a moment a push on SELECT makes it a copy instead: a variation, one push away.
             (Key::Seq, true) => {
+                let from = self.selection.sequence;
                 self.new_sequence(false);
                 self.pick_sequence(self.project.sequences.len() - 1);
+                self.copy_offer = Some(CopyOffer {
+                    made: self.sequence().id,
+                    from: self.project.sequences[from].id,
+                    at: Instant::now(),
+                });
                 self.say(format!(
-                    "{} is new and empty. NEXT SEQ goes round them all",
-                    self.sequence().name
+                    "{} is new and empty. Push SELECT to copy {} instead",
+                    self.sequence().name,
+                    self.project.sequences[from].name
                 ));
             }
             (Key::Copy, true) => self.double(),
@@ -2510,16 +2533,11 @@ impl App {
         } else if self.shift {
             self.shift = false;
         } else if self.screen != Screen::Home {
-            self.screen = if matches!(self.screen, Screen::Export | Screen::Beats) {
-                Screen::Song
-            } else {
-                Screen::Home
-            };
-            // SELECT lands on the sequence that plays, not on the row it had there.
-            self.row = if self.screen == Screen::Song {
-                self.sequence_row(self.selection.sequence)
-            } else {
-                0
+            // EXPORT goes back to BEAT, on its Export row; BEAT to the page it came from.
+            (self.screen, self.row) = match self.screen {
+                Screen::Export => (Screen::Beats, pages::BEAT_EXPORT_ROW),
+                Screen::Beats => (self.beat_from, 0),
+                _ => (Screen::Home, 0),
             };
         } else if self.banner().is_some() {
             self.leave_mode();
@@ -3124,7 +3142,7 @@ mod light_tests {
     }
 
     #[test]
-    fn a_new_beat_starts_from_the_last_row_of_song() {
+    fn a_new_beat_starts_from_the_beat_page_the_last_row_of_song_opens() {
         let mut app = app();
         let was = app.folder.clone();
         app.press(Key::Open(Screen::Song));
@@ -3132,18 +3150,18 @@ mod light_tests {
         app.push_select();
         assert_eq!(app.screen, Screen::Beats);
         let crate::screen::Body::List { rows, at } = app.page().body else {
-            panic!("Beats is a list");
+            panic!("BEAT is a list");
         };
-        assert_eq!(
-            rows[at].1, "open now",
-            "SELECT starts on the beat that is open"
-        );
-        assert_eq!(rows[0].0, "New beat");
+        assert_eq!(at, 0, "SELECT starts on Saved");
+        let names: Vec<_> = rows[1..3].iter().map(|row| row.0.as_str()).collect();
+        assert_eq!(names, ["New beat", "Export"]);
+        assert_eq!(rows[0].1, app.project.name);
+        assert!(rows.iter().any(|row| row.1 == "open now"));
         app.press(Key::Back);
-        assert_eq!(app.screen, Screen::Song);
+        assert_eq!(app.screen, Screen::Song, "BACK goes where BEAT came from");
         app.turn_select(20);
         app.push_select();
-        app.turn_select(-50);
+        app.turn_select(1);
         app.push_select();
         assert_eq!(app.folder, was, "a new beat asks first");
         assert!(app.page().hint.contains("PUSH again"));
@@ -3262,14 +3280,23 @@ mod swarm_tests {
     }
 
     #[test]
-    fn back_from_beats_lands_on_the_playing_sequence() {
+    fn back_from_beat_goes_to_the_page_it_was_opened_from() {
         let mut app = app();
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Shift);
         app.press(Key::Open(Screen::Song));
-        app.screen = Screen::Beats;
-        app.row = 5;
+        assert_eq!(app.screen, Screen::Beats);
+        app.row = 2;
+        app.push_select();
+        assert_eq!(app.screen, Screen::Export);
         app.press(Key::Back);
-        assert_eq!(app.screen, Screen::Song);
-        assert_eq!(app.row, app.sequence_row(app.selection.sequence));
+        assert_eq!(
+            (app.screen, app.row),
+            (Screen::Beats, 2),
+            "EXPORT goes back to BEAT"
+        );
+        app.press(Key::Back);
+        assert_eq!(app.screen, Screen::Steps);
     }
 
     #[test]
@@ -3280,7 +3307,18 @@ mod swarm_tests {
         app.press(Key::Shift);
         app.press(Key::Open(Screen::Song));
         assert_eq!(app.page().saved, "Saved");
-        assert_ne!(app.screen, Screen::Song);
+        assert_eq!(app.screen, Screen::Beats, "SAVE shows BEAT");
+        let page = app.page();
+        assert_eq!(page.hint, format!("{} is saved", app.project.name));
+        let crate::screen::Body::List { rows, .. } = page.body else {
+            panic!("BEAT is a list");
+        };
+        assert_eq!(rows[0], ("Saved".to_owned(), app.project.name.clone()));
+        // With the touch screen up, SAVE opens its Beat sheet instead.
+        app.open_os();
+        app.press(Key::Shift);
+        app.press(Key::Open(Screen::Song));
+        assert!(app.project_sheet.is_some());
     }
 
     #[test]

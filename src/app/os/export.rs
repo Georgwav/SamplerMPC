@@ -22,9 +22,13 @@ pub struct ExportChoice {
     pub depth: Depth,
     /// How many times the sequence plays; a song plays once.
     pub loops: u32,
+    /// Someone chose how many times; until then the device picks a useful length itself.
+    pub loops_picked: bool,
     running: Option<Arc<AtomicU32>>,
     /// The mix written last, and how many files with it.
     done: Option<(PathBuf, usize)>,
+    /// How long the file written last plays, in seconds.
+    seconds: f64,
 }
 
 impl Default for ExportChoice {
@@ -35,8 +39,10 @@ impl Default for ExportChoice {
             pads: false,
             depth: Depth::default(),
             loops: 1,
+            loops_picked: false,
             running: None,
             done: None,
+            seconds: 0.0,
         }
     }
 }
@@ -95,6 +101,7 @@ impl App {
             sound.map_or(label.clone(), |sound| format!("{label} {}", sound.name))
         });
         let progress = Arc::new(AtomicU32::new(0));
+        let seconds = pattern.length as f64 / f64::from(self.rate);
         let export = Export {
             names: names.collect(),
             kit: Arc::clone(&self.kit),
@@ -110,6 +117,7 @@ impl App {
         };
         self.export_choice.running = Some(progress);
         self.export_choice.done = None;
+        self.export_choice.seconds = seconds;
         self.worker.send(Job::Export(export));
         self.say("Exporting");
     }
@@ -118,9 +126,10 @@ impl App {
         self.export_choice.running = None;
         match result {
             Ok((path, files)) => {
+                let file = file_name(&path);
                 let words = match files {
-                    1 => "Exported the mix".to_owned(),
-                    _ => format!("Exported the mix and {} pads", files - 1),
+                    1 => format!("Exported {file}"),
+                    _ => format!("Exported {file} and {} pad files", files - 1),
                 };
                 self.say(words);
                 // Without the sheet open, the Finder shows it, as the menu always did.
@@ -144,10 +153,63 @@ impl App {
         Some(running.load(Ordering::Relaxed) as f32 / 1000.0)
     }
 
-    /// The folder the last export went to, as people read it: "~/Music/SamplerMPC/exports/Beat".
-    pub(in crate::app) fn export_done(&self) -> Option<String> {
+    /// The file written last, how long it plays, and the folder it is in as people read it:
+    /// ("Beat.wav", 16.0, "Music > SamplerMPC > Beat > exports").
+    pub(in crate::app) fn export_done(&self) -> Option<(String, f64, String)> {
         let (path, _) = self.export_choice.done.as_ref()?;
-        Some(crate::platform::short(path.parent()?))
+        let place = place_words(path.parent()?);
+        Some((file_name(path), self.export_choice.seconds, place))
+    }
+
+    /// How many times a loop is written when nobody chose: enough to fill 8 bars, the usual
+    /// phrase. One bar alone is a two-second file; eight are long enough to hear and share.
+    fn useful_loops(&self) -> u32 {
+        const BARS: u32 = 8;
+        const SECONDS: f64 = 16.0;
+        let loops = match self.sequence().length {
+            crate::project::model::Length::Bars(bars) => BARS.div_ceil(bars.max(1)),
+            crate::project::model::Length::Free(seconds) => {
+                (SECONDS / seconds.max(1.0)).ceil() as u32
+            }
+        };
+        // The knob and the touch screen offer 1, 2, 4 and 8.
+        loops.clamp(1, BARS).next_power_of_two()
+    }
+
+    /// A push on BEAT's Export row: the file is written right away, the song if there is one,
+    /// or this sequence often enough to be worth hearing. EXPORT shows it and where it went.
+    pub(in crate::app) fn export_from_device(&mut self) {
+        self.open_device_export();
+        if !self.export_choice.loops_picked {
+            self.export_choice.loops = self.useful_loops();
+        }
+        // With nothing to write, the page says why in its own words. With a muted pad it
+        // waits too: the page says the pad won't be in the file before the file is written.
+        let muted = (self.pads().iter()).any(|pad| pad.mute && !pad.layers.is_empty());
+        if !self.export_about().2 && !muted {
+            self.export();
+        }
+    }
+
+    /// A push on EXPORT: shows the file just written, or writes what the knobs now say.
+    pub(in crate::app) fn push_export(&mut self) {
+        if self.exporting() {
+            return;
+        }
+        let Some((path, _)) = self.export_choice.done.clone() else {
+            return self.export();
+        };
+        if self.reveal {
+            reveal(&path);
+        }
+        let place = path.parent().map(place_words).unwrap_or_default();
+        self.say(format!("{} is in {place}", file_name(&path)));
+    }
+
+    /// A knob on EXPORT was turned: what was written no longer matches, so a push writes again.
+    pub(in crate::app) fn export_changed(&mut self) {
+        self.export_choice.done = None;
+        self.changed = true;
     }
 
     /// Whether there is a song to export, and how long what would be written lasts.
@@ -208,16 +270,16 @@ impl App {
                 .as_ref()
                 .map(|share| share.load(Ordering::Relaxed) as f32 / 1000.0),
             done: choice.done.as_ref().map(|(path, files)| {
-                let folder = path
-                    .parent()
-                    .and_then(|folder| folder.file_name())
-                    .unwrap_or_default()
-                    .to_string_lossy();
+                // "exports", or "exports/Beat" when the pads have files beside the mix.
+                let folder = path.parent().map_or_else(String::new, |folder| {
+                    let inside = folder.strip_prefix(&self.folder).unwrap_or(folder);
+                    inside.to_string_lossy().replace('\\', "/")
+                });
                 let more = match files {
                     1 => String::new(),
                     _ => format!(" and {} pad files", files - 1),
                 };
-                format!("Mix.wav{more}, in exports/{folder}")
+                format!("{}{more}, in {folder}", file_name(path))
             }),
         })
     }
@@ -239,7 +301,10 @@ impl App {
             ExportSpot::Depth(depth) if !busy => {
                 choice.depth = Depth::ALL.get(depth).copied().unwrap_or_default();
             }
-            ExportSpot::Loops(loops) if !busy => choice.loops = loops,
+            ExportSpot::Loops(loops) if !busy => {
+                choice.loops = loops;
+                choice.loops_picked = true;
+            }
             ExportSpot::Go if !busy => {
                 // Another export: the last one's result makes room.
                 self.export();
@@ -259,6 +324,19 @@ impl App {
 /// Shows a file in the Finder.
 fn reveal(path: &std::path::Path) {
     crate::platform::reveal(path);
+}
+
+/// "Beat.wav": the name a person looks for.
+fn file_name(path: &std::path::Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// A folder as a person walks to it: "Music > SamplerMPC > Beat > exports".
+fn place_words(folder: &std::path::Path) -> String {
+    let short = crate::platform::short(folder).replace('\\', "/");
+    let steps = short.split('/').filter(|step| !matches!(*step, "" | "~"));
+    steps.collect::<Vec<_>>().join(" > ")
 }
 
 #[cfg(test)]
@@ -293,10 +371,20 @@ mod tests {
         assert_eq!(app.export_choice.loops, 4);
     }
 
-    #[test]
-    fn the_device_exports_from_save() {
-        let mut app = app();
-        // One hit on the first step, put in on the device.
+    /// Runs the app until the export is written.
+    fn written(app: &mut App) {
+        for _ in 0..1000 {
+            app.tick();
+            if !app.exporting() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the export did not finish");
+    }
+
+    /// One hit on the first step, then SHIFT + SONG and SELECT turned to Export.
+    fn on_the_export_row(app: &mut App) {
         app.press(Key::Open(Screen::Steps));
         app.push_select();
         app.press(Key::Shift);
@@ -305,28 +393,115 @@ mod tests {
         let crate::screen::Body::List { rows, at } = app.page().body else {
             panic!("BEAT is a list");
         };
-        assert_eq!(rows[at].0, "Export");
+        assert_eq!(rows[at].0, "Export a sound file");
+    }
+
+    fn words(app: &mut App) -> (String, String) {
+        match app.page().body {
+            crate::screen::Body::Words { big, small } => (big, small),
+            _ => panic!("EXPORT speaks in words"),
+        }
+    }
+
+    #[test]
+    fn one_push_on_beat_writes_a_file_named_after_the_beat() {
+        let mut app = app();
+        on_the_export_row(&mut app);
+        let name = app.project.name.clone();
+        assert!(app.page().hint.contains(&format!("{name}.wav")));
+        // One push: it is on EXPORT and already writing, eight times round the one bar.
         app.push_select();
         assert_eq!(app.screen, Screen::Export);
-        let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
-        assert_eq!(names, ["What", "Files", "Times"]);
-        app.set_dial(2, 1.0);
-        assert_eq!(app.export_choice.loops, 8);
-        app.set_dial(2, 0.0);
-        app.push_select();
         assert!(app.exporting());
-        for _ in 0..1000 {
-            app.tick();
-            if !app.exporting() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let done = app.export_done().expect("it says where it went");
-        assert!(done.contains("exports"), "{done}");
-        assert_eq!(app.page().title, "EXPORT");
+        assert_eq!(app.export_choice.loops, 8);
+        written(&mut app);
+        let (file, seconds, place) = app.export_done().expect("it says what it wrote");
+        assert_eq!(file, format!("{name}.wav"));
+        assert!(app.folder.join("exports").join(&file).is_file());
+        // A bar at 120 is two seconds: eight of them are sixteen.
+        assert!((seconds - 16.0).abs() < 0.01, "{seconds}");
+        assert!(
+            place.ends_with("> exports") && !place.contains('/'),
+            "{place}"
+        );
+        let (big, small) = words(&mut app);
+        assert_eq!(big, format!("{name}.wav · 0:16"));
+        assert_eq!(small, format!("It is in {place}"));
+        assert!(app.page().hint.starts_with("Exported") || app.page().hint.starts_with("Push"));
         // BACK returns to BEAT, not all the way home.
         app.press(Key::Back);
         assert_eq!(app.screen, Screen::Beats);
+    }
+
+    #[test]
+    fn a_push_shows_the_file_and_a_knob_makes_the_push_write_again() {
+        let mut app = app();
+        on_the_export_row(&mut app);
+        app.push_select();
+        written(&mut app);
+        let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
+        assert_eq!(names, ["Write", "Pad files", "Length"]);
+        assert_eq!(app.dials()[2].value, "0:16");
+        // Written: a push says where the file is and writes nothing more.
+        app.push_select();
+        assert!(!app.exporting());
+        assert!(app.page().hint.contains("is in"), "{}", app.page().hint);
+        // The third knob is the length, in minutes and seconds as it turns.
+        app.set_dial(2, 0.0);
+        assert_eq!(app.export_choice.loops, 1);
+        assert_eq!(app.dials()[2].value, "0:02");
+        assert!(app.export_done().is_none());
+        assert!(words(&mut app).0.ends_with("0:02"));
+        app.message = None;
+        assert!(app.page().hint.starts_with("Push SELECT: write it"));
+        app.push_select();
+        assert!(app.exporting());
+        written(&mut app);
+        // The second file stands beside the first, and the chosen length is kept next time.
+        let (file, seconds, _) = app.export_done().unwrap();
+        assert_eq!(file, format!("{} 2.wav", app.project.name));
+        assert!((seconds - 2.0).abs() < 0.01);
+        app.press(Key::Back);
+        app.push_select();
+        assert_eq!(
+            app.export_choice.loops, 1,
+            "a chosen length is not picked again"
+        );
+        written(&mut app);
+    }
+
+    #[test]
+    fn a_loop_is_written_until_it_fills_eight_bars() {
+        let mut app = app();
+        let loops = |app: &mut App, bars| {
+            app.set_bars(bars);
+            app.useful_loops()
+        };
+        assert_eq!(loops(&mut app, 1), 8);
+        assert_eq!(loops(&mut app, 2), 4);
+        assert_eq!(loops(&mut app, 4), 2);
+        assert_eq!(loops(&mut app, 8), 1);
+        assert_eq!(loops(&mut app, 16), 1);
+    }
+
+    #[test]
+    fn export_with_nothing_to_write_says_why_and_writes_nothing() {
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Open(Screen::Song));
+        app.turn_select(2);
+        app.push_select();
+        assert_eq!(app.screen, Screen::Export);
+        assert!(!app.exporting());
+        let (big, small) = words(&mut app);
+        assert_eq!(big, "Nothing to export");
+        assert!(small.starts_with("No hits yet"), "{small}");
+        assert!(!app.folder.join("exports").exists());
+    }
+
+    #[test]
+    fn a_folder_is_said_as_the_steps_to_walk_there() {
+        let folder = crate::platform::home().join("Music/SamplerMPC/Beat/exports");
+        assert_eq!(place_words(&folder), "Music > SamplerMPC > Beat > exports");
     }
 }

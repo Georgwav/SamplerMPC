@@ -625,6 +625,9 @@ impl Engine {
     }
 
     fn touch(&mut self, output: &mut [Frame]) {
+        if self.touches.is_empty() {
+            return;
+        }
         let mut index = 0;
         while index < self.touches.len() {
             let (clip, at) = &mut self.touches[index];
@@ -638,6 +641,10 @@ impl Engine {
                 let (clip, _) = self.touches.remove(index);
                 self.discard(Trash::Clip(clip));
             }
+        }
+        // Over music already at full level a click must not break up.
+        for out in output.iter_mut() {
+            *out = [soft_clip(out[0]), soft_clip(out[1])];
         }
     }
 

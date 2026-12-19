@@ -163,7 +163,7 @@ impl App {
         self.start_placing(Placing::Sound(id));
         let name = self.project.sounds[&id].name.clone();
         self.say(if take {
-            format!("{name}: press a pad to keep it. BACK throws it away")
+            format!("{name}: press a pad to keep it. < throws it away")
         } else {
             format!("{name} is in SOUNDS. Press a pad for it")
         });
@@ -178,12 +178,12 @@ impl App {
     /// The banner's second line while a sound waits for its pad.
     pub(super) fn placing_leave(&self) -> &'static str {
         match self.placing.as_ref().and_then(|one| self.fresh_for(one)) {
-            Some(fresh) if fresh.take => "Blinking pads are empty. BACK: throw the take away",
-            Some(_) => "Blinking pads are empty. BACK: it stays in SOUNDS",
+            Some(fresh) if fresh.take => "Blinking pads are empty. <: throw the take away",
+            Some(_) => "Blinking pads are empty. <: it stays in SOUNDS",
             None if matches!(self.placing, Some(Placing::Sound(_))) => {
-                "Blinking pads are empty; on a used pad it takes the sound's place. BACK: cancel"
+                "Blinking pads are empty; on a used pad it takes the sound's place. <: cancel"
             }
-            None => "Blinking pads are empty. BACK: cancel",
+            None => "Blinking pads are empty. <: cancel",
         }
     }
 
@@ -313,7 +313,7 @@ impl App {
         self.pending.removing = Some((id, Instant::now()));
         let name = self.project.sounds.get(&id).map_or("It", |one| &one.name);
         self.say(format!(
-            "{name} is on {}. Push again to take it off them too. BACK keeps it",
+            "{name} is on {}. Push again to take it off them too. < keeps it",
             pads.join(", ")
         ));
     }
@@ -418,6 +418,7 @@ impl App {
             let project = store::load(&folder).ok()?;
             Some((folder, project))
         });
+        let made = next.is_none();
         let (folder, project) = next.unwrap_or_else(|| {
             let folder = store::free_name(&self.home, "Beat", "");
             let project = fresh(&folder);
@@ -426,10 +427,15 @@ impl App {
         // So opening the next one saves nothing back into the thrown-away folder.
         (self.folder, self.project) = (folder.clone(), project.clone());
         self.open_project(folder, project);
+        // The last beat thrown away leaves a new one with the starter kit, not the same beat.
+        let open = if made {
+            "A new, empty beat is open".into()
+        } else {
+            format!("{} is open", self.project.name)
+        };
         self.say(format!(
-            "{name} is in the {}. {} is open",
-            crate::platform::TRASH,
-            self.project.name
+            "{name} is in the {}. {open}",
+            crate::platform::TRASH
         ));
     }
 
@@ -969,12 +975,12 @@ impl App {
         Some(if take.started {
             (
                 format!("Sampling: {:.1} s", take.seconds()),
-                "STOP, BACK or REC on SAMPLE: stop, then press a pad for it".to_owned(),
+                "STOP, < or RECORD on SAMPLE: stop, then press a pad for it".to_owned(),
             )
         } else {
             (
                 "Sampling: listening".to_owned(),
-                "It starts with the first sound. BACK or STOP: cancel".to_owned(),
+                "It starts with the first sound. < or STOP: cancel".to_owned(),
             )
         })
     }

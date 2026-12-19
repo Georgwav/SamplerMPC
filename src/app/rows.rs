@@ -550,6 +550,9 @@ impl App {
         if self.row == 2 {
             if index == 0 {
                 self.set_echo_time(choice(share, ECHO_TIMES.len()) as u8);
+            } else {
+                // The other two knobs have no name on this row, so no value to pop up.
+                self.popup = None;
             }
             return;
         }

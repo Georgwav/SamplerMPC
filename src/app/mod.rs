@@ -74,6 +74,8 @@ const STEPWISE: &[&str] = &[
     "tracks",
 ];
 const MESSAGE: Duration = Duration::from_secs(4);
+/// How long the sequence's number stays lit after NEXT SEQ.
+const FLASH: Duration = Duration::from_millis(900);
 /// How long a knob you let go of stays yours before recorded moves take it back.
 const HOLD: Duration = Duration::from_millis(400);
 const KNOBS: [&str; 3] = ["Filter", "Echo", "Crunch"];
@@ -407,6 +409,8 @@ pub struct App {
     /// A new empty sequence just made with SHIFT + NEXT SEQ: for a moment, a push on SELECT
     /// makes it a copy of the one it came after instead.
     copy_offer: Option<CopyOffer>,
+    /// When NEXT SEQ last changed the sequence: its number on the screen lights up a moment.
+    sequence_flash: Option<Instant>,
     /// The last edit: what, on which pad and sequence, and when. Knob turns join it.
     last_edit: Option<(&'static str, Selection, Instant)>,
     unsaved: Option<Instant>,
@@ -624,6 +628,7 @@ impl App {
             beats_ask: None,
             beat_from: Screen::Home,
             copy_offer: None,
+            sequence_flash: None,
             last_edit: None,
             unsaved: None,
             save_failed: false,
@@ -809,11 +814,13 @@ impl App {
         let message = self.message.as_ref().map(|(_, since)| *since + MESSAGE);
         let pass = self.record_pass.map(|(_, end)| end);
         let popup = self.popup.map(|(_, since)| since + pages::POPUP);
+        let flash = self.sequence_flash.map(|since| since + FLASH);
         self.unsaved
             .map(|since| since + SAVE_AFTER)
             .into_iter()
             .chain(message)
             .chain(popup)
+            .chain(flash)
             .chain(pass)
             .min()
     }
@@ -1311,6 +1318,13 @@ impl App {
             .is_some_and(|(_, since)| since.elapsed() >= pages::POPUP)
         {
             self.popup = None;
+            self.changed = true;
+        }
+        if self
+            .sequence_flash
+            .is_some_and(|since| since.elapsed() >= FLASH)
+        {
+            self.sequence_flash = None;
             self.changed = true;
         }
         if self
@@ -1834,6 +1848,7 @@ impl App {
 
     /// Makes another sequence the one that plays and is edited.
     fn pick_sequence(&mut self, index: usize) {
+        self.sequence_flash = Some(Instant::now());
         self.selection.sequence = index;
         self.selection.track = 0;
         if self.screen == Screen::Song {
@@ -2105,8 +2120,12 @@ impl App {
                 } else {
                     screen
                 };
-                // SONG opens on "Add a part", at its top.
-                self.row = 0;
+                // SONG opens on the row that adds the sequence the pads play.
+                self.row = if self.screen == Screen::Song {
+                    self.sequence_row(self.selection.sequence)
+                } else {
+                    0
+                };
                 // The Library is looked through again each time Sounds opens.
                 if self.screen == Screen::Sounds {
                     self.fill_shelf();

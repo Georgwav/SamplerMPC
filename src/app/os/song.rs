@@ -45,8 +45,9 @@ impl App {
         } else {
             let time = whole.round() as u32;
             format!(
-                "{} parts, {bars} bars, {}:{:02}",
-                parts.len(),
+                "{}, {}, {}:{:02}",
+                plural(parts.len(), "part"),
+                plural(bars as usize, "bar"),
                 time / 60,
                 time % 60
             )
@@ -136,7 +137,9 @@ impl App {
             }
             Spot::SongRemove if count > 0 => self.song_remove(at),
             Spot::SongAdd(index) => {
-                self.song_add(index);
+                if self.song_add(index).is_some() {
+                    self.say(format!("Song: {}", self.song_numbers()));
+                }
             }
             _ => return false,
         }
@@ -222,6 +225,14 @@ impl App {
     }
 }
 
+/// "1 part", "2 parts".
+fn plural(count: usize, one: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {one}s"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{app, find_on, middle};
@@ -294,6 +305,37 @@ mod tests {
         app.undo(true);
         app.undo(true);
         assert_eq!(app.project.sequences.len(), 1);
+    }
+
+    #[test]
+    fn the_add_keys_stay_put_so_a_second_tap_adds_again() {
+        let mut app = app();
+        app.new_sequence(false);
+        let before = find_on(&mut app, Tab::Song, |spot| *spot == Spot::SongAdd(1));
+        press(&mut app, Spot::SongAdd(1));
+        let after = find_on(&mut app, Tab::Song, |spot| *spot == Spot::SongAdd(1));
+        assert_eq!(before.rect, after.rect);
+        app.os_press(after, middle(after));
+        assert_eq!(order(&app), [(1, 1), (1, 1)]);
+        assert_eq!(app.os_view().hint, "Song: 2 2");
+    }
+
+    #[test]
+    fn one_part_of_one_bar_is_said_without_an_s() {
+        let mut app = app();
+        press(&mut app, Spot::SongAdd(0));
+        let length = app.os_song().length;
+        assert!(length.starts_with("1 part, 1 bar, "), "{length}");
+    }
+
+    #[test]
+    fn a_new_sequence_on_the_song_tab_says_how_to_add_it() {
+        let mut app = app();
+        press(&mut app, Spot::NewSequence);
+        assert_eq!(
+            app.os_view().hint,
+            "Sequence 2 is made. Tap + Sequence 2 to add it to the song"
+        );
     }
 
     #[test]

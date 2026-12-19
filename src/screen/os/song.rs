@@ -57,14 +57,13 @@ pub(super) fn song_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         (h * 0.26).clamp(90.0, 150.0),
     ];
     parts(ui, song, row);
-    let mut top = row[1] + row[3] + 14.0;
-    // The chosen part's keys, and no gap where they would be when none is chosen.
+    let top = row[1] + row[3] + 14.0;
+    // The chosen part's keys. Their room is kept when none is chosen, so the keys that add
+    // a sequence never move under a second tap.
     if let Some(at) = song.at.filter(|at| *at < song.parts.len()) {
         part_keys(ui, song, at, [x, top, w]);
-        top += 18.0 + KEY_H.medium + 22.0;
-    } else {
-        top += 10.0;
     }
+    let top = top + 18.0 + KEY_H.medium + 22.0;
     add_keys(ui, song, [x, top, w, y + h - top]);
 }
 

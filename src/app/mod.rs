@@ -15,6 +15,8 @@ mod knob_unit_tests;
 mod rows;
 mod tempo;
 mod text;
+#[cfg(test)]
+mod wording_tests;
 pub mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -191,6 +193,8 @@ pub(crate) fn rate_words(repeat: usize) -> String {
         .replace(" triplet", "T")
 }
 
+/// A sound shorter than this, in seconds, with no tempo found in it is a single hit to MATCH.
+const SINGLE_HIT: f32 = 2.0;
 /// REPEAT comes on at 1/16 the first time.
 const KEY_REPEAT: usize = 3;
 /// What the grid's cells and recorded hits snap to, coarse to fine, as the Grid tab
@@ -1165,7 +1169,42 @@ impl App {
         self.clamp_row();
         self.unsaved = Some(Instant::now());
         let done = if back { "Undone" } else { "Redone" };
-        self.say(format!("{done}: {}{place}", undo_words(what)));
+        // A step says which one, and how it is now, when only one changed.
+        let words = (what == "step")
+            .then(|| self.undone_step(&old_sequences))
+            .flatten()
+            .unwrap_or_else(|| undo_words(what).into());
+        self.say(format!("{done}: {words}{place}"));
+    }
+
+    /// UNDO's words for one step put on or taken off: whose, which, and how it is now.
+    fn undone_step(&self, old: &[Sequence]) -> Option<String> {
+        let (new, old) = (self.project.sequences.iter().zip(old)).find(|(new, old)| new != old)?;
+        let mut changed = Vec::new();
+        for (now, was) in new.tracks.iter().zip(&old.tracks) {
+            let (now, was) = (&now.events, &was.events);
+            changed.extend(
+                now.iter()
+                    .filter(|one| !was.contains(one))
+                    .map(|one| (one, true)),
+            );
+            changed.extend(
+                was.iter()
+                    .filter(|one| !now.contains(one))
+                    .map(|one| (one, false)),
+            );
+        }
+        let [(event, on)] = changed[..] else {
+            return None;
+        };
+        let pad = usize::from(event.pad);
+        let name = (self.pads().get(pad))
+            .and_then(|pad| pad.layers.first())
+            .and_then(|layer| self.project.sounds.get(&layer.sound))
+            .map_or_else(|| Self::label_of(pad), |sound| sound.name.clone());
+        let step = event.tick / (PPQ / 4) % 16 + 1;
+        let now = if on { "on" } else { "off" };
+        Some(format!("{name} step {step} is {now} again"))
     }
 
     /// Whether the work is kept, in a word: it saves by itself, and every screen says so.
@@ -2533,11 +2572,12 @@ impl App {
             (Key::Bank, shift) => self.show_bank(self.bank + if shift { 7 } else { 1 }),
             // The first press of SNAP only shows it; presses while it shows change it.
             (Key::Tc, false) => {
-                if self.snap_showing() {
+                let shown = self.snap_showing();
+                if shown {
                     let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
                     self.grid = TIMINGS[(now.unwrap_or(0) + 1) % TIMINGS.len()].1;
                 }
-                self.show_snap();
+                self.show_snap(!shown);
             }
             // SHIFT + SNAP, printed SWING: TEMPO with SELECT on Swing; again, back on tempo.
             (Key::Tc, true) => {
@@ -2824,7 +2864,7 @@ impl App {
             (Key::Record, _) => self.live_from_steps(Self::press_record),
             (Key::Overdub, _) => self.live_from_steps(Self::press_overdub),
             (Key::Stop, _) => self.stop(),
-            (Key::Play, true) => self.preview(),
+            (Key::Play, true) => self.preview_key(),
             (Key::Play, false) if self.playing() => self.stop(),
             (Key::Play, false) if self.recording == Recording::Armed => self.count_in(),
             (Key::Play, false) => {
@@ -3376,6 +3416,32 @@ impl App {
         self.send_pattern();
     }
 
+    /// PREVIEW (SHIFT + PLAY) says what is heard: the row under SELECT on SOUNDS, else the pad.
+    fn preview_key(&mut self) {
+        if self.screen == Screen::Sounds && self.row > 0 {
+            let count = self.project.sounds.len();
+            let name = if self.row <= count {
+                (self.project.sounds.values().rev().nth(self.row - 1)).map(|one| one.name.clone())
+            } else {
+                (self.shelf.sounds.get(self.row - count - 1)).map(|one| one.name.clone())
+            };
+            self.hear_row();
+            if let Some(name) = name {
+                self.say(format!("Preview: {name}. STOP ends it"));
+            }
+            return;
+        }
+        let pad = self.pad_name();
+        if self.selection.sound_of(&self.project).is_none() {
+            self.say(format!(
+                "Nothing on {pad} to preview. SOUNDS puts a sound on it"
+            ));
+            return;
+        }
+        self.preview();
+        self.say(format!("Preview: {} ({pad}). STOP ends it", self.name()));
+    }
+
     fn preview(&mut self) {
         let clip = self
             .last
@@ -3422,7 +3488,7 @@ impl App {
     }
 
     /// Says what SNAP is set to, and what pressing it again or pushing SELECT does.
-    fn show_snap(&mut self) {
+    fn show_snap(&mut self, first: bool) {
         // The last timing leaves hits as played: snap is off.
         let words = |grid: u32| {
             TIMINGS
@@ -3451,6 +3517,16 @@ impl App {
                 "Snap {now}. SNAP again: {}. SHIFT + push: snap every pad",
                 words(next)
             ),
+            // The first press says how the key works: it steps through sizes, then off.
+            (true, ..) if first => format!(
+                "Snap {now}: recorded hits land on the grid. SNAP again: next size, then off"
+            ),
+            (false, ..) if first => {
+                format!("Snap off: hits stay as played. SNAP again: {}", words(next))
+            }
+            _ if now.ends_with("triplet") => {
+                format!("Snap {now}s (swingy 3s). SNAP again: {}", words(next))
+            }
             _ => format!("Snap {now}. SNAP again: {}", words(next)),
         });
         self.snap_shown = self.message.as_ref().map(|(_, since)| *since);
@@ -3467,15 +3543,32 @@ impl App {
 
     /// Fits the selected sound to the sequence's tempo.
     fn match_tempo(&mut self) {
-        let Some(bpm) = self
-            .selection
-            .sound_of(&self.project)
-            .and_then(|sound| sound.bpm)
-        else {
-            self.say("No tempo found in it. Set its speed with SOUND SPEED");
+        let tempo = self.sequence().tempo;
+        let Some(sound) = self.selection.sound_of(&self.project) else {
+            self.say(format!(
+                "Nothing on {} to match. MATCH fits a loop to {} BPM",
+                self.pad_name(),
+                bpm_words(tempo)
+            ));
             return;
         };
-        let tempo = self.sequence().tempo;
+        let Some(bpm) = sound.bpm else {
+            // What MATCH is for, and why this sound gets nothing from it.
+            let name = sound.name.clone();
+            let layer = (self.pad()).and_then(|pad| pad.layers.get(self.selection.layer));
+            let seconds = layer
+                .and_then(|layer| self.audio.get(&layer.sound))
+                .map(|audio| audio.frames.len() as f32 / audio.rate.max(1) as f32);
+            self.say(if seconds.is_none_or(|seconds| seconds < SINGLE_HIT) {
+                format!(
+                    "{name} is a single hit: nothing to match. MATCH fits a loop to {} BPM",
+                    bpm_words(tempo)
+                )
+            } else {
+                format!("No tempo found in {name}. Set its speed with SOUND SPEED")
+            });
+            return;
+        };
         let speed = crate::media::tempo::fit_speed(bpm, tempo);
         self.edit_layer("speed", |layer| layer.speed = speed);
         // The sound changes, not the tempo: say which, and by how much.
@@ -3855,7 +3948,9 @@ fn undo_words(what: &'static str) -> &'static str {
         "delete sequence" => "sequence deleted",
         "erase" => "erase",
         "copy" => "pad copy",
-        "step" | "step value" => "step",
+        "step" => "a step",
+        "step value" => "a step's values",
+        "double" => "bar copy",
         "paint" => "hits on the grid",
         "hits" => "layers by strength",
         "echo" => "echo",
@@ -4184,9 +4279,15 @@ mod light_tests {
         app.grid = TIMINGS[1].1;
         app.press(Key::Tc);
         assert_eq!(app.grid, TIMINGS[1].1, "the first press only shows it");
-        assert_eq!(app.page().hint, "Snap 1/16. SNAP again: 1/16 triplet");
+        assert_eq!(
+            app.page().hint,
+            "Snap 1/16: recorded hits land on the grid. SNAP again: next size, then off"
+        );
         app.press(Key::Tc);
-        assert_eq!(app.page().hint, "Snap 1/16 triplet. SNAP again: 1/32");
+        assert_eq!(
+            app.page().hint,
+            "Snap 1/16 triplets (swingy 3s). SNAP again: 1/32"
+        );
         app.press(Key::Tc);
         app.press(Key::Tc);
         assert_eq!(app.page().hint, "Snap off. SNAP again: 1/8");

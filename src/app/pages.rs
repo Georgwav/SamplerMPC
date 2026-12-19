@@ -1946,7 +1946,7 @@ impl App {
     }
 
     /// Plays the sound under SELECT on the Sounds page, without putting it anywhere.
-    fn hear_row(&mut self) {
+    pub(super) fn hear_row(&mut self) {
         // ERASE asked about another sound: turning away keeps it.
         self.pending.removing = None;
         let count = self.project.sounds.len();
@@ -2237,12 +2237,12 @@ impl App {
         let next = format!("Sequence {}", self.project.sequences.len() + 1);
         let hint = match self.song_row() {
             SongRow::Sequence(index) if self.project.song.is_empty() => format!(
-                "Push: {} starts the song. ERASE + push: delete it",
-                self.project.sequences[index].name
+                "Push: {name} starts the song. ERASE + push: delete {name}",
+                name = self.project.sequences[index].name
             ),
             SongRow::Sequence(index) => format!(
-                "Push: {} goes at the end. ERASE + push: delete it",
-                self.project.sequences[index].name
+                "Push: {name} goes at the end. ERASE + push: delete {name}",
+                name = self.project.sequences[index].name
             ),
             SongRow::Part(_) => {
                 "Knobs: repeats, place, sequence. Push: the pads edit it. ERASE + push: out"
@@ -2438,7 +2438,11 @@ impl App {
         // After the last part, whichever part was chosen before.
         self.song_at = self.project.song.len();
         if self.song_add(index).is_some() {
-            self.say(format!("Song: {}", self.song_numbers()));
+            self.say(format!(
+                "{} added as part {}. PLAY plays the song",
+                self.project.sequences[index].name,
+                self.project.song.len()
+            ));
         }
     }
 

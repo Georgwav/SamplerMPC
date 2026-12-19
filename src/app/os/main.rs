@@ -85,6 +85,6 @@ impl App {
         });
         self.show_sequence(next);
         self.send_pattern();
-        self.say(format!("{name} is deleted. UNDO brings it back"));
+        self.say(format!("{name} is deleted. Undo brings it back"));
     }
 }

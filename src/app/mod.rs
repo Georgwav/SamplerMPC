@@ -369,6 +369,8 @@ pub struct App {
     copy_from: usize,
     /// Waiting for a press on the pad a sound or a chop's parts should go on.
     placing: Option<placing::Placing>,
+    /// The touch screen's tab a sound being placed came from, to go back to once it is on a pad.
+    placing_tab: Option<crate::screen::os::Tab>,
     chords: usize,
     remote: Option<Remote>,
     rate: u32,
@@ -414,6 +416,9 @@ pub struct App {
     /// ERASE is down: whether a pad was pressed while it was. Then letting it go ends erasing,
     /// as an MPC's held ERASE does; a press and let go alone keeps it on until pressed again.
     erase_key: Option<bool>,
+    /// REPEAT is down, having turned repeat on: whether a pad was pressed while it was. Held
+    /// and played, letting it go turns repeat off again; a press and let go alone keeps it on.
+    repeat_key: Option<bool>,
     /// When NEXT SEQ last changed the sequence: its number on the screen lights up a moment.
     sequence_flash: Option<Instant>,
     /// When SELECT was last turned: STEPS follows the playing bar only once it is left alone.
@@ -524,7 +529,9 @@ pub struct App {
     os_from: f64,
     /// The touch screen's tempo minus or plus, held: which way, since when, steps made.
     tempo_held: Option<(i32, Instant, u32)>,
-    os_paint: Option<bool>,
+    /// A drag painting the Grid: whether it adds hits or takes them away, and the last cell
+    /// (row, step) it went over.
+    os_paint: Option<(bool, (usize, usize))>,
     /// A note of the piano roll being drawn longer: where it starts and its pitch.
     os_stretch: Option<(u32, i8)>,
     /// A Mixer pan or To echo held: its value and where the pointer was when it went down,
@@ -630,6 +637,7 @@ impl App {
             solo: Default::default(),
             soloing: false,
             placing: None,
+            placing_tab: None,
             copy: false,
             copy_from: 0,
             chords: 0,
@@ -659,6 +667,7 @@ impl App {
             beat_from: Screen::Home,
             copy_offer: None,
             erase_key: None,
+            repeat_key: None,
             sequence_flash: None,
             select_turned: None,
             last_edit: None,
@@ -1697,12 +1706,18 @@ impl App {
         {
             *used = true;
         }
+        if self.repeat.is_some()
+            && let Some(used) = &mut self.repeat_key
+        {
+            *used = true;
+        }
         let index = self.bank * PADS_PER_BANK + pad;
         self.changed = true;
         match self.pad_role() {
             PadRole::Place => {
                 if let Some(placing) = self.placing.take() {
                     self.put(placing, index);
+                    self.back_from_placing();
                 }
             }
             // SOUNDS: the pad pressed takes the sound turned to, in place of what was there.
@@ -2292,13 +2307,34 @@ impl App {
     /// A device key let go. Only ERASE cares: held while pads were pressed, it was a hold, and
     /// letting go ends it.
     pub fn let_go(&mut self, key: Key) {
-        if key != Key::Erase {
-            return;
+        match key {
+            Key::Erase => {
+                if self.erase_key.take() == Some(true) && self.erase {
+                    self.changed = true;
+                    self.mode_off(placing::Takes::Erase);
+                }
+            }
+            // Held while pads were played, REPEAT works like an MPC's NOTE REPEAT: only while
+            // it is down. LATCH (SHIFT + REPEAT) keeps it on.
+            Key::Repeat
+                if self.repeat_key.take() == Some(true) && self.repeat.is_some() && !self.latch =>
+            {
+                self.changed = true;
+                self.repeat_off();
+            }
+            _ => {}
         }
-        if self.erase_key.take() == Some(true) && self.erase {
-            self.changed = true;
-            self.mode_off(placing::Takes::Erase);
+    }
+
+    /// Repeat goes off, its speed kept for next time, and its page goes back.
+    fn repeat_off(&mut self) {
+        if let Some(repeat) = self.repeat.take() {
+            self.kept_repeat = repeat;
         }
+        self.set_latch(false);
+        self.leave(Screen::Repeat);
+        self.say("Repeat is off");
+        self.send_pattern();
     }
 
     pub fn press(&mut self, key: Key) {
@@ -2529,13 +2565,11 @@ impl App {
             }
             (Key::Repeat, false) => {
                 // On, it opens its page so its speed is a knob; off, it goes back.
-                if let Some(repeat) = self.repeat {
-                    self.kept_repeat = repeat;
-                    self.repeat = None;
-                    self.set_latch(false);
-                    self.leave(Screen::Repeat);
-                    self.say("Repeat is off");
+                if self.repeat.is_some() {
+                    self.repeat_key = None;
+                    self.repeat_off();
                 } else {
+                    self.repeat_key = Some(false);
                     self.repeat = Some(self.kept_repeat);
                     self.open_own(Screen::Repeat);
                     self.say(match self.scale {
@@ -2548,8 +2582,8 @@ impl App {
                             REPEATS[self.kept_repeat].0
                         ),
                     });
+                    self.send_pattern();
                 }
-                self.send_pattern();
             }
             // SHIFT + SOFT TO HARD: what the 16 levels change, in turn, and they come on.
             (Key::Levels, true) => {
@@ -3151,16 +3185,18 @@ impl App {
     /// put something on are left from any page; NOTES, 16 LEVELS, FX PADS, solos and a latch
     /// are left at HOME, so leaving a page never turns them off by surprise.
     fn back(&mut self) {
-        let edit = matches!(
-            self.pad_role(),
+        let edit = match self.pad_role() {
             PadRole::Place
-                | PadRole::Copy { .. }
-                | PadRole::Solo
-                | PadRole::Mute
-                | PadRole::Clear
-                | PadRole::EraseStep
-                | PadRole::Erase
-        );
+            | PadRole::Copy { .. }
+            | PadRole::Solo
+            | PadRole::Mute
+            | PadRole::Clear
+            | PadRole::EraseStep
+            | PadRole::Erase => true,
+            // Not while a pad holds the effects: then BACK is for the page.
+            PadRole::Fx => self.xy_held.is_empty(),
+            _ => false,
+        };
         if self.take.is_some() {
             // A take is a mode too: BACK ends it, what was heard then waits for its pad.
             self.end_take();
@@ -3932,6 +3968,16 @@ mod light_tests {
     }
 
     #[test]
+    fn back_leaves_fx_pads_like_every_other_pad_mode() {
+        let mut app = app();
+        app.press(Key::Fx);
+        assert!(app.xy);
+        app.press(Key::Back);
+        assert!(!app.xy);
+        assert_eq!(app.page().hint, "The pads play again");
+    }
+
+    #[test]
     fn snap_shows_first_then_says_what_the_next_press_gives() {
         let mut app = app();
         app.grid = TIMINGS[1].1;
@@ -3947,6 +3993,17 @@ mod light_tests {
         app.say("Something else");
         app.press(Key::Tc);
         assert_eq!(app.grid, 0);
+    }
+
+    #[test]
+    fn the_tempo_knob_turns_slower_than_the_others() {
+        let mut app = app();
+        app.set_shift(true);
+        assert_eq!(app.dials()[0].name, "Tempo");
+        assert!(app.dial_reach(0) < 0.5);
+        assert_eq!(app.dial_reach(1), 1.0, "swing turns as usual");
+        app.set_shift(false);
+        assert_eq!(app.dial_reach(0), 1.0);
     }
 
     #[test]

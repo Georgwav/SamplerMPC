@@ -77,6 +77,11 @@ impl App {
             }
             _ => "Press the pad to put it on. Lit pads are empty".to_owned(),
         };
+        // A sound brought in on another tab goes back there once it is on a pad, to work on it.
+        self.placing_tab = match (&placing, self.os) {
+            (Placing::Sound(_), Some(tab)) if tab != Tab::Main => Some(tab),
+            _ => None,
+        };
         self.placing = Some(placing);
         if self.os.is_some() {
             self.os = Some(Tab::Main);
@@ -87,12 +92,23 @@ impl App {
 
     pub(super) fn cancel_placing(&mut self) {
         if self.leave_fresh() {
+            self.back_from_placing();
             return;
         }
         if self.placing.take().is_some() {
             self.say("Nothing was put on a pad");
+            self.back_from_placing();
         }
         self.changed = true;
+    }
+
+    /// The touch screen goes back to the tab a placed sound came from.
+    pub(super) fn back_from_placing(&mut self) {
+        if let Some(tab) = self.placing_tab.take()
+            && self.os.is_some()
+        {
+            self.os = Some(tab);
+        }
     }
 
     /// What is waiting goes on pad `at`; on a pad in use it takes the place of what was there,
@@ -971,5 +987,23 @@ mod pad_role_tests {
         assert_eq!(app.pad_role(), PadRole::Steps);
         let (what, _) = app.banner().unwrap();
         assert!(what.starts_with("Steps"), "{what}");
+    }
+
+    /// A sound placed from the touch screen's Sample tab lands on its pad, and the screen goes
+    /// back to Sample to work on it. Cancelling goes back too.
+    #[test]
+    fn a_sound_placed_from_a_tab_goes_back_to_it() {
+        use crate::screen::os::Tab;
+        let mut app = app();
+        let id = app.pads()[0].layers[0].sound;
+        app.open_os();
+        app.os = Some(Tab::Sample);
+        app.start_placing(super::Placing::Sound(id));
+        assert_eq!(app.os, Some(Tab::Main), "the pads come up to press one");
+        app.press_pad(15, 100);
+        assert_eq!(app.os, Some(Tab::Sample));
+        app.start_placing(super::Placing::Sound(id));
+        app.cancel_placing();
+        assert_eq!(app.os, Some(Tab::Sample));
     }
 }

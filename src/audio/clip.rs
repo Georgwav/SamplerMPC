@@ -14,11 +14,20 @@ const MOST_GAIN: f32 = 8.0;
 
 /// The layer as it sounds at `rate`, effects and their tails included.
 pub fn render(sound: &[Frame], source: u32, layer: &Layer, inserts: &[Effect], rate: u32) -> Clip {
-    let audio = render_once(sound, source, layer, inserts, rate);
+    finished(render_once(sound, source, layer, inserts, rate), rate)
+}
+
+/// A rendered layer as the clip a pad plays: with its copies for playing higher, if it gets them.
+pub fn finished(audio: Vec<Frame>, rate: u32) -> Clip {
     if audio.is_empty() {
         return Clip::new(audio);
     }
     with_higher(audio, rate)
+}
+
+/// Whether a rendered layer gets copies for playing higher: short, melodic-length sounds do.
+pub fn gets_higher(audio: &[Frame], rate: u32) -> bool {
+    !audio.is_empty() && audio.len() <= (rate * MOST_HIGHER) as usize
 }
 
 /// The layer as it sounds at `rate`, without the copies a pad needs to play it higher: for
@@ -58,7 +67,7 @@ const COPIES: i32 = 6;
 /// each is slower by half an octave more and keeps only what half an octave up
 /// would still leave below the highest note there is.
 pub fn with_higher(audio: Vec<Frame>, rate: u32) -> Clip {
-    if audio.len() > (rate * MOST_HIGHER) as usize {
+    if !gets_higher(&audio, rate) {
         return Clip::new(audio);
     }
     let top = 0.97 / HIGHER;

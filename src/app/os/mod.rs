@@ -174,6 +174,10 @@ impl App {
             .message
             .as_ref()
             .map(|(message, _)| message.clone())
+            // The tempo's hint goes with the keys it names.
+            .filter(|hint| {
+                hint != crate::app::tempo::TOUCH_TEMPO_HINT || self.typing_tempo.is_some()
+            })
             .unwrap_or_default();
         View {
             tab,
@@ -355,7 +359,13 @@ impl App {
             return Ask::Nothing;
         }
         match hit.spot {
-            Spot::Tab(tab) => self.os = Some(tab),
+            Spot::Tab(tab) => {
+                // What the last page said is not about the next one.
+                if self.os != Some(tab) {
+                    self.message = None;
+                }
+                self.os = Some(tab);
+            }
             Spot::Close => self.close_os(),
             // "Play song" while one sequence plays: the song starts, rather than all stopping.
             Spot::Play if self.os == Some(Tab::Song) && self.playing() && !self.song => {
@@ -438,7 +448,8 @@ impl App {
         }
         match hit.spot {
             Spot::Tempo => {
-                let tempo = self.os_from + f64::from(by.0 - by.1) * 0.2;
+                // About 9 points a BPM: a finger can land on the tempo it wants.
+                let tempo = self.os_from + f64::from(by.0 - by.1) * 0.11;
                 let tempo = (tempo * 2.0).round() / 2.0;
                 self.set_tempo(tempo);
             }
@@ -457,7 +468,7 @@ impl App {
             // A click on the BPM that didn't move it lets you type one.
             Spot::Tempo if self.os.is_some() && self.sequence().tempo == self.os_from => {
                 self.start_typing_tempo();
-                self.say("Type a tempo and Enter, or press the keys under it. Esc: as it was");
+                self.say(crate::app::tempo::TOUCH_TEMPO_HINT);
             }
             Spot::Pad(pad) | Spot::Row(pad) => self.release_pad(pad),
             Spot::Key(row) => self.release_pad(KEY_HELD + row),
@@ -759,7 +770,7 @@ mod tests {
         let tempo = find(&mut app, |spot| *spot == Spot::Tempo);
         let was = app.sequence().tempo;
         app.os_press(tempo, middle(tempo));
-        app.os_drag(tempo, middle(tempo), (0.0, -50.0));
+        app.os_drag(tempo, middle(tempo), (0.0, -90.0));
         assert!((app.sequence().tempo - (was + 10.0).min(240.0)).abs() < 0.6);
         let bars = |app: &App| match app.sequence().length {
             Length::Bars(bars) => bars,

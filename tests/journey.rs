@@ -1605,13 +1605,13 @@ fn build_a_song_on_the_device_in_any_order() {
     player.app.turn_select(1);
     player.app.turn_select(-1);
     assert_eq!(player.app.selection.sequence, playing);
-    // The parts are under the rows that add; on a part, knob 1 sets how many times it plays.
+    // The parts are under the rows that add and make; on a part, knob 1 sets how many times it plays.
     player.app.turn_select(-50);
-    player.app.turn_select(2);
+    player.app.turn_select(4);
     let Body::List { rows, .. } = player.app.page().body else {
         panic!()
     };
-    assert_eq!(rows[2].0, "Part 1: Sequence 1");
+    assert_eq!(rows[4].0, "Part 1: Sequence 1");
     player.app.set_dial(0, 1.0 / 63.0);
     assert_eq!(player.app.page().dials[0].value, "2x");
     player.app.turn_select(3);
@@ -1939,9 +1939,14 @@ fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
         };
         rows[at].0.clone()
     };
-    // 1 1 2 1: each push adds at the end, and the add rows never move as the song grows.
+    // 1 1 2 1: each push adds at the end, and the rows above the parts never move as the
+    // song grows, so SELECT stays on what it was on and the rows to make one stay put.
     assert_eq!(row(&mut player), "Add Sequence 1 to the song");
     player.app.push_select();
+    assert_eq!(row(&mut player), "Add Sequence 1 to the song");
+    player.app.turn_select(3);
+    assert_eq!(row(&mut player), "Make a copy of Sequence 1");
+    player.app.turn_select(-3);
     player.app.push_select();
     player.app.turn_select(1);
     assert_eq!(row(&mut player), "Add Sequence 2 to the song");
@@ -1953,10 +1958,11 @@ fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
         panic!()
     };
     assert_eq!(rows[0].1, "3x in song");
-    assert_eq!(rows[2].0, "Part 1: Sequence 1");
-    assert_eq!(rows[6].0, "Make a new, empty sequence");
+    assert_eq!(rows[2].0, "Make a new, empty sequence");
+    assert_eq!(rows[4].0, "Part 1: Sequence 1");
+    assert_eq!(rows[8].0, "Beat");
     // Making one is worded as such, and SELECT goes to the row that adds it.
-    player.app.turn_select(6);
+    player.app.turn_select(2);
     assert!(
         player
             .app

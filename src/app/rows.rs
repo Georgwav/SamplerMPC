@@ -56,11 +56,6 @@ const FEEL_KNOBS: Mapped = [("Start", 0, 3), ("Dynamics", 1, 3), ("Hits", 5, 3)]
 const REPEAT_KNOBS: [(&str, usize, usize); 2] =
     [("Rate", TIMING_CARD, 0), ("Let go", TIMING_CARD, 1)];
 
-/// Whether a way of chopping is into equal parts, by a count.
-fn by_count(way: usize) -> bool {
-    (1..=5).contains(&way)
-}
-
 /// A touch-screen value in a knob's room: triplets as "1/16T"; the Arpeggio's wait for
 /// REPEAT is said on the NOTES hint instead.
 fn knob_words(value: &str) -> String {
@@ -357,12 +352,8 @@ impl App {
             (0, 0) => {
                 // Each way has as much of the knob's turn as the next.
                 let count = super::pages::PARTS.len();
-                let mut way = ((share * count as f64).floor() as usize).min(count - 1);
-                // The first click on from the hits lands on 8 parts, the usual; 2 and 4 are
-                // a click back from there.
-                if !self.pending.counted && self.parts == 0 && way == 1 {
-                    way = super::pages::FIRST_COUNT;
-                }
+                // A knob position always gives the same way: Hits, 2, 4, 8, 16, 32, Beats, Bars.
+                let way = ((share * count as f64).floor() as usize).min(count - 1);
                 self.choose_chop_way(way, false);
             }
             (0, 1) => {
@@ -424,7 +415,6 @@ impl App {
         }
         let replaced = self.marks.is_some();
         self.pending.chop_way = None;
-        self.pending.counted |= by_count(way);
         self.parts = way;
         self.marks = None;
         self.part_at = 0;

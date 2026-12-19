@@ -268,7 +268,14 @@ impl App {
         if self.screen != Screen::Sounds || self.row == 0 || self.taken().is_some() {
             return None;
         }
-        self.project.sounds.keys().rev().nth(self.row - 1).copied()
+        // Just layered with SHIFT + push: the pads play, to hear it.
+        self.listed_sound(self.row)
+            .filter(|id| self.pending.layered != Some(*id))
+    }
+
+    /// The sound on a row of SOUNDS, counted from one, as the list shows them.
+    pub(super) fn listed_sound(&self, row: usize) -> Option<SoundId> {
+        self.project.listed().get(row.checked_sub(1)?).copied()
     }
 
     /// The key that has taken the pads over, if one has. Only one at a time.

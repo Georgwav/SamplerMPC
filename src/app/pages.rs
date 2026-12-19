@@ -30,8 +30,6 @@ pub(super) const BY_BEAT: usize = usize::MAX;
 pub(super) const BY_BAR: usize = usize::MAX - 1;
 /// Ways to cut a sound: at its hits, into equal parts, or by beats or bars.
 pub(super) const PARTS: [usize; 8] = [0, 2, 4, 8, 16, 32, BY_BEAT, BY_BAR];
-/// Where the Parts knob lands the first time it leaves the hits for a count: 8 parts.
-pub(super) const FIRST_COUNT: usize = 3;
 /// Time signatures, the common ones first. None has more than sixteen steps a bar.
 pub(super) const METERS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (2, 4)];
 pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
@@ -901,6 +899,11 @@ impl App {
             "Push SELECT to add a sound file. Turn it to hear the sounds".into()
         } else if self.row > self.project.sounds.len() {
             "Press a pad: this sound comes in on it, in place of what was there".into()
+        } else if self.pending.layered.is_some() && self.sound_turned_to().is_none() {
+            format!(
+                "Press {} to hear its layers. Turn SELECT for more",
+                self.pad_name()
+            )
         } else {
             format!(
                 "Press a pad: it goes there. SHIFT + push: add it as a layer of {}",
@@ -919,7 +922,7 @@ impl App {
         let target = match self.row {
             0 => return self.name(),
             row if row <= count => {
-                let id = self.project.sounds.keys().rev().nth(row - 1).copied();
+                let id = self.listed_sound(row);
                 id.and_then(|id| self.place_pad(id))
             }
             // From the Library, it lands where a new sound would.
@@ -1005,7 +1008,10 @@ impl App {
 
     fn sound_rows(&self) -> Vec<(String, String)> {
         let mut rows = vec![("Add a file".to_owned(), "or drop it here".to_owned())];
-        rows.extend(self.project.sounds.values().rev().map(|sound| {
+        // Where a sound sits on the pads says most; a sound on none says what it is.
+        let pads = self.pads();
+        rows.extend(self.project.listed().into_iter().map(|id| {
+            let sound = &self.project.sounds[&id];
             let kind = match sound.origin {
                 Origin::Kit => "Kit",
                 Origin::Song => "Song",
@@ -1013,10 +1019,9 @@ impl App {
                 Origin::Take => "Take",
                 Origin::File => "Sound",
             };
-            (
-                sound.name.clone(),
-                format!("{kind}  {:.1} s", sound.seconds()),
-            )
+            let note = super::os::sounds::pads_of_sound(pads, id, 2)
+                .unwrap_or_else(|| format!("{kind}  {:.1} s", sound.seconds()));
+            (sound.name.clone(), note)
         }));
         // Then the Library: sounds of your other beats and your samples folder.
         rows.extend(self.shelf_rows());
@@ -1618,9 +1623,16 @@ impl App {
                         layer.velocity.0.to_string(),
                         f64::from(layer.velocity.0) / 127.0,
                     ),
+                    // Layers not split soft to hard all play on every hit: together.
                     dial(
                         "Pick",
-                        if cycle { "In turn" } else { "By hit" },
+                        if cycle {
+                            "In turn"
+                        } else if split(pad) {
+                            "By hit"
+                        } else {
+                            "Together"
+                        },
                         f64::from(u8::from(cycle)),
                     ),
                 ]
@@ -2050,11 +2062,13 @@ impl App {
     pub(super) fn hear_row(&mut self) {
         // ERASE asked about another sound: turning away keeps it.
         self.pending.removing = None;
+        // A sound just layered: turned to again, a pad press puts it there once more.
+        self.pending.layered = None;
         let count = self.project.sounds.len();
         match self.row {
             0 => {}
             row if row <= count => {
-                if let Some(id) = self.project.sounds.keys().rev().nth(row - 1).copied() {
+                if let Some(id) = self.listed_sound(row) {
                     self.hear_sound(id);
                 }
             }
@@ -2147,14 +2161,20 @@ impl App {
                 }
             }
             Screen::Sounds => {
-                let id = self.project.sounds.keys().rev().nth(self.row - 1).copied();
+                let id = self.listed_sound(self.row);
                 if let Some(id) = id.filter(|_| self.erase) {
                     // ERASE, then a push on a sound: it leaves the project, asked first when it
                     // is on pads. UNDO brings it back. ERASE stays on, as it does for pads.
                     self.ask_remove_sound(id);
                     self.row = self.row.min(self.project.sounds.len());
                 } else if let Some(id) = id.filter(|_| self.shift) {
+                    // Layered, it is done: nothing waits for a pad, so the next press plays.
+                    if self.placing.take().is_some() {
+                        self.pending.replace_at = None;
+                        self.back_from_placing();
+                    }
                     self.add_layer(id);
+                    self.pending.layered = Some(id);
                 } else if let Some(id) = id {
                     // Push, then the pad it should go on. A second push: where it already is,
                     // or the next empty pad.

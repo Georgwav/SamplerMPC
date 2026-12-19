@@ -11,7 +11,7 @@ mod record;
 mod sample;
 mod shelf;
 mod song;
-mod sounds;
+pub(super) mod sounds;
 
 pub(super) use export::ExportChoice;
 pub(super) use shelf::Shelf;

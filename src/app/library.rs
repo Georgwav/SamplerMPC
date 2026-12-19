@@ -11,8 +11,8 @@ use super::{App, Recording, Screen, fresh};
 use crate::audio::engine::{Command, Frame};
 use crate::audio::input::Input;
 use crate::project::model::{
-    Layer, Length, MAX_LAYERS, Origin, PADS, PADS_PER_BANK, Pad, PadMode, Part, Project, Selection,
-    Sound, SoundId,
+    Layer, LayerPick, Length, MAX_LAYERS, Origin, PADS, PADS_PER_BANK, Pad, PadMode, Part, Project,
+    Selection, Sound, SoundId,
 };
 use crate::project::{import, store};
 use crate::split::{self, News, Split};
@@ -65,8 +65,8 @@ pub(super) struct Pending {
     pub replace_at: Option<usize>,
     /// The pad a sound was just put on, played as soon as its audio is ready, and since when.
     pub audition: Option<(usize, Instant)>,
-    /// The Parts knob has chopped by count before: the first time, it lands on 8.
-    pub counted: bool,
+    /// SHIFT + push on SOUNDS just layered this sound: the pads play, until SELECT turns.
+    pub layered: Option<SoundId>,
 }
 
 impl Default for Pending {
@@ -79,7 +79,7 @@ impl Default for Pending {
             monitor: None,
             replace_at: None,
             audition: None,
-            counted: false,
+            layered: None,
         }
     }
 }
@@ -659,10 +659,11 @@ impl App {
             .flatten();
         let mut ids = vec![SoundId(0); count];
         self.edit("add sounds", |project, selection| {
-            // SOUNDS lists the newest first: in Z to A, they read A to Z there.
-            for (index, added) in arrived.iter().enumerate().rev() {
+            // They came together: SOUNDS keeps them in this order, kick first.
+            for (index, added) in arrived.iter().enumerate() {
                 ids[index] = project.add_sound(sound_of(added));
             }
+            project.came_together(ids[0], ids[count - 1]);
             let Some(first) = kit else {
                 return;
             };
@@ -784,20 +785,33 @@ impl App {
             self.say("A pad holds eight layers");
             return;
         }
-        // Layers split soft to hard stay split, with room made for the new one at the top.
+        // Layers split soft to hard stay split, with room made for the new one at the top. A
+        // pad's second layer plays with the first: one that took turns with nothing plays both.
         self.edit_pad("layer", |pad| {
             let was_split = super::pages::split(pad);
+            if pad.layers.len() == 1 {
+                pad.pick = LayerPick::Velocity;
+            }
             pad.layers.push(layer);
             if was_split {
                 super::pages::split_evenly(pad);
             }
         });
-        self.selection.layer = self.pad().map_or(0, |pad| pad.layers.len() - 1);
-        self.say(format!(
-            "Layer {} of pad {}",
-            self.selection.layer + 1,
-            self.pad_name()
-        ));
+        let Some(pad) = self.pad() else {
+            return;
+        };
+        let count = pad.layers.len();
+        let how = if pad.pick == LayerPick::Cycle {
+            format!("The {count} play in turn")
+        } else if super::pages::split(pad) {
+            "It plays on the hardest hits".to_owned()
+        } else if count == 2 {
+            "Both play together".to_owned()
+        } else {
+            format!("All {count} play together")
+        };
+        self.selection.layer = count - 1;
+        self.say(format!("Layer {count} of pad {}. {how}", self.pad_name()));
     }
 
     /// Puts the sound on the selected pad in place of what it played: its only layer.
@@ -960,6 +974,9 @@ impl App {
                 };
                 let id = project.add_sound(sound);
                 ids[index] = id;
+                if index == 3 {
+                    project.came_together(ids[0], id);
+                }
                 let target = empty.get(index).map(|&pad| Selection { pad, ..selection });
                 let new = new_pad(id, &project.sounds[&id]);
                 if let Some(pad) = target.and_then(|target| target.pad_mut(project)) {

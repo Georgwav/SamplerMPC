@@ -4144,6 +4144,7 @@ fn fresh(folder: &Path) -> Project {
         .into_owned();
     let mut project = Project::new(name);
     let _ = std::fs::create_dir_all(folder.join("audio"));
+    let mut ids = Vec::new();
     for (index, made) in kit::starter().into_iter().enumerate() {
         let file = format!("audio/{}.wav", made.name);
         if files::write(&folder.join(&file), &made.audio, kit::RATE).is_err() {
@@ -4158,6 +4159,7 @@ fn fresh(folder: &Path) -> Project {
             key: None,
             origin: Origin::Kit,
         });
+        ids.push(id);
         let layer = Layer::whole(id, &project.sounds[&id]);
         let selection = Selection {
             pad: index,
@@ -4168,6 +4170,9 @@ fn fresh(folder: &Path) -> Project {
             pad.choke = made.choke;
             pad.color = made.color;
         }
+    }
+    if let (Some(&first), Some(&last)) = (ids.first(), ids.last()) {
+        project.came_together(first, last);
     }
     let _ = store::save(folder, &project);
     project

@@ -368,7 +368,7 @@ impl App {
         };
         // The newest first, as SOUNDS lists them: what was just brought in is at the top.
         let mut rows = Vec::with_capacity(sounds.len());
-        for id in sounds.keys().rev().filter(|id| song_of(id).is_none()) {
+        for id in (self.project.listed().iter()).filter(|id| song_of(id).is_none()) {
             rows.push(row(*id, false));
             for stem in sounds.keys().filter(|stem| song_of(stem) == Some(*id)) {
                 rows.push(row(*stem, true));

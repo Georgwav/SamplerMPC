@@ -35,6 +35,10 @@ pub struct Project {
     /// Where the Whole Mix knobs rest, so a project opens sounding as it was left.
     #[serde(default)]
     pub mix: WholeMix,
+    /// Sounds that came in together, as a kit, a dropped folder or the parts of a split: the
+    /// first and last of each. SOUNDS keeps them in the order they came, the newest batch first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub together: Vec<(SoundId, SoundId)>,
 }
 
 /// The live effects on everything: filter, echo and crunch.
@@ -95,6 +99,7 @@ impl Project {
             name: name.into(),
             next_id: 4,
             sounds: BTreeMap::new(),
+            together: Vec::new(),
             programs: BTreeMap::from([(program, Program::default())]),
             sequences: vec![Sequence {
                 id: SequenceId(2),
@@ -186,6 +191,40 @@ impl Project {
         let id = SoundId(self.new_id());
         self.sounds.insert(id, sound);
         id
+    }
+
+    /// Marks the sounds from `first` to `last` as come in together.
+    pub fn came_together(&mut self, first: SoundId, last: SoundId) {
+        if first < last {
+            self.together.push((first, last));
+        }
+    }
+
+    /// The sounds in the order SOUNDS lists them: the newest first, but sounds that came in
+    /// together keep their own order, so a kit reads from its first pad. Kit sounds of a
+    /// project from before this was kept count as come in together.
+    pub fn listed(&self) -> Vec<SoundId> {
+        let batch = |id: SoundId| {
+            (self.together.iter())
+                .find(|(first, last)| (*first..=*last).contains(&id))
+                .map(|(first, _)| *first)
+        };
+        let mut batches: Vec<Vec<SoundId>> = Vec::new();
+        let mut last: Option<(Option<SoundId>, bool)> = None;
+        for (&id, sound) in &self.sounds {
+            let (of, kit) = (batch(id), sound.origin == Origin::Kit);
+            let joins = last.is_some_and(|(was_of, was_kit)| match (was_of, of) {
+                (Some(was), Some(now)) => was == now,
+                (None, None) => was_kit && kit,
+                _ => false,
+            });
+            match batches.last_mut() {
+                Some(one) if joins => one.push(id),
+                _ => batches.push(vec![id]),
+            }
+            last = Some((of, kit));
+        }
+        batches.into_iter().rev().flatten().collect()
     }
 }
 
@@ -561,6 +600,32 @@ mod tests {
         let id = project.add_sound(sound(name));
         let layer = Layer::whole(id, &project.sounds[&id]);
         project.programs.get_mut(&ProgramId(1)).unwrap().pads[pad].layers = vec![layer];
+    }
+
+    #[test]
+    fn sounds_that_came_together_keep_their_order() {
+        let mut project = Project::new("Test");
+        let kit = |project: &mut Project, name: &str| {
+            let mut one = sound(name);
+            one.origin = Origin::Kit;
+            project.add_sound(one)
+        };
+        let kick = kit(&mut project, "Kick");
+        let snare = kit(&mut project, "Snare");
+        let take = project.add_sound(sound("Take"));
+        let a = project.add_sound(sound("A"));
+        let b = project.add_sound(sound("B"));
+        project.came_together(a, b);
+        let last = project.add_sound(sound("Last"));
+        assert_eq!(project.listed(), [last, a, b, take, kick, snare]);
+        let saved = serde_json::to_string(&project).unwrap();
+        let back: Project = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.listed(), project.listed());
+        assert!(
+            !serde_json::to_string(&Project::new("Empty"))
+                .unwrap()
+                .contains("together")
+        );
     }
 
     #[test]

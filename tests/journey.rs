@@ -428,8 +428,8 @@ fn a_dropped_folder_of_drums_is_a_kit_on_the_first_empty_bank() {
     assert!(pad_of(&player, 22).layers.is_empty());
     player.until(|player| player.tap(0) > 0.02);
     // SOUNDS lists the newest first: the six read as on the pads.
-    let listed: Vec<_> = (player.app.project.sounds.values().rev().take(6))
-        .map(|sound| sound.name.clone())
+    let listed: Vec<_> = (player.app.project.listed().iter().take(6))
+        .map(|id| player.app.project.sounds[id].name.clone())
         .collect();
     assert_eq!(listed, kit);
     // One UNDO takes them all off the pads and out of SOUNDS.
@@ -1424,7 +1424,8 @@ fn sounds_knobs_shape_what_you_hear_and_a_used_pad_keeps_its_mix() {
     player.app.select(1);
     player.app.set_level(0.3);
     let old = pad_of(&player, 1).layers[0].sound;
-    player.app.turn_select(1);
+    // The kit reads in pad order: two rows on is A03's sound.
+    player.app.turn_select(2);
     player.app.push_select();
     let (_, leave) = player.app.page().banner.expect("it waits for a pad");
     assert!(leave.contains("replace"), "{leave}");
@@ -1841,9 +1842,10 @@ fn parts_ask_before_a_used_pad_and_undo_stops_the_wait() {
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
-/// The Parts knob: every way has as much of the turn, and one click on from Hits is 8.
+/// The Parts knob: every way has as much of the turn, a knob position always gives the same
+/// way, and clicks go in order.
 #[test]
-fn the_parts_knob_is_even_and_one_click_from_hits_is_eight() {
+fn the_parts_knob_is_even_and_predictable() {
     let mut player = Player::new("parts-knob");
     loop_on_b1(&mut player);
     player.app.press(Key::Open(Screen::Chop));
@@ -1852,19 +1854,15 @@ fn the_parts_knob_is_even_and_one_click_from_hits_is_eight() {
     }
     assert_eq!(parts(&mut player), "Hits");
     player.app.nudge(0, 1.0);
+    assert_eq!(parts(&mut player), "2", "the clicks go in order");
+    player.app.nudge(0, 1.0);
+    player.app.nudge(0, 1.0);
     assert_eq!(parts(&mut player), "8");
     assert_eq!(player.app.page().subject, "8 slices");
     player.app.nudge(0, -1.0);
-    assert_eq!(parts(&mut player), "4");
     player.app.nudge(0, -1.0);
     player.app.nudge(0, -1.0);
     assert_eq!(parts(&mut player), "Hits");
-    player.app.nudge(0, 1.0);
-    assert_eq!(
-        parts(&mut player),
-        "2",
-        "after the first time, the clicks go in order"
-    );
     let at = |player: &mut Player, share: f64| {
         player.app.set_dial(0, share);
         parts(player)
@@ -1875,6 +1873,15 @@ fn the_parts_knob_is_even_and_one_click_from_hits_is_eight() {
     assert_eq!(turned, ["Hits", "2", "4", "8", "16", "32", "Beats", "Bars"]);
     assert_eq!(at(&mut player, 0.5), "16");
     assert_eq!(at(&mut player, 1.0), "Bars");
+    // The same position from Hits gives the same way, every time.
+    for share in [0.2, 0.3, 0.45] {
+        let first = at(&mut player, share);
+        at(&mut player, 0.0);
+        assert_eq!(at(&mut player, share), first, "at {share}");
+    }
+    assert_eq!(at(&mut player, 0.0), "Hits");
+    assert_eq!(at(&mut player, 0.2), "2");
+    assert_eq!(at(&mut player, 0.3), "4");
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
@@ -2939,5 +2946,122 @@ fn the_song_page_names_the_part_that_plays() {
     });
     player.app.press(Key::Stop);
     assert_eq!(playing(&mut player), None);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// SOUNDS lists the newest first, but sounds that came together keep their order: the starter
+/// kit reads from A01, a dropped folder from its kick. Each row says the pads it is on, and
+/// the touch screen agrees.
+#[test]
+fn sounds_lists_a_kit_in_pad_order_and_says_where_each_sound_is() {
+    let mut player = Player::new("sounds-order");
+    let rows = |player: &mut Player| {
+        let page = player.app.page();
+        let Body::List { rows, .. } = page.body else {
+            panic!("SOUNDS lists the sounds, not {}: {}", page.title, page.hint);
+        };
+        rows
+    };
+    player.app.press(Key::Open(Screen::Sounds));
+    let kick = player.app.os_view().pads[0].name.clone();
+    let listed = rows(&mut player);
+    assert_eq!(listed[1], (kick.clone(), "A01".to_owned()), "{listed:?}");
+    assert_eq!(listed[2].1, "A02");
+    // A sound on two pads says both.
+    player.app.press(Key::Back);
+    player.app.select(0);
+    player.app.press(Key::Copy);
+    player.app.press_pad(2, 100);
+    player.app.press(Key::Copy);
+    player.app.press(Key::Open(Screen::Sounds));
+    assert_eq!(rows(&mut player)[1].1, "A01 A03");
+    // A dropped folder comes first, in drum order from its kick, then the kit as it was.
+    let drums = player.home.join("Drops");
+    std::fs::create_dir_all(&drums).unwrap();
+    for name in ["Snare", "Hat", "Kick"] {
+        tone_file(&drums.join(format!("{name}.wav")));
+    }
+    drop_and_wait(&mut player, vec![drums], "Drops");
+    if player.app.screen != Screen::Sounds {
+        player.app.press(Key::Open(Screen::Sounds));
+    }
+    let listed = rows(&mut player);
+    let names: Vec<&str> = listed[1..5].iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(names[..3], ["Kick", "Snare", "Hat"], "{listed:?}");
+    assert_eq!(names[3], kick);
+    assert!(listed[1].1.starts_with('B'), "{listed:?}");
+    // The touch screen's Sounds tab lists them the same way.
+    player.app.os = Some(samplermpc::screen::os::Tab::Sounds);
+    let browser = player.app.os_view().browser.rows;
+    player.app.os = None;
+    let touch: Vec<&str> = browser.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(touch[..4], names[..]);
+    assert_eq!(browser[3].pad.as_deref(), Some("A01 A03"));
+    // Turning SELECT goes down the list as shown: the first row is the drop's kick.
+    player.app.turn_select(1);
+    assert!(player.app.page().subject.starts_with("On B"));
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// SHIFT + push on SOUNDS adds the sound as a layer and is done: the next pad press plays the
+/// pad with both layers, said to play together; nothing waits to replace it.
+#[test]
+fn a_sound_layered_from_sounds_leaves_the_pads_to_play() {
+    let mut player = Player::new("layer-then-play");
+    player.app.select(2);
+    let snare = pad_of(&player, 2).layers[0].sound;
+    player.app.press(Key::Open(Screen::Sounds));
+    player.app.turn_select(1);
+    let kick = pad_of(&player, 0).layers[0].sound;
+    player.app.set_shift(true);
+    player.app.push_select();
+    player.app.set_shift(false);
+    let said = player.app.page().hint;
+    assert!(
+        said.starts_with("Layer 2 of pad A03. Both play together"),
+        "{said}"
+    );
+    assert!(
+        player.app.page().banner.is_none(),
+        "nothing waits for a pad"
+    );
+    assert!(samplermpc::screen::fits_said(&said), "{said}");
+    let hint = player.app.page().hint;
+    assert!(!hint.contains("it goes there"), "{hint}");
+    let after = "Press A03 to hear its layers. Turn SELECT for more";
+    assert!(samplermpc::screen::fits_hint(after), "{after}");
+    // Pressed, A03 plays both and keeps both.
+    player.app.press_pad(2, 100);
+    player.app.release_pad(2);
+    let layers: Vec<_> = pad_of(&player, 2)
+        .layers
+        .iter()
+        .map(|one| one.sound)
+        .collect();
+    assert_eq!(layers, [snare, kick]);
+    // The pad's Pick says it: together, every hit.
+    player.app.press(Key::Open(Screen::Pad));
+    player.app.turn_select(5);
+    assert_eq!(player.app.page().dials[2].value, "Together");
+    // Turned to again, a pad press puts the sound there once more.
+    player.app.press(Key::Open(Screen::Sounds));
+    player.app.turn_select(1);
+    let hint = player.app.page().hint;
+    assert!(hint.contains("it goes there"), "{hint}");
+    // A pad that took turns with one layer plays a fresh second one with it.
+    player.app.select(3);
+    player
+        .app
+        .project
+        .programs
+        .values_mut()
+        .for_each(|program| program.pads[3].pick = samplermpc::project::model::LayerPick::Cycle);
+    player.app.set_shift(true);
+    player.app.push_select();
+    player.app.set_shift(false);
+    assert_eq!(
+        pad_of(&player, 3).pick,
+        samplermpc::project::model::LayerPick::Velocity
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }

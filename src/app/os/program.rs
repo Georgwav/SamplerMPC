@@ -86,7 +86,11 @@ impl App {
                 let count = self.pad().map_or(1, |pad| pad.layers.len().max(1));
                 (1..=count).map(|at| format!("{at} of {count}")).collect()
             }
-            (5, 2) => names(&["By hit", "In turn"]),
+            // Named as the device names it: "Together" until the layers are split soft to hard.
+            (5, 2) => {
+                let by_hit = self.pad().is_some_and(split);
+                names(&[if by_hit { "By hit" } else { "Together" }, "In turn"])
+            }
             _ => Vec::new(),
         };
         Control {

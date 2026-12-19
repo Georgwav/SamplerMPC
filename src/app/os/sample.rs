@@ -870,15 +870,15 @@ mod tests {
         assert!(view.hint.starts_with("Loop is on pad B02"), "{}", view.hint);
         let list = app.os_sound_list(Tab::Sample);
         assert!(list.rows[0].name == "Loop" && list.rows[0].shown);
-        // Its chop tools work on it, and its parts go on pads as any sound's do.
-        app.parts = 3; // two parts
+        // Its chop tools work on it, and its slices go on pads as any sound's do.
+        app.parts = 1; // two parts
         assert_eq!(app.cuts().len(), 2);
         let send = Hit {
             rect: [0.0; 4],
             spot: Spot::SendParts,
         };
         app.sample_press(send, 0.0);
-        assert_eq!(app.banner().unwrap().0, "Press a pad: 2 parts");
+        assert_eq!(app.banner().unwrap().0, "Press a pad: 2 slices, on 2 pads");
         app.cancel_placing();
         // One undo takes the dropped sound off its pad and out of the beat together.
         app.undo(true);

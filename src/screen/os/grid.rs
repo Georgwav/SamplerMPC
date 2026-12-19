@@ -39,14 +39,35 @@ pub struct Grid {
     pub swing: f64,
 }
 
-/// What the lane under the grid can show and set for the selected pad's hits.
-pub const LANES: [&str; 3] = ["How hard", "Chance", "Repeats"];
+/// What the lane under the grid can show and set for the selected pad's hits,
+/// named as the STEPS page names them.
+pub const LANES: [&str; 4] = ["Strength", "Chance", "Roll", "Length"];
 
-/// A lane value as words: velocity, percent or times.
+/// How long a hit can last, in sixteenths: the Length knob's choices and the Length lane's.
+pub const NOTE_LENGTHS: [u32; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
+
+/// Where a hit `sixteenths` long stands in the Length lane: the shortest is a low bar, never none.
+pub fn length_level(sixteenths: u32) -> f32 {
+    let at = NOTE_LENGTHS
+        .iter()
+        .position(|one| *one >= sixteenths)
+        .unwrap_or(NOTE_LENGTHS.len() - 1);
+    (at + 1) as f32 / NOTE_LENGTHS.len() as f32
+}
+
+/// The length, in sixteenths, at a level of the Length lane.
+pub fn length_at(level: f32) -> u32 {
+    let count = NOTE_LENGTHS.len();
+    let at = (level * count as f32).round().clamp(1.0, count as f32) as usize;
+    NOTE_LENGTHS[at - 1]
+}
+
+/// A lane value as words: strength, percent, times or sixteenths.
 pub fn lane_words(kind: usize, level: f32) -> String {
     match kind {
         1 => format!("{:.0}%", level * 100.0),
         2 => format!("{}x", (level * 8.0).round().max(1.0)),
+        3 => format!("{}/16", length_at(level)),
         _ => format!("{:.0}", level * 127.0),
     }
 }
@@ -180,18 +201,14 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
                 if pad.used { color } else { ui.inks.line },
             );
             let label = format!(
-                "{:02} {}",
-                index + 1,
+                "{} {}",
+                crate::app::App::label_of(view.bank * crate::project::model::PADS_PER_BANK + index),
                 if pad.used { pad.name.as_str() } else { "" }
             );
             ui.text(&label, x + 18.0, base, size, ink, 0.0, names - 48.0);
             // A muted pad says so where its play mark goes.
-            // A muted pad says so where its play mark goes; otherwise the key that plays it.
             if pad.mute && !over {
                 ui.text("M", x + names - 22.0, base, size * 0.9, ink, 0.5, 14.0);
-            } else if !over && let Some((_, key)) = crate::keys::PADS.get(index) {
-                let dim = if chosen { ink } else { ui.inks.dim };
-                ui.text(key, x + names - 22.0, base, size * 0.9, dim, 0.5, 14.0);
             }
             ui.hit(name_rect, Spot::Row(index));
             (false, ink)
@@ -449,7 +466,7 @@ fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
             has && grid.snap + 1 < SNAP_NAMES.len(),
             GridTool::FixTiming,
         ),
-        ("Double", grid.can_double, GridTool::Double),
+        ("Double beat", grid.can_double, GridTool::Double),
     ];
     // The pad's name says whose hits the first four keys change.
     let whose = if view.chosen.name.is_empty() {
@@ -489,21 +506,22 @@ fn stepper(
     ui.stepper(rect, words, paging, (down, lower), (up, higher));
 }
 
-/// The selected pad's hits, one value each: how hard, how likely, or how many times it plays.
-/// Three keys on the left say which; each hit is a bar with a handle on top to pull it up or
+/// The selected pad's hits, one value each: how hard, how likely, how many times it plays,
+/// or how long. Four keys on the left say which; each hit is a bar with a handle on top to pull it up or
 /// down, and the value under the pointer is written above it.
 fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2]) {
     let grid = &view.grid;
     let [lx, ly, lw, lh] = lane;
     let step_w = lw / grid.steps.max(1) as f32;
     ui.outline(lane, RADIUS.medium, ui.inks.line, 1.5);
-    let each = (lh - 8.0) / LANES.len() as f32;
+    // Two by two, so each key stays big enough to tap.
+    let (wide, tall) = ((names - 16.0) / 2.0, (lh - 4.0) / 2.0);
     for (index, name) in LANES.iter().enumerate() {
         let rect = [
-            x,
-            ly + index as f32 * (each + 4.0),
-            names - 12.0,
-            each - 4.0,
+            x + (index % 2) as f32 * (wide + 4.0),
+            ly + (index / 2) as f32 * (tall + 4.0),
+            wide,
+            tall,
         ];
         let on = index == grid.lane_kind;
         let ink = ui.face(rect, on);

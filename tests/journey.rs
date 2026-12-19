@@ -295,7 +295,7 @@ fn a_bar_of_three_four_has_twelve_steps() {
     player.app.press(Key::Open(Screen::Song));
     player.app.set_dial(1, 0.25);
     assert_eq!(player.app.page().dials[1].value, "3/4");
-    assert_eq!(player.app.sequence().ticks(), 2 * 3 * 960);
+    assert_eq!(player.app.sequence().ticks(), 3 * 960);
     player.app.press(Key::Open(Screen::Steps));
     // The thirteenth pad is past the end of the bar and writes nothing.
     for pad in [11, 12] {
@@ -466,8 +466,8 @@ fn export_writes_the_mix_and_every_pad() {
     });
     let mix = files::read(&folder.join("Mix.wav")).unwrap();
     let kick = files::read(&folder.join("A01 Kick.wav")).unwrap();
-    // Two bars at 120 are four seconds.
-    assert!(mix.frames.len() >= RATE as usize * 4 && mix.frames == kick.frames);
+    // A new beat is one bar: at 120 that is two seconds.
+    assert!(mix.frames.len() >= RATE as usize * 2 && mix.frames == kick.frames);
     assert!(mix.frames[..4800].iter().any(|frame| frame[0].abs() > 0.2));
     std::fs::remove_dir_all(&player.home).unwrap();
 }
@@ -836,12 +836,182 @@ fn erase_copy_and_clear_act_on_what_the_pads_show() {
     player.app.press_pad(4, 100);
     assert_eq!(player.app.selection.pad, 20);
     assert_eq!(player.app.page().title, "Kick");
-    // SHIFT tapped, then ERASE: CLEAR PAD, for one pad.
+    // SHIFT tapped, then ERASE: CLEAR PAD, for one pad, pressed twice.
     player.app.press(Key::Shift);
     player.app.press(Key::Erase);
     player.app.press_pad(4, 100);
+    assert!(player.app.os_view().pads[4].used, "one press only asks");
+    player.app.press_pad(4, 100);
     assert!(!player.app.os_view().pads[4].used);
     assert!(player.app.page().banner.is_none());
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// SHIFT at HOME shows what is on every pad, laid out as the pads are, without getting in
+/// the way of SHIFT + a key.
+#[test]
+fn holding_shift_shows_what_is_on_each_pad() {
+    let mut player = Player::new("padmap");
+    let hint = player.app.page().hint;
+    assert!(
+        hint.contains("Hold SHIFT") && samplermpc::screen::fits_hint(&hint),
+        "{hint}"
+    );
+    player.app.set_shift(true);
+    let page = player.app.page();
+    assert_eq!(page.title, "BANK A");
+    let Body::Pads { names, at } = page.body else {
+        panic!("SHIFT shows the pads, not {:?}", page.body);
+    };
+    let touch = player.app.os_view();
+    let shown: Vec<_> = touch.pads.iter().map(|pad| pad.name.clone()).collect();
+    assert_eq!(names, shown, "pad 1 first, named as the pads are");
+    assert_eq!(at, Some(0));
+    // A pad pressed while SHIFT is held plays and is marked.
+    player.tap(2);
+    assert!(matches!(
+        player.app.page().body,
+        Body::Pads { at: Some(2), .. }
+    ));
+    player.app.set_shift(false);
+    let page = player.app.page();
+    assert!(!matches!(page.body, Body::Pads { .. }));
+    assert!(!page.hint.contains("SHIFT"), "said once: {}", page.hint);
+    // An empty pad says so.
+    player.app.press(Key::Bank);
+    player.app.set_shift(true);
+    let Body::Pads { names, .. } = player.app.page().body else {
+        panic!("the empty bank is mapped too");
+    };
+    assert!(names.iter().all(String::is_empty));
+    player.app.set_shift(false);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Bank);
+    // SHIFT tapped shows the map, and SHIFT + a key still does its own job.
+    player.app.press(Key::Shift);
+    assert!(matches!(player.app.page().body, Body::Pads { .. }));
+    player.app.press(Key::Open(Screen::Song));
+    assert!(
+        player.app.page().hint.contains("saved"),
+        "SHIFT + SONG saves"
+    );
+    assert!(!matches!(player.app.page().body, Body::Pads { .. }));
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// On SOUNDS a press on a pad in use puts the sound turned to there, and UNDO says what came
+/// back. Layering is a push with SHIFT, said in full.
+#[test]
+fn sounds_put_on_a_used_pad_and_undo_brings_the_old_one_back() {
+    let mut player = Player::new("replace");
+    let names: Vec<_> = player
+        .app
+        .os_view()
+        .pads
+        .iter()
+        .map(|pad| pad.name.clone())
+        .collect();
+    player.app.press(Key::Open(Screen::Sounds));
+    player.app.turn_select(1);
+    let Body::List { rows, at } = player.app.page().body else {
+        panic!("SOUNDS lists the sounds");
+    };
+    let chosen = rows[at].0.clone();
+    let hint = player.app.page().hint;
+    assert!(
+        hint.contains("SHIFT + push: add it as a layer of A01"),
+        "{hint}"
+    );
+    assert!(samplermpc::screen::fits_hint(&hint), "said whole: {hint}");
+    let pad = (0..16)
+        .find(|pad| names[*pad] != chosen && !names[*pad].is_empty())
+        .unwrap();
+    let was = names[pad].clone();
+    player.app.press_pad(pad, 100);
+    assert_eq!(player.app.os_view().pads[pad].name, chosen);
+    let said = player.app.page().hint;
+    assert!(said.contains(&format!("replaced {was}")), "{said}");
+    assert!(said.contains(&format!("UNDO brings {was} back")), "{said}");
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.os_view().pads[pad].name, was);
+    let said = player.app.page().hint;
+    assert!(said.contains(&format!("{was} is back")), "{said}");
+    // The pad that plays only that sound just plays it.
+    player.app.press_pad(pad, 100);
+    player.app.press_pad(pad, 100);
+    assert_eq!(player.app.os_view().pads[pad].name, chosen);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// ERASE + a pad wipes its hits and says which; ERASE + SHIFT + a pad takes its sound off
+/// only when the same pad is pressed again.
+#[test]
+fn erase_says_what_it_wiped_and_a_sound_needs_a_second_press() {
+    let mut player = Player::new("erase");
+    player.app.select(1);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 100);
+    player.app.press_pad(8, 100);
+    player.app.press(Key::Back);
+    let snare = player.app.os_view().pads[1].name.clone();
+    player.app.press(Key::Erase);
+    player.app.press_pad(1, 100);
+    let said = player.app.page().hint;
+    assert!(
+        said.contains(&format!("Erased {snare}'s 2 hits on A02")),
+        "{said}"
+    );
+    assert!(player.app.os_view().pads[1].used, "the sound stays");
+    // SHIFT + pad asks first, naming the sound and the pad.
+    player.app.set_shift(true);
+    player.app.press_pad(1, 100);
+    player.app.set_shift(false);
+    assert!(player.app.os_view().pads[1].used);
+    let said = player.app.page().hint;
+    assert_eq!(said, format!("Press again to remove {snare} from pad A02"));
+    let (_, leave) = player.app.page().banner.expect("the screen asks");
+    assert!(leave.contains("A02 again"), "{leave}");
+    player.app.press_pad(1, 100);
+    assert!(
+        !player.app.os_view().pads[1].used,
+        "the second press takes it"
+    );
+    // A press on another pad, or a key between, never takes a sound.
+    player.app.press(Key::Shift);
+    player.app.press_pad(2, 100);
+    player.app.press_pad(3, 100);
+    assert!(player.app.os_view().pads[2].used && player.app.os_view().pads[3].used);
+    player.app.press(Key::Undo);
+    player.app.press_pad(3, 100);
+    assert!(player.app.os_view().pads[3].used);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// A muted pad lights dimmer than one that plays, in MUTE and after; a soloed pad lights
+/// bright, so MUTE and SOLO never look alike.
+#[test]
+fn a_muted_pad_lights_dimmer_than_a_playing_one() {
+    let mut player = Player::new("mutelight");
+    player.app.press(Key::Mute);
+    player.app.press_pad(2, 100);
+    let (muted, playing) = (player.app.pad_light(2), player.app.pad_light(3));
+    assert!(muted.1 < playing.1, "{muted:?} {playing:?}");
+    assert_eq!(light(&player.app, "led-mute"), 1.0, "MUTE lights steady");
+    player.app.press(Key::Mute);
+    player.app.select(2);
+    let (muted, playing) = (player.app.pad_light(2), player.app.pad_light(3));
+    assert!(
+        muted.1 < playing.1,
+        "selected and muted, still dimmer: {muted:?} {playing:?}"
+    );
+    player.app.press(Key::Shift);
+    player.app.press(Key::Mute);
+    player.app.press_pad(5, 100);
+    let soloed = player.app.pad_light(5);
+    assert!(
+        soloed.1 > playing.1 && soloed.1 > muted.1 * 3.0,
+        "{soloed:?}"
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
@@ -951,8 +1121,9 @@ fn record_on_steps_says_play_starts_it() {
     let mut player = Player::new("record-steps");
     player.app.press(Key::Open(Screen::Steps));
     player.app.press(Key::Record);
+    // RECORD leaves STEPS, so the pads play and a hit starts the take.
     let (_, words) = player.app.record_progress().expect("armed");
-    assert!(words.starts_with("PLAY counts in"), "{words}");
+    assert!(words.starts_with("Play a pad to record"), "{words}");
     player.app.press(Key::Stop);
     std::fs::remove_dir_all(&player.home).unwrap();
 }
@@ -1377,10 +1548,10 @@ fn build_a_song_on_the_device_in_any_order() {
     // SELECT is on the new part, so knob 1 sets how many times it plays.
     player.app.set_dial(0, 1.0 / 63.0);
     assert_eq!(player.app.page().dials[0].value, "2x");
-    // Rows: the part, "Add a part", then the sequences.
-    player.app.turn_select(3);
-    player.app.push_select();
+    // Rows: "Add a part", the part, then the sequences.
     player.app.turn_select(2);
+    player.app.push_select();
+    player.app.turn_select(1);
     player.app.push_select();
     let song = |player: &Player| -> Vec<(usize, u32)> {
         let place = |id| ids.iter().position(|one| *one == id).unwrap();
@@ -1392,8 +1563,8 @@ fn build_a_song_on_the_device_in_any_order() {
     let Body::List { rows, .. } = player.app.page().body else {
         panic!()
     };
-    assert_eq!(rows[0].1, "2x");
-    assert!(rows[2].0.starts_with("3. "));
+    assert_eq!(rows[1].1, "2x");
+    assert!(rows[3].0.starts_with("Part 3: "), "{}", rows[3].0);
     // On a part: knob 2 moves it, knob 3 picks its sequence.
     player.app.set_dial(1, 0.0);
     assert_eq!(song(&player), [(0, 1), (0, 2), (1, 1)]);
@@ -1419,9 +1590,15 @@ fn a_new_beat_asks_first_and_starts_with_no_mode_on() {
     player.app.push_select();
     assert_eq!(player.app.screen, Screen::Beats);
     // The open beat says so rather than doing nothing.
+    let Body::List { rows, .. } = player.app.page().body else {
+        panic!("BEAT is a list")
+    };
+    let open = rows.iter().position(|row| row.1 == "open now").unwrap();
+    player.app.turn_select(open as i32);
     player.app.push_select();
     assert_eq!(player.app.page().hint, "This beat is already open");
     player.app.turn_select(-50);
+    player.app.turn_select(1);
     player.app.push_select();
     assert_eq!(player.app.project.name, was, "it asks first");
     player.app.push_select();
@@ -1434,7 +1611,7 @@ fn a_new_beat_asks_first_and_starts_with_no_mode_on() {
     player.app.press(Key::Levels);
     let (title, leave) = player.app.page().banner.unwrap();
     assert!(
-        title.starts_with("16 Levels:") && title.ends_with("Loudness"),
+        title.starts_with("Soft to hard:") && title.ends_with("Loudness"),
         "{title}"
     );
     assert!(leave.contains("SOFT TO HARD"), "{leave}");
@@ -1455,5 +1632,280 @@ fn a_new_beat_asks_first_and_starts_with_no_mode_on() {
     player.app.press(Key::Open(Screen::Song));
     assert_eq!(player.app.os, Some(samplermpc::screen::os::Tab::Song));
     assert_eq!(player.app.screen, Screen::Home);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn steps_sit_like_the_pads_and_show_the_whole_beat() {
+    let mut player = Player::new("steps-beat");
+    // A new beat is one bar.
+    assert_eq!(
+        player.app.sequence().length,
+        samplermpc::project::model::Length::Bars(1)
+    );
+    // The kick on steps 1 and 9, then the snare (pad 2) on 5.
+    player.app.press(Key::Open(Screen::Steps));
+    for pad in [0, 8] {
+        player.app.press_pad(pad, 100);
+        player.app.release_pad(pad);
+    }
+    player.app.select(1);
+    player.app.press_pad(4, 100);
+    player.app.release_pad(4);
+    let page = player.app.page();
+    let Body::Steps { steps, others, .. } = &page.body else {
+        panic!()
+    };
+    assert!(steps[4] > 0.0 && steps[0] == 0.0, "the snare's own hits");
+    assert_eq!(
+        (others[0], others[8], others[4]),
+        (1, 1, 0),
+        "the kick shows"
+    );
+    // Step 1 is drawn bottom left and 13 top left, where those pads are.
+    let size = samplermpc::screen::SIZE;
+    let (wide, tall) = (size.0 as f32, size.1 as f32);
+    let spot = |x: f32, y: f32| samplermpc::screen::spot(&page, x / wide, y / tall);
+    let low_left = spot(100.0, 360.0);
+    let high_left = spot(100.0, 125.0);
+    let high_right = spot(wide - 100.0, 125.0);
+    assert_eq!(
+        (low_left, high_left, high_right),
+        (
+            Some(samplermpc::screen::Spot::Item(0)),
+            Some(samplermpc::screen::Spot::Item(12)),
+            Some(samplermpc::screen::Spot::Item(15)),
+        )
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn copy_on_steps_copies_the_bar_and_select_turns_to_it() {
+    let mut player = Player::new("steps-bars");
+    player.app.press(Key::Open(Screen::Steps));
+    assert!(player.app.page().subject.ends_with("bar 1 of 1"));
+    player.app.press_pad(0, 100);
+    player.app.press_pad(10, 100);
+    // COPY on a one-bar beat: bar 1 onto a new bar 2, and bar 2 shows. The pad keeps its sound.
+    let kick = pad_of(&player, 0);
+    player.app.press(Key::Copy);
+    assert!(
+        player.app.page().banner.is_none(),
+        "COPY on STEPS waits for no pad"
+    );
+    assert_eq!(pad_of(&player, 0), kick);
+    assert!(player.app.page().hint.starts_with("Bar 1 copied"));
+    assert!(player.app.page().subject.ends_with("bar 2 of 2"));
+    assert_eq!(player.events(), [(0, 0), (2400, 0), (3840, 0), (6240, 0)]);
+    // The last bar of two: COPY says how to grow the beat instead.
+    player.app.press(Key::Copy);
+    assert_eq!(player.app.sequence().ticks(), 2 * 3840);
+    assert!(player.app.page().hint.contains("SHIFT + COPY"));
+    // On bar 2, pad 2 changes bar 2 only; COPY from bar 1 brings bar 1 back over it.
+    player.app.press_pad(1, 100);
+    assert_eq!(player.events().len(), 5);
+    // SHIFT + SELECT turns a whole bar; plain SELECT past step 16 goes on to the next bar.
+    player.app.press(Key::Shift);
+    player.app.turn_select(-1);
+    assert!(player.app.page().subject.ends_with("bar 1 of 2"));
+    player.app.press(Key::Copy);
+    assert_eq!(player.events().len(), 4, "bar 1 copied over bar 2");
+    player.app.press(Key::Undo);
+    assert_eq!(player.events().len(), 5);
+    player.app.press(Key::Shift);
+    player.app.turn_select(-1);
+    player.app.turn_select(14);
+    let subject = player.app.page().subject;
+    assert!(subject.ends_with("bar 1 of 2"), "{subject}");
+    player.app.turn_select(1);
+    let subject = player.app.page().subject;
+    assert!(subject.ends_with("bar 2 of 2"), "{subject}");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn record_or_overdub_on_steps_goes_home_so_the_pads_play() {
+    for key in [Key::Record, Key::Overdub] {
+        let mut player = Player::new("steps-live");
+        player.app.press(Key::Open(Screen::Steps));
+        player.app.press(key);
+        assert_eq!(player.app.screen, Screen::Home);
+        let hint = player.app.page().hint;
+        assert!(
+            hint.starts_with("Left STEPS. ") && hint.contains("OVERDUB"),
+            "{hint}"
+        );
+        player.app.press(Key::Stop);
+        std::fs::remove_dir_all(&player.home).unwrap();
+    }
+}
+
+#[test]
+fn save_shows_the_beat_page_with_new_open_and_export() {
+    let mut player = Player::new("save-beat");
+    player.tap(0);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 120);
+    // SHIFT + SONG, printed SAVE: saved, and everything done with the beat is on one page.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Song));
+    let page = player.app.page();
+    assert_eq!((page.title.as_str(), page.saved), ("BEAT", "Saved"));
+    assert_eq!(page.hint, format!("{} is saved", player.app.project.name));
+    let Body::List { rows, at } = page.body else {
+        panic!("BEAT is a list")
+    };
+    let names: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(&names[..3], ["Saved", "New beat", "Export"]);
+    assert_eq!(at, 0);
+    // A push on Saved saves again; Export is two turns down.
+    player.app.push_select();
+    assert!(player.app.page().hint.ends_with("is saved"));
+    player.app.turn_select(2);
+    player.app.push_select();
+    assert_eq!(player.app.page().title, "EXPORT");
+    player.app.push_select();
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().hint.starts_with("Exported")
+    });
+    // BACK: to BEAT, then to the page SAVE was pressed on.
+    player.app.press(Key::Back);
+    assert_eq!(player.app.page().title, "BEAT");
+    player.app.press(Key::Back);
+    assert_eq!(player.app.screen, Screen::Steps);
+    // A second beat, then the first is opened again from the same page.
+    let first = player.app.project.name.clone();
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Song));
+    player.app.turn_select(1);
+    player.app.push_select();
+    player.app.push_select();
+    assert_ne!(player.app.project.name, first);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Song));
+    let Body::List { rows, .. } = player.app.page().body else {
+        panic!("BEAT is a list")
+    };
+    let at = rows.iter().position(|row| row.0 == first).expect("listed");
+    assert_eq!(rows[at].1, "push: open");
+    player.app.turn_select(at as i32);
+    player.app.push_select();
+    assert_eq!(player.app.project.name, first);
+    // SONG keeps a row that leads to BEAT.
+    player.app.press(Key::Open(Screen::Song));
+    player.app.turn_select(50);
+    let Body::List { rows, at } = player.app.page().body else {
+        panic!("SONG is a list")
+    };
+    assert_eq!(rows[at].0, "Beat");
+    player.app.push_select();
+    assert_eq!(player.app.screen, Screen::Beats);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_new_sequence_becomes_a_variation_with_one_push() {
+    let mut player = Player::new("variation");
+    player.tap(0);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 120);
+    player.app.press_pad(8, 120);
+    let hits = player.events();
+    assert_eq!(hits.len(), 2);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    assert!(player.events().is_empty());
+    let hint = player.app.page().hint;
+    assert!(
+        hint.contains("Push SELECT to copy Sequence 1 instead"),
+        "{hint}"
+    );
+    player.app.push_select();
+    assert_eq!(player.app.project.sequences.len(), 2);
+    assert_eq!(player.app.sequence().name, "Sequence 1 copy");
+    assert_eq!(player.events(), hits, "every hit is copied");
+    // The push did not also put a step in, and one UNDO takes the whole sequence away.
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.project.sequences.len(), 1);
+    assert_eq!(player.app.page().hint, "Undone: new sequence");
+    // Once something else is pressed, a push on SELECT does what it always does.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    player.app.press(Key::Click);
+    player.app.push_select();
+    assert_eq!(player.app.sequence().name, "Sequence 2");
+    assert_eq!(player.events().len(), 1, "the push put a step in");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn song_shows_its_order_at_a_glance_with_add_on_top() {
+    let mut player = Player::new("song-order");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    player.app.press(Key::Seq);
+    player.app.press(Key::Open(Screen::Song));
+    assert_eq!(player.app.page().subject, "No parts yet");
+    // SONG opens on "Add a part", at the top: each push puts in the shown sequence.
+    let add = |player: &mut Player| {
+        let Body::List { rows, at } = player.app.page().body else {
+            panic!("SONG is a list")
+        };
+        assert_eq!((rows[at].0.as_str(), at), ("Add a part", 0));
+        player.app.push_select();
+    };
+    add(&mut player);
+    player.app.turn_select(-50);
+    add(&mut player);
+    player.app.press(Key::Seq);
+    player.app.turn_select(-50);
+    add(&mut player);
+    player.app.press(Key::Seq);
+    player.app.turn_select(-50);
+    add(&mut player);
+    // The part SELECT is on is marked.
+    assert_eq!(player.app.page().subject, "Order 1 1 2 [1]");
+    player.app.turn_select(-50);
+    assert_eq!(player.app.page().subject, "Order 1 1 2 1");
+    // Parts and sequences are named apart.
+    let Body::List { rows, .. } = player.app.page().body else {
+        panic!()
+    };
+    assert_eq!(rows[1].0, "Part 1: Sequence 1");
+    assert_eq!(rows[5].0, "Sequence 1");
+    assert_eq!(rows[5].1, "3x in song");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_mixer_effect_is_picked_in_place_and_the_mixer_stays() {
+    use samplermpc::screen::os::{Spot, Tab, draw};
+    let mut player = Player::new("mixer-effect");
+    player.app.open_os();
+    player.app.os = Some(Tab::Mixer);
+    let find = |app: &mut App, spot: Spot| {
+        let (_, hits) = draw(&app.os_view(), (1440, 900), 1.0);
+        hits.into_iter()
+            .find(|hit| hit.spot == spot)
+            .expect("the Mixer shows it")
+    };
+    let middle = |rect: [f32; 4]| (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let cell = find(&mut player.app, Spot::StripEffects(0));
+    player.app.os_press(cell, middle(cell.rect));
+    player.app.os_release(cell);
+    let view = player.app.os_view();
+    assert_eq!(view.tab, Tab::Mixer);
+    assert_eq!(view.strips[0].effects, ["Filter"]);
+    assert!(view.hint.contains("Tap again"), "{}", view.hint);
+    // Another tap, the next effect; the pad still plays.
+    player.app.os_press(cell, middle(cell.rect));
+    player.app.os_release(cell);
+    assert_eq!(player.app.os_view().strips[0].effects, ["Tilt"]);
+    assert!(player.tap(0) > 0.01);
+    // UNDO takes back one tap at a time.
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.os_view().strips[0].effects, ["Filter"]);
     std::fs::remove_dir_all(&player.home).unwrap();
 }

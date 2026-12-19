@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use super::*;
+use crate::app::pages::effect_of;
 use crate::project::model::{EffectKind, PADS, Pad};
 use crate::screen::os::{MixStrip, Out};
 
@@ -54,6 +55,39 @@ fn effect_name(kind: EffectKind) -> &'static str {
         EffectKind::Echo => "Echo",
         EffectKind::Chorus => "Chorus",
         EffectKind::Space => "Space",
+    }
+}
+
+/// The effects a tap on a strip's Effects cell steps through, in the Program tab's order.
+const EFFECT_ORDER: [EffectKind; 7] = [
+    EffectKind::Filter,
+    EffectKind::Eq,
+    EffectKind::Crunch,
+    EffectKind::Punch,
+    EffectKind::Echo,
+    EffectKind::Chorus,
+    EffectKind::Space,
+];
+
+/// How much of an effect a tap puts on: enough to hear it at once.
+fn heard_amount(kind: EffectKind) -> f32 {
+    match kind {
+        // Low 60: the top taken off.
+        EffectKind::Filter => 0.3,
+        EffectKind::Eq => 0.65,
+        _ => 0.5,
+    }
+}
+
+/// The effect after this one on the Effects cell; nothing after the last.
+fn after(now: Option<EffectKind>) -> Option<EffectKind> {
+    match now {
+        None => Some(EFFECT_ORDER[0]),
+        Some(kind) => EFFECT_ORDER
+            .iter()
+            .position(|one| *one == kind)
+            .and_then(|at| EFFECT_ORDER.get(at + 1))
+            .copied(),
     }
 }
 
@@ -129,6 +163,44 @@ impl App {
             .collect()
     }
 
+    /// A tap on the selected pad's Effects cell: none, then each effect in turn, then none again.
+    /// A pad with more than one effect keeps them; those change on the Program tab.
+    fn next_effect(&mut self) {
+        let Some(pad) = self.pad() else {
+            return;
+        };
+        if pad.layers.is_empty() {
+            self.say("Put a sound on this pad first, in Sounds");
+            return;
+        }
+        let now = match pad.inserts.as_slice() {
+            [] => None,
+            [one] => Some(one.kind),
+            all => {
+                let count = all.len();
+                self.say(format!(
+                    "This pad has {count} effects. Change them on the Program tab"
+                ));
+                return;
+            }
+        };
+        let next = after(now);
+        // Each tap is its own step of undo.
+        self.edit_pad("fx", |pad| {
+            pad.inserts = next
+                .map(|kind| vec![effect_of(kind, heard_amount(kind))])
+                .unwrap_or_default();
+        });
+        let name = self.pad_name();
+        self.say(match next {
+            Some(kind) => format!(
+                "{} on {name}. Tap again for the next effect",
+                effect_name(kind)
+            ),
+            None => format!("No effect on {name}. Tap again for Filter"),
+        });
+    }
+
     pub(super) fn os_master(&self) -> Vec<Knob> {
         self.master_dials().iter().map(knob).collect()
     }
@@ -161,9 +233,10 @@ impl App {
                 self.sync();
             }
             Spot::Strip(index) if first => self.select(at(index)),
+            // The effect is picked right here: the tab never changes under the next tap.
             Spot::StripEffects(index) if first => {
                 self.select(at(index));
-                self.os = Some(Tab::Program);
+                self.next_effect();
             }
             Spot::TrackLevel(track) => self.edit_sequence("track level", |one| {
                 if let Some(track) = one.tracks.get_mut(track) {
@@ -327,16 +400,57 @@ mod tests {
     }
 
     #[test]
-    fn a_strip_names_its_effects_and_opens_them() {
+    fn a_strip_names_its_effect_and_steps_through_them_in_place() {
         let mut app = app();
         with_sound(&mut app, 2);
-        app.edit_pad("fx", |pad| pad.inserts = vec![effect(EffectKind::Space)]);
-        let strips = app.os_strips();
-        assert_eq!(strips[2].effects, ["Space"]);
+        app.edit_pad("fx", |pad| pad.inserts = vec![effect(EffectKind::Chorus)]);
+        assert_eq!(app.os_strips()[2].effects, ["Chorus"]);
         let fx = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripEffects(2));
         app.select(0);
         app.os_press(fx, middle(fx));
-        assert_eq!((app.selection.pad, app.os), (2, Some(Tab::Program)));
+        // The pad is picked and the next effect is on, and the Mixer stays.
+        assert_eq!((app.selection.pad, app.os), (2, Some(Tab::Mixer)));
+        assert_eq!(app.os_strips()[2].effects, ["Space"]);
+        app.os_release(fx);
+        app.os_press(fx, middle(fx));
+        assert!(app.os_strips()[2].effects.is_empty());
+        app.os_release(fx);
+        app.os_press(fx, middle(fx));
+        assert_eq!(app.os_strips()[2].effects, ["Filter"]);
+        // What it put on is heard: the filter is not left in the middle, where it does nothing.
+        let filter = &app.pad().unwrap().inserts[0];
+        assert!(filter.on && (filter.amount - 0.5).abs() > 0.1);
+    }
+
+    #[test]
+    fn taps_after_an_effect_cell_never_land_on_another_tab() {
+        let mut app = app();
+        with_sound(&mut app, 0);
+        let fx = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripEffects(0));
+        app.os_press(fx, middle(fx));
+        app.os_release(fx);
+        // The next taps go to the whole mix, as aimed, and turn on no pad mode.
+        for index in 0..3 {
+            let knob = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::Master(index));
+            app.os_press(knob, middle(knob));
+            app.os_release(knob);
+        }
+        assert_eq!(app.os, Some(Tab::Mixer));
+        assert_eq!((app.scale, app.chords), (None, 0));
+        assert!(app.os_view().banner.is_none());
+    }
+
+    #[test]
+    fn a_pad_with_many_effects_keeps_them_and_says_where_they_change() {
+        let mut app = app();
+        with_sound(&mut app, 1);
+        app.edit_pad("fx", |pad| {
+            pad.inserts = [EffectKind::Echo, EffectKind::Space].map(effect).to_vec()
+        });
+        let fx = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripEffects(1));
+        app.os_press(fx, middle(fx));
+        assert_eq!(app.os_strips()[1].effects, ["Echo", "Space"]);
+        assert_eq!(app.os, Some(Tab::Mixer));
     }
 
     #[test]

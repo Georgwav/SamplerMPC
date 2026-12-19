@@ -24,7 +24,10 @@ mod song;
 mod sounds;
 
 pub use export::{ExportSpot, ExportView};
-pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_level, lane_words};
+pub use grid::{
+    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, SNAP_NAMES, lane_level, lane_words, length_at,
+    length_level,
+};
 pub use main::pad_velocity;
 pub use mixer::{MixStrip, Out};
 pub use program::{Card, Control};
@@ -949,11 +952,15 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
         1.0,
         wide * 0.2,
     );
-    // The project, and that it is saved: everything saves by itself, and this says so.
+    // The beat, and that it is saved: everything saves by itself, and this says so. It is a
+    // key too, to the Beat sheet: save, a new beat, open another, export.
     if !view.project_name.is_empty() {
         let words = format!("{}  ·  {}", view.project_name, view.saved);
-        let x = wide - EDGE - pad_w - 28.0;
-        ui.text(&words, x, base, 13.0, ui.inks.dim, 1.0, wide * 0.18);
+        let w = measure(&TEXT, &words, 13.0).min(wide * 0.18) + 24.0;
+        let key = [wide - EDGE - pad_w - 22.0 - w, base - 19.0, w, 26.0];
+        let ink = ui.face(key, false);
+        ui.text(&words, key[0] + 12.0, base, 13.0, ink, 0.0, w - 24.0);
+        ui.hit(key, Spot::Project(ProjectSpot::Show));
     }
     if let Some((share, words)) = &view.progress {
         ui.fill([EDGE, base - 12.0, 12.0, 12.0], 6.0, ui.inks.accent);
@@ -1098,7 +1105,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     }
     let number = [right - 112.0, y, 112.0, h];
     // A field like any you type into: outlined, filled under the pointer, and while
-    // typing it shows the digits with a cursor, so it needs no line of help.
+    // typing it shows the digits with a cursor.
     let typing = view.typing.as_deref();
     if ui.over(number) || typing.is_some() {
         ui.fill(number, RADIUS.medium, ui.inks.line);
@@ -1123,6 +1130,18 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         1.0,
         80.0,
     );
+    // Nothing typed yet: the empty field says what to do.
+    if typing == Some("") {
+        ui.text(
+            "Type, Enter",
+            number[0] + 8.0,
+            y + 29.0,
+            12.0,
+            ui.inks.dim,
+            0.0,
+            56.0,
+        );
+    }
     ui.text(
         "BPM",
         number[0] + 76.0,

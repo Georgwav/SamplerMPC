@@ -45,9 +45,9 @@ pub enum PadRole {
     Notes(usize),
     /// 16 LEVELS: each pad a level of the selected sound.
     Levels,
-    /// SOUNDS turned to a sound: an empty pad takes it, the others play.
+    /// SOUNDS turned to a sound: the pad pressed takes it, in place of what was there.
     Put(SoundId),
-    /// SOUNDS turned to a Library row: an empty pad brings that sound in, the others play.
+    /// SOUNDS turned to a Library row: the pad pressed brings that sound in.
     Bring(usize),
     /// CHOP: pad N plays part N of the sound being chopped.
     Part,
@@ -206,12 +206,12 @@ impl App {
                 });
                 self.settle_put(id);
                 self.say(match was {
-                    Some(was) => format!(
-                        "{} replaced {was} on {}. UNDO: back",
+                    Some(was) if was != self.name() => format!(
+                        "{} replaced {was} on {}. UNDO brings {was} back",
                         self.name(),
                         self.pad_name()
                     ),
-                    None => format!(
+                    _ => format!(
                         "{} is on pad {}. Play it, or press REC to record it",
                         self.name(),
                         self.pad_name()
@@ -226,8 +226,8 @@ impl App {
         }
     }
 
-    /// On SOUNDS, the sound SELECT is turned to, if it is one of the project's own: pressing an
-    /// empty pad puts it there, no push needed. Not while a key has taken the pads over.
+    /// On SOUNDS, the sound SELECT is turned to, if it is one of the project's own: pressing a
+    /// pad puts it there, no push needed. Not while a key has taken the pads over.
     pub(super) fn sound_turned_to(&self) -> Option<SoundId> {
         if self.screen != Screen::Sounds || self.row == 0 || self.taken().is_some() {
             return None;
@@ -275,7 +275,7 @@ impl App {
         }
         if keep != Takes::Levels && self.levels {
             self.levels = false;
-            off.push("16 Levels are off");
+            off.push("Soft to hard is off");
         }
         if keep != Takes::Mute && self.mute {
             self.mute = false;
@@ -345,7 +345,7 @@ impl App {
             PadRole::Solo
         } else if self.mute {
             PadRole::Mute
-        } else if self.erase && (self.clearing || self.shift) {
+        } else if self.erase && (self.clearing || self.shift || self.clear_asked().is_some()) {
             PadRole::Clear
         } else if self.erase && self.screen == Screen::Steps {
             PadRole::EraseStep
@@ -438,7 +438,14 @@ impl App {
             ),
             PadRole::Clear => (
                 "Clear pad".to_owned(),
-                "Press a pad to take its sound off. BACK: cancel".to_owned(),
+                match self.clear_asked() {
+                    Some(pad) => format!(
+                        "Press {} again to remove {}. BACK: cancel",
+                        Self::label_of(pad),
+                        self.sound_on(pad).unwrap_or_default()
+                    ),
+                    None => "Press a pad, then again, to take its sound off. BACK: cancel".into(),
+                },
             ),
             PadRole::EraseStep => (
                 "Erase steps".to_owned(),
@@ -491,7 +498,7 @@ impl App {
                 };
                 (
                     format!(
-                        "16 Levels: {} {}{}",
+                        "Soft to hard: {} {}{}",
                         self.name(),
                         self.levels_of.name(),
                         self.repeat_words()
@@ -532,7 +539,14 @@ impl App {
             PadRole::Copy { .. } => format!("Press a pad to copy {} to it", self.name_of_copy()),
             PadRole::Solo => "Press pads to hear only those".into(),
             PadRole::Mute => "Press the pads to mute".into(),
-            PadRole::Clear => "Press a pad to clear its sound".into(),
+            PadRole::Clear => match self.clear_asked() {
+                Some(pad) => format!(
+                    "Press again to remove {} from pad {}",
+                    self.sound_on(pad).unwrap_or_default(),
+                    Self::label_of(pad)
+                ),
+                None => "Press a pad twice to take its sound off".into(),
+            },
             PadRole::EraseStep => "Press a lit step to take it away".into(),
             PadRole::Erase if self.screen == Screen::Sounds => {
                 "Push SELECT on a sound to remove it, or press a pad to erase its hits".into()
@@ -562,6 +576,7 @@ impl App {
             PadRole::Mute if used && muted => "Muted: unmute",
             PadRole::Mute if used => "Mute it",
             PadRole::Erase if self.has_hits(index) => "Erase hits",
+            PadRole::Clear if self.clear_asked() == Some(index) => "Again: take it off",
             PadRole::Clear if used => "Take it off",
             PadRole::Pick if used => "Pick it",
             _ => return None,
@@ -617,7 +632,7 @@ impl App {
             }
             Takes::Levels => {
                 self.levels = false;
-                self.say("16 Levels are off");
+                self.say("Soft to hard is off");
             }
         }
         self.changed = true;
@@ -734,7 +749,7 @@ mod pad_role_tests {
         // The pads, the banner and the press all follow MUTE.
         app.press_pad(2, 100);
         assert!(app.pads()[2].mute);
-        assert_eq!(app.pad_light(2), (2, 0.6));
+        assert_eq!(app.pad_light(2), (2, super::super::MUTED));
         app.press(Key::Back);
         assert_eq!(app.pad_role(), PadRole::Play);
         assert!(app.banner().is_none());
@@ -840,6 +855,9 @@ mod pad_role_tests {
         assert!(app.banner().unwrap().0.starts_with("Clear pad"));
         assert!(!app.pads()[2].layers.is_empty());
         app.press_pad(2, 100);
+        assert!(!app.pads()[2].layers.is_empty(), "the first press asks");
+        assert!(said(&app).starts_with("Press again"), "{}", said(&app));
+        app.press_pad(2, 100);
         assert!(
             app.pads()[2].layers.is_empty(),
             "the tapped SHIFT was not lost"
@@ -892,7 +910,7 @@ mod pad_role_tests {
         app.levels_of = LevelsOf::Loudness;
         app.press(Key::Full);
         assert!(!app.levels);
-        assert!(said(&app).contains("16 Levels are off"));
+        assert!(said(&app).contains("Soft to hard is off"));
         // LEVELS keeps the scale Notes had, and leaves its page.
         app.press(Key::Notes);
         app.kept_scale = 0;

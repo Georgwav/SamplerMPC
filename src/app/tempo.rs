@@ -1,4 +1,4 @@
-//! Setting the tempo by number: typing a BPM, and stepping it by whole or tenth beats.
+//! Setting the tempo by number: typing a BPM, and stepping it by whole or tenths of a BPM.
 
 use std::time::{Duration, Instant};
 
@@ -28,13 +28,13 @@ pub fn bpm_words(tempo: f64) -> String {
     }
 }
 
-/// Keeps a tempo in range, to a tenth of a beat.
+/// Keeps a tempo in range, to 0.1 BPM.
 fn tidy(tempo: f64) -> f64 {
     (tempo.clamp(SLOWEST, FASTEST) * 10.0).round() / 10.0
 }
 
 impl App {
-    /// Sets the tempo, kept in range and to a tenth of a beat.
+    /// Sets the tempo, kept in range and to 0.1 BPM.
     pub fn set_tempo(&mut self, tempo: f64) {
         if self.following_clock() {
             self.say("SYNC follows the MIDI clock, so its tempo is used");
@@ -115,23 +115,23 @@ impl App {
         }
     }
 
-    /// Pushing SELECT on the Tempo page: its turns go by tenths of a beat, or whole beats again.
-    pub fn toggle_fine_tempo(&mut self) {
-        self.fine_tempo = !self.fine_tempo;
-        self.say(if self.fine_tempo {
-            "SELECT steps tenths of a beat. Push again: whole beats"
+    /// Pushing SELECT on the Tempo page: RECORD from stop clicks one bar first, or not.
+    pub fn toggle_count_in(&mut self) {
+        self.count_first = !self.count_first;
+        self.say(if self.count_first {
+            "Count-in 1 bar: RECORD clicks a bar, then records"
         } else {
-            "SELECT steps whole beats. Push again: tenths"
+            "Count-in off: RECORD waits for your first pad"
         });
     }
 
-    /// SELECT steps tenths on the Tempo page when pushed to, or with SHIFT held.
+    /// SELECT steps 0.1 BPM on the Tempo page while SHIFT is held.
     pub fn fine_tempo(&self) -> bool {
-        self.fine_tempo || self.shift
+        self.shift
     }
 
     /// Steps the tempo up or down. Whole steps land on whole beats, so 120.4 goes to 121 or 120;
-    /// fine steps move by a tenth.
+    /// fine steps move by 0.1 BPM.
     pub fn step_tempo(&mut self, by: i32, fine: bool) {
         let now = self.sequence().tempo;
         let tempo = if fine {
@@ -337,13 +337,16 @@ mod tests {
     }
 
     #[test]
-    fn select_on_the_tempo_page_steps_tenths_and_a_click_on_the_bpm_starts_typing() {
+    fn a_push_on_the_tempo_page_sets_the_count_in_and_a_click_on_the_bpm_starts_typing() {
         let mut app = app();
         app.screen = super::super::Screen::Tempo;
-        // The device has no digits: its push changes how SELECT steps, never starts typing.
+        // The device has no digits: its push sets the count-in, never tenths or typing.
         app.push_select();
         assert_eq!(app.typed_tempo(), None);
-        assert!(app.fine_tempo());
+        assert!(app.count_first && !app.fine_tempo());
+        app.shift = true;
+        assert!(app.fine_tempo(), "SHIFT + turn steps 0.1 BPM");
+        app.shift = false;
 
         app.open_os();
         let view = app.os_view();

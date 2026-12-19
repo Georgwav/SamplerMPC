@@ -895,7 +895,7 @@ mod tests {
         let mut app = with_tone();
         assert!(app.banner().is_none());
         app.press(Key::Levels);
-        assert!(app.banner().unwrap().0.starts_with("16 Levels"));
+        assert!(app.banner().unwrap().0.starts_with("Soft to hard"));
         app.leave_mode();
         assert!(!app.levels && app.banner().is_none());
         app.press(Key::Notes);

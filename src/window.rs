@@ -676,7 +676,10 @@ impl Desk {
             Control::Knob(knob) => self.app.set_dial(knob, share),
             _ => self.app.set_fader(share as f32),
         }
-        if self.reading(control) != before {
+        // The three knobs over the pads click from step to step; MAIN VOLUME, REC GAIN and the
+        // fader are smooth pots and slide without a click, as real ones do.
+        let smooth = matches!(control, Control::Knob(VOLUME | GAIN) | Control::Fader);
+        if !smooth && self.reading(control) != before {
             self.detent();
         }
     }

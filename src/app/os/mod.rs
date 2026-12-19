@@ -378,6 +378,7 @@ impl App {
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             Spot::AddFile => return Ask::ChooseFile,
             Spot::Export(_) => self.open_export(),
+            Spot::Project(_) => self.open_project_sheet(false),
             Spot::FindFile => {
                 if let Some(id) = self.browse_chosen() {
                     return Ask::FindFile(id);
@@ -936,6 +937,7 @@ mod tests {
         let mut app = app();
         app.sequence_mut_for_test().tracks[0].events.clear();
         app.sequence_mut_for_test().swing = 0.5;
+        app.sequence_mut_for_test().length = Length::Bars(2);
         app.recording = Recording::On;
         app.start_pass();
         app.grid = 0;
@@ -967,12 +969,12 @@ mod tests {
         app.open_os();
         app.os = Some(Tab::Grid);
         let sequence = app.sequence().clone();
-        assert_eq!(app.os_grid(&sequence).total, 32);
+        assert_eq!(app.os_grid(&sequence).total, 16);
         app.grid = PPQ / 8;
-        assert_eq!(app.os_grid(&sequence).total, 64);
+        assert_eq!(app.os_grid(&sequence).total, 32);
         app.grid = PPQ / 6;
         let grid = app.os_grid(&sequence);
-        assert_eq!((grid.total, grid.bar, grid.beat), (48, 24, 6));
+        assert_eq!((grid.total, grid.bar, grid.beat), (24, 24, 6));
     }
 
     #[test]
@@ -1009,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lane_also_sets_chance_and_repeats() {
+    fn the_lane_also_sets_chance_roll_and_length() {
         let mut app = app();
         app.open_os();
         app.os = Some(Tab::Grid);
@@ -1027,7 +1029,7 @@ mod tests {
                 .copied()
                 .unwrap()
         };
-        for (kind, share) in [(1, 0.5), (2, 0.5)] {
+        for (kind, share) in [(1, 0.5), (2, 0.5), (3, 0.5)] {
             let key = find(&mut app, |spot| *spot == Spot::LaneKind(kind));
             app.os_press(key, middle(key));
             let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
@@ -1041,9 +1043,12 @@ mod tests {
         let event = first(&app);
         assert!((45..=55).contains(&event.chance), "{}", event.chance);
         assert_eq!(event.ratchet, 4);
+        // Length, in sixteenths as the Length knob sets it: halfway is a quarter note.
+        assert_eq!(event.length, PPQ);
         let view = app.os_view();
-        assert_eq!(view.grid.lane_kind, 2);
+        assert_eq!(view.grid.lane_kind, 3);
         assert_eq!(view.grid.marks[0][0].1, 4);
+        assert_eq!(crate::screen::os::lane_words(3, view.grid.lane[0]), "4/16");
     }
 
     #[test]

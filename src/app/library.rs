@@ -572,9 +572,9 @@ impl App {
         self.touched();
     }
 
+    /// The selected pad's name, as A05: the same on every screen.
     pub(super) fn pad_name(&self) -> String {
-        let bank = char::from(b'A' + (self.selection.pad / PADS_PER_BANK) as u8);
-        format!("{bank}{}", self.selection.pad % PADS_PER_BANK + 1)
+        Self::label_of(self.selection.pad)
     }
 
     /// The pad `place` would choose for a sound: the one it is on (true), or the next empty one.

@@ -1,5 +1,5 @@
-//! The project sheet: a card over everything with the project's name, ready to type over, and
-//! keys to copy it or throw it away.
+//! The Beat sheet: a card over everything with save, a new beat and export on top, the beat's
+//! name ready to type over, keys to copy it or throw it away, and the other beats to open.
 
 use super::*;
 
@@ -11,6 +11,12 @@ pub struct ProjectView {
     pub typed: Option<String>,
     /// Move to Trash has been pressed once and waits for the second press.
     pub trash: bool,
+    /// New beat has been pressed once and waits for the second press.
+    pub new: bool,
+    /// "Saved", "Saving" or "Not saved".
+    pub saved: &'static str,
+    /// The other beats to open: their place in the list of projects, and their name.
+    pub others: Vec<(usize, String)>,
     pub sounds: usize,
     /// Where it is kept.
     pub folder: String,
@@ -21,6 +27,13 @@ pub struct ProjectView {
 pub enum ProjectSpot {
     /// The card between its keys: does nothing but keep the sheet open.
     Card,
+    /// The Beat key on the top bar: opens the sheet.
+    Show,
+    Save,
+    New,
+    /// Another beat, by its place in the list of projects.
+    Open(usize),
+    Export,
     Name,
     Duplicate,
     Trash,
@@ -28,13 +41,21 @@ pub enum ProjectSpot {
 }
 
 const ROW: f32 = 40.0;
+/// The most other beats the sheet lists; the window's menu has them all.
+const OTHERS: usize = 6;
 
 pub(super) fn sheet(ui: &mut Ui, view: &ProjectView, wide: f32, tall: f32) {
     let mut shade = ui.inks.back;
     shade.apply_opacity(0.82);
     ui.fill([0.0, 0.0, wide, tall], 0.0, shade);
     ui.hit([0.0, 0.0, wide, tall], Spot::Project(ProjectSpot::Close));
-    let (w, h) = (520.0f32.min(wide - EDGE * 2.0), 300.0);
+    let others = view.others.len().min(OTHERS);
+    let open_h = if others == 0 {
+        0.0
+    } else {
+        34.0 + others.div_ceil(2) as f32 * (ROW + 8.0)
+    };
+    let (w, h) = (520.0f32.min(wide - EDGE * 2.0), 356.0 + open_h);
     let (x, y) = ((wide - w) / 2.0, ((tall - h) / 2.0).max(TOP_BAR));
     let card = [x, y, w, h];
     ui.fill(card, RADIUS.medium * 1.5, ui.inks.back);
@@ -42,7 +63,33 @@ pub(super) fn sheet(ui: &mut Ui, view: &ProjectView, wide: f32, tall: f32) {
     // A press on the card between keys keeps what is typed and the sheet open.
     ui.hit(card, Spot::Project(ProjectSpot::Card));
     let (ix, iw) = (x + 24.0, w - 48.0);
-    ui.text("Project", ix, y + 40.0, 22.0, ui.inks.ink, 0.0, iw);
+    ui.text("Beat", ix, y + 40.0, 22.0, ui.inks.ink, 0.0, iw);
+    ui.text(view.saved, ix + iw, y + 40.0, 14.0, ui.inks.dim, 1.0, 120.0);
+    // What is looked for first, on top: save, a new beat, export.
+    let third = (iw - 16.0) / 3.0;
+    let ty = y + 58.0;
+    ui.button(
+        [ix, ty, third, ROW],
+        "Save",
+        false,
+        Spot::Project(ProjectSpot::Save),
+    );
+    let new = [ix + third + 8.0, ty, third, ROW];
+    if view.new {
+        // Asking again, in the accent, before this beat is put away for an empty one.
+        ui.fill(new, RADIUS.medium, ui.inks.accent);
+        ui.label("Press again", new, 14.0, ui.inks.on_accent);
+        ui.hit(new, Spot::Project(ProjectSpot::New));
+    } else {
+        ui.button(new, "New beat", false, Spot::Project(ProjectSpot::New));
+    }
+    ui.button(
+        [ix + (third + 8.0) * 2.0, ty, third, ROW],
+        "Export…",
+        false,
+        Spot::Project(ProjectSpot::Export),
+    );
+    let y = y + 56.0;
     // The name: a field to click and type in.
     let field = [ix, y + 62.0, iw, ROW + 4.0];
     let typing = view.typed.is_some();
@@ -109,6 +156,19 @@ pub(super) fn sheet(ui: &mut Ui, view: &ProjectView, wide: f32, tall: f32) {
             Spot::Project(ProjectSpot::Trash),
         );
     }
+    // The other beats, two to a line: a press opens one, this one is saved as it goes.
+    if others > 0 {
+        ui.caption("OPEN ANOTHER BEAT", ix, by + ROW + 30.0, iw);
+        for (index, (at, name)) in view.others.iter().take(OTHERS).enumerate() {
+            let rect = [
+                ix + (index % 2) as f32 * (half + 8.0),
+                by + ROW + 40.0 + (index / 2) as f32 * (ROW + 8.0),
+                half,
+                ROW,
+            ];
+            ui.button(rect, name, false, Spot::Project(ProjectSpot::Open(*at)));
+        }
+    }
     let done = if typing { "Keep the name" } else { "Done" };
     let spot = if typing {
         ProjectSpot::Name
@@ -116,7 +176,7 @@ pub(super) fn sheet(ui: &mut Ui, view: &ProjectView, wide: f32, tall: f32) {
         ProjectSpot::Close
     };
     ui.button(
-        [ix, y + h - 24.0 - ROW, iw, ROW],
+        [ix, card[1] + h - 24.0 - ROW, iw, ROW],
         done,
         true,
         Spot::Project(spot),

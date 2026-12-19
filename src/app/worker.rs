@@ -622,8 +622,10 @@ mod tests {
                 length: 24_000,
                 beat: 0.0,
             },
-            folder: std::env::temp_dir(),
-            name: format!("samplermpc-{folder}-{}", std::process::id()),
+            // A folder of its own, which the test takes away again when it is done.
+            folder: std::env::temp_dir()
+                .join(format!("samplermpc-{folder}-{}", std::process::id())),
+            name: "Beat".into(),
             pads,
             ..first
         }
@@ -641,7 +643,7 @@ mod tests {
         assert!(peak(&played) < 0.5, "the kick is soft: {}", peak(&played));
         let (mix, files) = write_out(&export).unwrap();
         let written = files::read(&mix).unwrap().frames;
-        std::fs::remove_dir_all(mix.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(&export.folder).unwrap();
         assert_eq!((files, written.len()), (1, played.len()));
         let under = 20.0 * (peak(&written) / 0.891).log10();
         assert!(under.abs() < 0.1, "{under} dB from 1 dB under full level");
@@ -698,7 +700,7 @@ mod tests {
         let folder = mix.parent().unwrap().to_owned();
         let read = |name: &str| files::read(&folder.join(name)).unwrap().frames;
         let (kick, tone) = (read("A01 Kick.wav"), read("A02 Tone.wav"));
-        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(&export.folder).unwrap();
         assert_eq!(files, 3);
         for (written, pad) in [(&kick, 0), (&tone, 1)] {
             let alone = play(&export, vec![export.pattern.hits[pad]], &|_| {});

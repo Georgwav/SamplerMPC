@@ -1,9 +1,14 @@
 //! The Song tab: what it shows of the song, and what its clicks do.
 
 use super::*;
-use crate::project::model::SongStep;
+use crate::project::model::{Project, Sequence, SongStep, TrackKind};
 use crate::project::pattern;
-use crate::screen::os::{SongPart, SongView};
+use crate::screen::os::{Miniature, SongPart, SongView};
+
+/// The most pad rows a sequence's miniature shows: the busiest ones.
+const MINI_ROWS: usize = 8;
+/// The most hits in one of its rows; closer ones would be drawn as one anyway.
+const MINI_HITS: usize = 64;
 
 impl App {
     /// The song as the Song tab shows it.
@@ -18,6 +23,7 @@ impl App {
                 let index = place(step.sequence)?;
                 Some(SongPart {
                     name: self.project.sequences[index].name.clone(),
+                    sequence: index,
                     color: (index % 4) as u8,
                     repeats: step.repeats,
                     seconds: seconds_of(index),
@@ -66,6 +72,12 @@ impl App {
                 (one.name.clone(), (index % 4) as u8, length)
             })
             .collect();
+        let patterns = self
+            .project
+            .sequences
+            .iter()
+            .map(|one| miniature(&self.project, one))
+            .collect();
         let at = (!parts.is_empty()).then(|| self.song_at.min(parts.len() - 1));
         SongView {
             now: (self.song && self.playing())
@@ -74,6 +86,7 @@ impl App {
             parts,
             at,
             sequences,
+            patterns,
             shown: self.sequence().name.clone(),
             length,
             playing: self.song && self.playing(),
@@ -226,6 +239,55 @@ impl App {
     }
 }
 
+/// The hits of `sequence` in miniature: a row for each pad that plays, in the order the
+/// Grid tab lists them, with where each hit falls along one pass. Only the busiest pads get
+/// a row, and hits too close to tell apart at that size count as one.
+fn miniature(project: &Project, sequence: &Sequence) -> Miniature {
+    let ticks = sequence.ticks().max(1);
+    let mut rows: Vec<((usize, u8), Vec<f32>)> = Vec::new();
+    for (track, one) in sequence.tracks.iter().enumerate() {
+        for event in &one.events {
+            let key = (track, event.pad);
+            let at = (event.tick % ticks) as f32 / ticks as f32;
+            match rows.iter_mut().find(|(row, _)| *row == key) {
+                Some((_, hits)) => hits.push(at),
+                None => rows.push((key, vec![at])),
+            }
+        }
+    }
+    for (_, hits) in &mut rows {
+        hits.sort_by(f32::total_cmp);
+        let mut last = f32::MIN;
+        hits.retain(|at| {
+            let apart = *at - last >= 1.0 / MINI_HITS as f32;
+            if apart {
+                last = *at;
+            }
+            apart
+        });
+        hits.truncate(MINI_HITS);
+    }
+    // The busiest pads, then back in the order of the pads.
+    rows.sort_by_key(|(key, hits)| (std::cmp::Reverse(hits.len()), *key));
+    rows.truncate(MINI_ROWS);
+    rows.sort_by_key(|(key, _)| *key);
+    let color = |(track, pad): (usize, u8)| {
+        let TrackKind::Drum(program) = sequence.tracks[track].kind;
+        project
+            .programs
+            .get(&program)
+            .and_then(|program| program.pads.get(usize::from(pad)))
+            .map_or(0, |pad| pad.color)
+    };
+    Miniature {
+        steps: (ticks / STEP).max(1),
+        rows: rows
+            .into_iter()
+            .map(|(key, hits)| (color(key), hits))
+            .collect(),
+    }
+}
+
 /// "1 part", "2 parts".
 fn plural(count: usize, one: &str) -> String {
     match count {
@@ -238,11 +300,103 @@ fn plural(count: usize, one: &str) -> String {
 mod tests {
     use super::super::tests::{app, find_on, middle};
     use super::*;
+    use crate::project::model::Event;
     use crate::screen::os::Tab;
 
     fn press(app: &mut App, spot: Spot) {
         let key = find_on(app, Tab::Song, |found| *found == spot);
         app.os_press(key, middle(key));
+    }
+
+    /// A sequence of one bar with a hit on `pad` at each of `ticks`.
+    fn hits_on(project: &mut Project, hits: &[(u8, u32)]) {
+        let events = &mut project.sequences[0].tracks[0].events;
+        events.extend(hits.iter().map(|(pad, tick)| Event {
+            tick: *tick,
+            pad: *pad,
+            velocity: 100,
+            tune: 0,
+            length: STEP,
+            chance: 100,
+            ratchet: 1,
+            shape: Default::default(),
+        }));
+    }
+
+    #[test]
+    fn a_miniature_has_a_row_for_each_pad_that_plays_with_its_hits_in_place() {
+        let mut project = Project::new("Test");
+        let bar = project.sequences[0].ticks();
+        // Pad 3 on every beat, played in out of order; pad 1 once, half way.
+        hits_on(
+            &mut project,
+            &[
+                (2, bar / 2),
+                (2, 0),
+                (2, bar * 3 / 4),
+                (2, bar / 4),
+                (0, bar / 2),
+            ],
+        );
+        let TrackKind::Drum(program) = project.sequences[0].tracks[0].kind;
+        project.programs.get_mut(&program).unwrap().pads[2].color = 2;
+        let small = miniature(&project, &project.sequences[0]);
+        assert_eq!(small.steps, 16);
+        assert_eq!(
+            small.rows,
+            [(0, vec![0.5]), (2, vec![0.0, 0.25, 0.5, 0.75])],
+            "the top pad first, each row in its pad's colour"
+        );
+    }
+
+    #[test]
+    fn a_sequence_with_no_hits_has_an_empty_miniature() {
+        let project = Project::new("Test");
+        let small = miniature(&project, &project.sequences[0]);
+        assert!(small.rows.is_empty());
+        assert_eq!(small.steps, 16);
+    }
+
+    #[test]
+    fn a_miniature_keeps_to_the_busiest_pads_and_a_few_hits_each() {
+        let mut project = Project::new("Test");
+        let bar = project.sequences[0].ticks();
+        // Twelve pads: pad n plays n + 1 hits. Then one pad with a hit on every tick it can.
+        let mut hits = Vec::new();
+        for pad in 0..12u8 {
+            hits.extend((0..=u32::from(pad)).map(|hit| (pad, hit * STEP)));
+        }
+        hits.extend((0..bar).step_by(4).map(|tick| (20u8, tick)));
+        hits_on(&mut project, &hits);
+        let small = miniature(&project, &project.sequences[0]);
+        assert_eq!(small.rows.len(), MINI_ROWS);
+        let counts: Vec<usize> = small.rows.iter().map(|(_, hits)| hits.len()).collect();
+        assert_eq!(
+            counts,
+            [6, 7, 8, 9, 10, 11, 12, MINI_HITS],
+            "the quiet pads left out"
+        );
+        for (_, hits) in &small.rows {
+            assert!(hits.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(hits.iter().all(|at| (0.0..1.0).contains(at)));
+        }
+    }
+
+    #[test]
+    fn every_part_knows_which_miniature_is_its_own() {
+        let mut app = app();
+        app.new_sequence(false);
+        crate::app::os::tests::hit_on(&mut app);
+        press(&mut app, Spot::SongAdd(0));
+        press(&mut app, Spot::SongAdd(1));
+        let view = app.os_song();
+        assert_eq!(view.patterns.len(), view.sequences.len());
+        let rows = |part: usize| view.patterns[view.parts[part].sequence].rows.len();
+        assert_eq!(
+            (rows(0), rows(1)),
+            (0, 1),
+            "the empty one, then the one with a hit"
+        );
     }
 
     fn order(app: &App) -> Vec<(usize, u32)> {

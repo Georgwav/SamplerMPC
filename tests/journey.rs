@@ -815,7 +815,11 @@ fn the_pads_follow_one_mode_and_both_screens_name_it() {
     let device = player.app.page().banner;
     player.app.open_os();
     let touch = player.app.os_view();
-    assert_eq!(touch.banner, device, "both screens say the same");
+    // Both screens name the mode; the touch screen ends it with its own Leave key, not a
+    // key of the device.
+    let (named, by_touch) = touch.banner.clone().expect("the touch screen names it too");
+    assert_eq!(Some(&named), device.as_ref().map(|(what, _)| what));
+    assert_eq!(by_touch, "Tap pads to mute them. Leave: off");
     let (what, leave) = device.expect("MUTE is named");
     assert_eq!(what, "Mute");
     assert!(leave.contains("MUTE again: off"), "{leave}");

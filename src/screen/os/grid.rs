@@ -86,6 +86,53 @@ pub fn lane_words(kind: usize, level: f32) -> String {
     }
 }
 
+/// What each lane sets, in two plain words: written under its name on its key.
+pub const LANE_MEANS: [&str; 4] = ["how hard", "how often", "repeats", "how long"];
+
+/// What each lane does and how to change it: shown in the lane while it is empty, and said
+/// under the page when its key is pressed.
+pub const LANE_HELP: [&str; 4] = [
+    "Strength: how hard each hit plays. Drag a bar up for harder, down for softer",
+    "Chance: how often each hit plays. Drag a bar down and the hit comes and goes",
+    "Roll: quick repeats inside one step. Drag a bar up for more",
+    "Length: how long each hit rings. Tap a bar for the next length, or drag it",
+];
+
+/// A lane value said in full, for the line under the page: the lane's name, the value, and
+/// what that value does to the hit.
+pub fn lane_says(kind: usize, level: f32) -> String {
+    let name = LANES[kind.min(LANES.len() - 1)];
+    let value = lane_words(kind, level);
+    match kind {
+        1 => {
+            let percent = (level * 100.0).round() as u32;
+            match percent {
+                100.. => format!("{name} {value}: always plays"),
+                45..=55 => format!("{name} {value}: plays about half the time"),
+                _ => {
+                    let times = (percent as f32 / 10.0).round().max(1.0);
+                    format!("{name} {value}: plays about {times} times in 10")
+                }
+            }
+        }
+        2 => {
+            const COUNTS: [&str; 8] = [
+                "one", "two", "three", "four", "five", "six", "seven", "eight",
+            ];
+            match (level * 8.0).round().clamp(1.0, 8.0) as usize {
+                1 => format!("{name} {value}: one hit, no repeats"),
+                times => format!(
+                    "{name} {value}: {} quick hits in this step",
+                    COUNTS[times - 1]
+                ),
+            }
+        }
+        3 => format!("{name} {value}"),
+        _ if level >= 0.995 => format!("{name} {value}, as hard as it goes"),
+        _ => format!("{name} {value}"),
+    }
+}
+
 /// What the cells and recorded hits snap to, coarse to fine; the last one leaves them as played.
 pub const SNAP_NAMES: [&str; 5] = ["1/8", "1/16", "1/16T", "1/32", "Off"];
 
@@ -199,7 +246,7 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             };
             // The pad's colour, swelling with a ring while it plays.
             let dot = (row * 0.18).min(4.5);
-            let (cx, cy) = (x + 8.0 + dot, ry + row / 2.0);
+            let (cx, cy) = (x + 6.0 + dot, ry + row / 2.0);
             if pad.lit > 0.05 && pad.used {
                 let ring = dot + 2.0 + 2.0 * pad.lit;
                 ui.outline(
@@ -219,7 +266,8 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
                 crate::app::App::label_of(view.bank * crate::project::model::PADS_PER_BANK + index),
                 if pad.used { pad.name.as_str() } else { "" }
             );
-            ui.text(&label, x + 18.0, base, size, ink, 0.0, names - 48.0);
+            // Clear of the dot at its biggest, so every row's words start on one line.
+            ui.text(&label, x + 22.0, base, size, ink, 0.0, names - 52.0);
             // A muted pad says so where its play mark goes.
             if pad.mute && !over {
                 ui.text("M", x + names - 22.0, base, size * 0.9, ink, 0.5, 14.0);
@@ -473,9 +521,15 @@ fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     let h = TOOLS;
     let size = 13.0;
     let base = y + h / 2.0 + size * 0.36;
-    ui.text("Snap", x, base, size, ui.inks.dim, 0.0, 44.0);
+    // Snap is the size of a cell: the row says so where there is room for it.
+    let (snap, snap_w) = if w < 900.0 {
+        ("Snap", 44.0)
+    } else {
+        ("Snap · step size", 112.0)
+    };
+    ui.text(snap, x, base, size, ui.inks.dim, 0.0, snap_w);
     let each = if w < 720.0 { 40.0 } else { 52.0 };
-    let snaps = [x + 44.0, y, each * SNAP_NAMES.len() as f32, h];
+    let snaps = [x + snap_w, y, each * SNAP_NAMES.len() as f32, h];
     ui.segments(snaps, &SNAP_NAMES, grid.snap, (true, size), |index| {
         Some(Spot::Snap(index))
     });
@@ -550,11 +604,25 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
         ];
         let on = index == grid.lane_kind;
         let ink = ui.face(rect, on);
-        ui.label(name, rect, 12.5, ink);
+        // Under each name, what it sets, where the key is wide enough for the words.
+        if wide >= 62.0 {
+            let [kx, ky, kw, kh] = rect;
+            ui.label(name, [kx, ky + 3.0, kw, kh / 2.0], 13.0, ink);
+            let faint = if on {
+                mix(ui.inks.back, ui.inks.ink, 0.3)
+            } else {
+                ui.inks.dim
+            };
+            let means = [kx, ky + kh / 2.0 - 2.0, kw, kh / 2.0 - 2.0];
+            ui.label(LANE_MEANS[index], means, 11.5, faint);
+        } else {
+            ui.label(name, rect, 12.5, ink);
+        }
         if !on {
             ui.hit(rect, Spot::LaneKind(index));
         }
     }
+    let help = LANE_HELP[grid.lane_kind.min(LANE_HELP.len() - 1)];
     let color = pad_color(
         match &grid.keys {
             Some(keys) => keys.color,
@@ -578,9 +646,18 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
         } else {
             &view.chosen.name
         };
+        // An empty lane says what it is for: there is nothing in the way of the words.
+        let half = [lx, ly + lh / 2.0 - 22.0, lw, 22.0];
+        ui.label(help, half, 13.0, ui.inks.ink);
+        let below = [lx, ly + lh / 2.0, lw, 22.0];
+        let add = if grid.keys.is_some() {
+            "Tap a cell to add a note"
+        } else {
+            "Tap a cell in its row to add one"
+        };
         ui.label(
-            &format!("{who} has no hits in these bars"),
-            lane,
+            &format!("{who} has no hits in these bars. {add}"),
+            below,
             13.0,
             ui.inks.dim,
         );

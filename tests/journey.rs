@@ -184,7 +184,7 @@ fn add_a_loop_and_chop_it_onto_pads() {
             .banner
             .is_some_and(|(what, _)| what == "Press a pad: My loop")
     });
-    player.app.press(Key::Bank);
+    assert_eq!(player.app.bank(), 1, "bank A is full: the pads show bank B");
     player.app.press_pad(0, 100);
     assert_eq!(player.app.page().title, "My loop");
     assert_eq!(player.app.selection.pad, 16);
@@ -341,7 +341,6 @@ fn the_device_samples_itself() {
             .banner
             .is_some_and(|(what, _)| what == "Press a pad: Take")
     });
-    player.app.press(Key::Bank);
     player.app.press_pad(0, 100);
     assert_eq!(player.app.selection.pad, 16);
     let sound = player.app.selection.sound_of(&player.app.project);
@@ -351,29 +350,121 @@ fn the_device_samples_itself() {
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
-#[test]
-fn a_dropped_folder_goes_into_sounds_not_onto_pads() {
-    let mut player = Player::new("pack");
-    let pack = player.home.join("Pack");
-    std::fs::create_dir_all(pack.join("Drums")).unwrap();
+/// A short tone, as a file.
+fn tone_file(path: &std::path::Path) {
     let tone: Vec<_> = (0..4800)
         .map(|i| [(i as f32 * 0.05).sin() * 0.5; 2])
         .collect();
-    for name in ["a.wav", "b.wav", "Drums/c.wav"] {
-        files::write(&pack.join(name), &tone, RATE).unwrap();
+    files::write(path, &tone, RATE).unwrap();
+}
+
+/// Every pad in use but `empty`.
+fn fill_pads(player: &mut Player, empty: impl Fn(usize) -> bool) {
+    let kick = pad_of(player, 0);
+    for program in player.app.project.programs.values_mut() {
+        for (index, pad) in program.pads.iter_mut().enumerate() {
+            *pad = if empty(index) {
+                Default::default()
+            } else {
+                kick.clone()
+            };
+        }
     }
-    std::fs::write(pack.join("broken.wav"), b"not a sound").unwrap();
-    let sounds = player.app.project.sounds.len();
-    player.app.add_files(vec![pack]);
+}
+
+fn drop_and_wait(player: &mut Player, paths: Vec<PathBuf>, done: &str) {
+    player.app.add_files(paths);
     player.until(|player| {
         player.run(0.01);
-        player.app.page().hint.starts_with("Added")
+        player.app.page().hint.starts_with(done)
     });
+}
+
+#[test]
+fn a_dropped_folder_of_drums_is_a_kit_on_the_first_empty_bank() {
+    let mut player = Player::new("kit");
+    let drums = player.home.join("My Drums");
+    std::fs::create_dir_all(&drums).unwrap();
+    for name in ["Snare", "Open Hat", "Kick", "Hat", "Clap", "808"] {
+        tone_file(&drums.join(format!("{name}.wav")));
+    }
+    std::fs::write(drums.join("broken.wav"), b"not a sound").unwrap();
+    let sounds = player.app.project.sounds.len();
+    let undo_before = player.app.project.clone();
+    drop_and_wait(&mut player, vec![drums], "My Drums");
     assert_eq!(
         player.app.page().hint,
-        "Added 3 sounds. They are in SOUNDS, under Files (1 could not be read)"
+        "My Drums: 6 sounds on bank B, pads 1-6. UNDO takes them off (1 could not be read)"
     );
-    assert_eq!(player.app.project.sounds.len(), sounds + 3);
+    assert_eq!(player.app.project.sounds.len(), sounds + 6);
+    // Bank A keeps the starter kit; bank B has them A to Z from pad 1, and shows.
+    assert_eq!(player.app.bank(), 1);
+    assert_eq!(player.app.selection.pad, 16);
+    let name_on = |player: &Player, pad: usize| {
+        let layer = pad_of(player, pad).layers.first().cloned();
+        layer.map(|layer| player.app.project.sounds[&layer.sound].name.clone())
+    };
+    let kit: Vec<_> = (16..22).filter_map(|pad| name_on(&player, pad)).collect();
+    assert_eq!(kit, ["808", "Clap", "Hat", "Kick", "Open Hat", "Snare"]);
+    assert!(pad_of(&player, 22).layers.is_empty());
+    player.until(|player| player.tap(0) > 0.02);
+    // SOUNDS lists the newest first: the six read A to Z.
+    let listed: Vec<_> = (player.app.project.sounds.values().rev().take(6))
+        .map(|sound| sound.name.clone())
+        .collect();
+    assert_eq!(listed, kit);
+    // One UNDO takes them all off the pads and out of SOUNDS.
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.project.sounds, undo_before.sounds);
+    assert_eq!(player.app.project.programs, undo_before.programs);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_kit_takes_a_run_of_empty_pads_or_stays_in_sounds() {
+    let mut player = Player::new("kit-room");
+    let pack = player.home.join("Pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    for name in ["c", "a", "b"] {
+        tone_file(&pack.join(format!("{name}.wav")));
+    }
+    // No empty bank, but pads 7-9 of bank C are free.
+    fill_pads(&mut player, |pad| {
+        (38..41).contains(&pad) || pad % 5 == 0 && pad > 47
+    });
+    drop_and_wait(&mut player, vec![pack.clone()], "Pack");
+    assert_eq!(
+        player.app.page().hint,
+        "Pack: 3 sounds on bank C, pads 7-9. UNDO takes them off"
+    );
+    assert_eq!(player.app.bank(), 2);
+    // No three empty pads in a row anywhere: SOUNDS only, and it says so.
+    fill_pads(&mut player, |pad| pad % 2 == 1);
+    let pads = player.app.project.programs.clone();
+    drop_and_wait(&mut player, vec![pack], "Added");
+    assert_eq!(
+        player.app.page().hint,
+        "Added 3 sounds. No 3 empty pads in a row: they are in SOUNDS, under Files"
+    );
+    assert_eq!(player.app.project.programs, pads);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_dropped_sample_pack_goes_into_sounds_not_onto_pads() {
+    let mut player = Player::new("pack");
+    let pack = player.home.join("Pack");
+    std::fs::create_dir_all(pack.join("Drums")).unwrap();
+    for at in 0..17 {
+        tone_file(&pack.join(format!("Drums/hit {at}.wav")));
+    }
+    let sounds = player.app.project.sounds.len();
+    drop_and_wait(&mut player, vec![pack], "Added");
+    assert_eq!(
+        player.app.page().hint,
+        "Added 17 sounds. They are in SOUNDS, under Files"
+    );
+    assert_eq!(player.app.project.sounds.len(), sounds + 17);
     // Bank B stays empty: nothing was put on a pad.
     assert_eq!(player.app.selection.pad, 0);
     assert!(
@@ -384,6 +475,100 @@ fn a_dropped_folder_goes_into_sounds_not_onto_pads() {
             .values()
             .all(|program| { program.pads[16..].iter().all(|pad| pad.layers.is_empty()) })
     );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// One sound dropped waits for a pad: the pads show a bank with empty ones, and with none
+/// left a press replaces, which UNDO gives back.
+#[test]
+fn one_dropped_sound_shows_a_bank_with_empty_pads() {
+    let mut player = Player::new("one-drop");
+    let file = player.home.join("Loop.wav");
+    std::fs::create_dir_all(&player.home).unwrap();
+    tone_file(&file);
+    player.app.add_files(vec![file.clone()]);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().banner.is_some()
+    });
+    let (what, leave) = player.app.page().banner.unwrap();
+    assert_eq!(what, "Press a pad: Loop");
+    assert!(
+        leave.starts_with("Blinking pads on bank B are empty"),
+        "{leave}"
+    );
+    assert!(!leave.contains("BACK"), "{leave}");
+    assert_eq!(player.app.bank(), 1);
+    player.app.press(Key::Back);
+    assert!(player.app.page().banner.is_none(), "BACK still cancels");
+    // Every pad used: a press replaces, and one UNDO gives the old sound back.
+    fill_pads(&mut player, |_| false);
+    let before = player.app.project.clone();
+    player.app.add_files(vec![file]);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().banner.is_some()
+    });
+    let (_, leave) = player.app.page().banner.unwrap();
+    assert!(
+        leave.starts_with("Every pad is used: press a pad to replace its sound"),
+        "{leave}"
+    );
+    player.app.press_pad(2, 100);
+    assert!(player.app.page().banner.is_none());
+    assert!(player.app.page().hint.contains("UNDO"));
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.project.programs, before.programs);
+    assert_eq!(player.app.project.sounds, before.sounds);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// CHOP while a dropped sound waits: it goes on the first empty pad and CHOP opens on it.
+/// Another page key keeps it in SOUNDS only.
+#[test]
+fn chop_while_a_dropped_sound_waits_chops_that_sound() {
+    let mut player = Player::new("drop-chop");
+    let file = player.home.join("Soul Loop.wav");
+    std::fs::create_dir_all(&player.home).unwrap();
+    tone_file(&file);
+    let wait = |player: &mut Player| {
+        player.until(|player| {
+            player.run(0.01);
+            player.app.page().banner.is_some()
+        })
+    };
+    let a09 = pad_of(&player, 8);
+    player.app.add_files(vec![file.clone()]);
+    wait(&mut player);
+    player.app.press(Key::Open(Screen::Chop));
+    assert_eq!(player.app.screen, Screen::Chop);
+    assert_eq!(player.app.selection.pad, 16);
+    let sound = player.app.selection.sound_of(&player.app.project);
+    assert_eq!(sound.unwrap().name, "Soul Loop");
+    assert_eq!(
+        player.app.page().hint,
+        "Soul Loop is on pad B1. Push SELECT to put its parts on pads"
+    );
+    assert!(player.app.page().banner.is_none());
+    assert_eq!(pad_of(&player, 8), a09, "the starter kit is untouched");
+    // One UNDO takes it off the pad and out of SOUNDS.
+    let sounds = player.app.project.sounds.len();
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.project.sounds.len(), sounds - 1);
+    assert!(pad_of(&player, 16).layers.is_empty());
+    // STEPS while one waits: it stays in SOUNDS, on no pad, and STEPS opens.
+    player.app.press(Key::Open(Screen::Chop));
+    player.app.add_files(vec![file]);
+    wait(&mut player);
+    player.app.press(Key::Open(Screen::Steps));
+    assert_eq!(player.app.screen, Screen::Steps);
+    assert!(player.app.page().banner.is_none());
+    assert_eq!(
+        player.app.page().hint,
+        "Soul Loop stays in SOUNDS, on no pad"
+    );
+    assert_eq!(player.app.project.sounds.len(), sounds);
+    assert!(pad_of(&player, 16).layers.is_empty());
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
@@ -697,10 +882,8 @@ fn two_chops_on_pads_you_choose_pitched_crunched_and_looped_with_an_808() {
             player.run(0.01);
             player.app.page().banner.is_some()
         });
-        // Bank A holds the kit: the two files go on B1 and B2.
-        if player.app.selection.pad < 16 {
-            player.app.press(Key::Bank);
-        }
+        // Bank A holds the kit: the pads show bank B, and the two files go on B1 and B2.
+        assert_eq!(player.app.bank(), 1);
         player.app.press_pad(usize::from(name == "Keys"), 100);
         assert_eq!(player.app.page().title, name);
     }
@@ -1138,7 +1321,6 @@ fn chop_pads_play_parts_and_hand_cuts_are_kept_until_you_say() {
         player.run(0.01);
         player.app.page().banner.is_some()
     });
-    player.app.press(Key::Bank);
     player.app.press_pad(0, 100);
     player.app.press(Key::Open(Screen::Chop));
     // Four equal parts: pads 1 to 4 play them, the rest stay dark.
@@ -1220,7 +1402,7 @@ fn sounds_knobs_shape_what_you_hear_and_a_used_pad_keeps_its_mix() {
     player.app.turn_select(1);
     player.app.push_select();
     let (_, leave) = player.app.page().banner.expect("it waits for a pad");
-    assert!(leave.contains("used pad"), "{leave}");
+    assert!(leave.contains("replace"), "{leave}");
     player.app.press_pad(1, 100);
     let pad = pad_of(&player, 1);
     assert_ne!(pad.layers[0].sound, old);

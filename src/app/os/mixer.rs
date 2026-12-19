@@ -77,6 +77,8 @@ fn heard_amount(kind: EffectKind) -> f32 {
         // Low 60: the top taken off.
         EffectKind::Filter => 0.3,
         EffectKind::Eq => 0.65,
+        // A room, not a hall: a drum rings for about a second and a half.
+        EffectKind::Space => 0.24,
         _ => 0.5,
     }
 }

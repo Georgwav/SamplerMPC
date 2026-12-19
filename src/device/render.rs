@@ -1053,6 +1053,10 @@ fn lit_source() -> String {
     let number = |path: &str| format!("{:?}", design::number(path));
     let [r, g, b] = design::linear("material.engraving.color");
     let [lr, lg, lb] = design::linear("material.lens.color");
+    let rgb = |path: &str| {
+        let [r, g, b] = design::linear(path);
+        format!("vec3f({r:?}, {g:?}, {b:?})")
+    };
     let tokens = [
         ("GRAIN_SIZE", number("material.frame.grain.size")),
         ("GRAIN_STRENGTH", number("material.frame.grain.strength")),
@@ -1100,6 +1104,30 @@ fn lit_source() -> String {
         ("WEAR_RADIUS", number("material.plastic.wear.radius")),
         ("WEAR_POLISH", number("material.plastic.wear.polish")),
         ("WEAR_DARKEN", number("material.plastic.wear.darken")),
+        ("DUST", number("material.dirt.dust.share")),
+        ("DUST_SIZE", number("material.dirt.dust.size")),
+        ("DUST_COLOR", rgb("material.dirt.dust.color")),
+        ("GRIME", number("material.dirt.grime.share")),
+        ("GRIME_COLOR", rgb("material.dirt.grime.color")),
+        ("SPECK_CELL", number("material.dirt.specks.cell")),
+        ("SPECK_SHARE", number("material.dirt.specks.share")),
+        ("SPECK_SIZE", number("material.dirt.specks.size")),
+        ("PRINT_SHARE", number("material.dirt.prints.share")),
+        ("PRINT_CELL", number("material.dirt.prints.cell")),
+        ("PRINT_RIDGE", number("material.dirt.prints.ridge")),
+        ("PRINT", number("material.dirt.prints.strength")),
+        ("SCRATCH_SHARE", number("material.dirt.scratches.share")),
+        ("SCRATCH_CELL", number("material.dirt.scratches.cell")),
+        ("SCRATCH_WIDTH", number("material.dirt.scratches.width")),
+        ("SCRATCH", number("material.dirt.scratches.strength")),
+        ("EDGE_WEAR", number("material.dirt.edges.strength")),
+        ("EDGE_COLOR", rgb("material.dirt.edges.color")),
+        ("AGE", number("material.dirt.age")),
+        ("KEY_RADIUS", number("material.dirt.keys.radius")),
+        ("KEY_POLISH", number("material.dirt.keys.polish")),
+        ("KEY_DARKEN", number("material.dirt.keys.darken")),
+        ("GLASS_DUST", number("material.dirt.glass.dust")),
+        ("GLASS_SCRATCH", number("material.dirt.glass.scratches")),
         ("RING_HOTSPOTS", number("material.ringLight.hotspots")),
         ("RING_RIPPLE", number("material.ringLight.ripple")),
         ("RING_LEAK", number("material.ringLight.leak")),

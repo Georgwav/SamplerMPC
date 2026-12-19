@@ -65,6 +65,11 @@ const LEAN_IN: Feel = Feel {
     stiffness: 60.0,
     damping: 15.5,
 };
+/// Switched on, the lights take this long to come up across the device (s); switched off,
+/// this long to die.
+const POWER: (f32, f32) = (0.7, 0.3);
+/// How much of the device's width is coming on at one moment.
+const POWER_EDGE: f32 = 0.4;
 /// How much brighter a knob's ring or the fader's dots glow while held.
 const HELD_GLOW: f32 = 1.6;
 const TURN: Feel = Feel {
@@ -186,6 +191,8 @@ pub struct Stage {
     head: [Spring; 2],
     /// Where the pointer is in the window (0 to 1 across and down), if it is in it.
     pointer: Option<Vec2>,
+    /// How far the power has come up, 0 dark to 1 on, and whether it is switched on.
+    power: (f32, bool),
     slide: Spring,
     lights: HashMap<String, Light>,
     meter: [f32; 2],
@@ -476,6 +483,7 @@ impl Stage {
             blend: Spring::at(1.0),
             head: [Spring::default(); 2],
             pointer: None,
+            power: (1.0, true),
             slide: Spring::default(),
             lights,
             meter: [0.0; 2],
@@ -771,6 +779,49 @@ impl Stage {
         }
     }
 
+    /// A finger moving on a pad it holds down: the pad rocks after it.
+    pub fn lean(&mut self, control: Control, at: Vec2) {
+        for target in self.targets.iter().filter(|it| it.control == control) {
+            if let Some((lean, _)) = self.leans.get_mut(&target.part) {
+                *lean = (at - Vec2::splat(0.5)).clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
+            }
+        }
+    }
+
+    /// Switched on from dark: the lights come up across the device, left to right.
+    pub fn switch_on(&mut self) {
+        self.power = (0.0, true);
+    }
+
+    /// Switched off: the lights die away.
+    pub fn switch_off(&mut self) {
+        self.power.1 = false;
+    }
+
+    /// Whether it has gone dark after being switched off.
+    pub fn dark(&self) -> bool {
+        self.power == (0.0, false)
+    }
+
+    /// How bright the screen's backlight is, 0 to 1: it comes up after the first lights.
+    pub fn backlight(&self) -> f32 {
+        let lit = ((self.power.0 - 0.25) / 0.75).clamp(0.0, 1.0);
+        lit * lit * (3.0 - 2.0 * lit)
+    }
+
+    /// How much of its light a lamp this far across the device (0 left to 1 right) gives while
+    /// the power comes up or dies.
+    fn powered(&self, across: f32) -> f32 {
+        let lit = ((self.power.0 * (1.0 + POWER_EDGE) - across) / POWER_EDGE).clamp(0.0, 1.0);
+        lit * lit * (3.0 - 2.0 * lit)
+    }
+
+    /// How far across the device a part sits, 0 at its left edge to 1 at its right.
+    fn across(&self, part: usize) -> f32 {
+        let middle = (self.parts[part].min.x + self.parts[part].max.x) / 2.0;
+        ((middle - self.min.x) / (self.max.x - self.min.x)).clamp(0.0, 1.0)
+    }
+
     fn light(&mut self, name: &str, color: Vec3, level: f32) {
         if let Some(light) = self.lights.get_mut(name) {
             light.color = color;
@@ -872,6 +923,17 @@ impl Stage {
                 );
             }
         }
+        let (lit, on) = self.power;
+        let aim = if on { 1.0 } else { 0.0 };
+        if lit != aim {
+            let by = dt as f32 / if on { POWER.0 } else { POWER.1 };
+            self.power.0 = if on {
+                (lit + by).min(1.0)
+            } else {
+                (lit - by).max(0.0)
+            };
+            moving = true;
+        }
         for light in self.lights.values_mut() {
             light.flash *= (-dt as f32 * FLASH_DECAY).exp();
             if light.flash < 0.01 {
@@ -960,7 +1022,8 @@ impl Stage {
                 } else {
                     1.0
                 };
-                let strength = if self.bright { 1.1 } else { 0.5 } * held;
+                let strength =
+                    if self.bright { 1.1 } else { 0.5 } * held * self.powered(self.across(index));
                 state.glow = color.extend((share * 40.0).clamp(0.0, 1.0) * strength);
                 state.ring = Vec4::new(centre.x, centre.z, share, SWEEP);
             } else if part.name == "fader-cap" {
@@ -971,7 +1034,8 @@ impl Stage {
         }
         for light in self.lights.values() {
             let glow = (light.level.value as f32).max(light.flash);
-            let strength = if self.bright { 1.3 } else { 0.55 };
+            let strength =
+                if self.bright { 1.3 } else { 0.55 } * self.powered(self.across(light.part));
             states[light.part].glow = light.color.extend(glow * strength);
             // The cap round the LED carries a little of its light.
             if let Some(host) = self.parts[light.part].parent
@@ -987,7 +1051,7 @@ impl Stage {
 }
 
 /// Every part's lamp and finish: LEDs are lenses; pads, keys and knobs are moulded caps, each
-/// knowing where on it its LED sits; a knob's ring knows how far out it reaches.
+/// knowing where on it its LED sits and where it is touched; a knob's ring knows how far out it reaches.
 fn looks(parts: &[Part]) -> Vec<(Vec4, Vec4)> {
     let mut resting: Vec<Mat4> = Vec::with_capacity(parts.len());
     for part in parts {
@@ -1019,7 +1083,10 @@ fn looks(parts: &[Part]) -> Vec<(Vec4, Vec4)> {
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
             {
-                (Vec4::ZERO, Finish::Moulded.code())
+                // Where a finger lands, for the shine and grime it leaves.
+                let middle = lamp(part.min, part.max, index);
+                let finish = Finish::Moulded.code();
+                (Vec4::ZERO, Vec4::new(finish.x, 0.0, middle.x, middle.y))
             } else {
                 (Vec4::ZERO, Finish::Plain.code())
             }
@@ -1405,5 +1472,79 @@ mod tests {
         let (soft, _) = deepest(Vec2::splat(0.5), 0.0);
         let (hard, _) = deepest(Vec2::splat(0.5), 1.0);
         assert!(hard < soft - 0.0008, "{soft} {hard}");
+    }
+
+    #[test]
+    fn a_held_pad_rocks_after_the_finger_that_moves_on_it() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        let pad = stage
+            .parts
+            .iter()
+            .position(|part| part.name == "pad-5")
+            .unwrap();
+        let (min, max) = (stage.parts[pad].min, stage.parts[pad].max);
+        let middle = (min + max) / 2.0;
+        let rest = stage.states()[pad].world.inverse();
+        // How much lower the pad's right edge is than its left.
+        let tipped = |stage: &Stage| {
+            let now = stage.states()[pad].world * rest;
+            let left = now.transform_point3(Vec3::new(min.x, max.y, middle.z)).y;
+            left - now.transform_point3(Vec3::new(max.x, max.y, middle.z)).y
+        };
+        stage.hit(Control::Pad(5), Vec2::new(0.05, 0.5), 1.0, 0.0);
+        for frame in 1..60 {
+            stage.step(f64::from(frame) / 240.0, 1.0 / 240.0);
+        }
+        assert!(
+            tipped(&stage) < -0.0003,
+            "down on the left: {}",
+            tipped(&stage)
+        );
+        stage.lean(Control::Pad(5), Vec2::new(0.95, 0.5));
+        assert!(
+            tipped(&stage) > 0.0003,
+            "now on the right: {}",
+            tipped(&stage)
+        );
+        stage.lean(Control::Key(Key::Play), Vec2::ONE);
+        stage.press(Control::Pad(5), false, 1.0);
+        settle(&mut stage);
+        assert!(tipped(&stage).abs() < 1e-6);
+    }
+
+    #[test]
+    fn switched_on_the_lights_come_up_from_the_left_and_switched_off_they_die() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        assert_eq!(stage.backlight(), 1.0);
+        assert!(!stage.dark());
+        stage.light("led-pad-0", Vec3::ONE, 1.0);
+        stage.light("led-pad-3", Vec3::ONE, 1.0);
+        settle(&mut stage);
+        let lamps = |stage: &Stage| {
+            let states = stage.states();
+            let glow = |name: &str| states[stage.lights[name].part].glow.w;
+            (glow("led-pad-0"), glow("led-pad-3"))
+        };
+        let full = lamps(&stage);
+        assert!(full.0 > 0.5 && full.1 > 0.5, "{full:?}");
+        stage.switch_on();
+        assert_eq!(lamps(&stage), (0.0, 0.0));
+        assert_eq!(stage.backlight(), 0.0);
+        // Part of the way up the left pad's lamp leads the right one, and the screen follows.
+        for frame in 1..=24 {
+            stage.step(f64::from(frame) / 60.0, 1.0 / 60.0);
+        }
+        let (left, right) = lamps(&stage);
+        assert!(left > right && right < full.1, "{left} {right}");
+        assert!(stage.backlight() > 0.0 && stage.backlight() < 1.0);
+        let frames = settle(&mut stage);
+        assert!(frames < 40, "on within a second: {frames}");
+        assert_eq!(lamps(&stage), full);
+        assert_eq!(stage.backlight(), 1.0);
+        stage.switch_off();
+        assert!(!stage.dark());
+        assert!(settle(&mut stage) < 30);
+        assert!(stage.dark());
+        assert_eq!(lamps(&stage), (0.0, 0.0));
     }
 }

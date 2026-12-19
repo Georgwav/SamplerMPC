@@ -92,6 +92,8 @@ const REPLACE_WARNING: &str = "Pads you play replace their old hits. OVERDUB kee
 /// take does to hits already there before any are lost.
 const ARMED_WORDS: &str = "First pad starts it. Pads you play replace their old hits";
 const ARMED_EMPTY: &str = "Record starts on your first pad. OVERDUB adds to a beat";
+/// The same with the click off: an empty beat gives nothing to play to, so it names the key.
+const ARMED_SILENT: &str = "Record starts on your first pad. METRONOME: a click to play to";
 const MESSAGE: Duration = Duration::from_secs(4);
 /// How long the sequence's number stays lit after NEXT SEQ.
 /// Longest sound, in seconds, whose clip is made at once when it is put on a pad: a few
@@ -434,7 +436,7 @@ pub struct App {
     /// What each step of `past` and `future` was, lined up from their ends: undo names it.
     past_what: Vec<&'static str>,
     future_what: Vec<&'static str>,
-    /// A push on BEAT that asks first, on this row: PUSH again does it.
+    /// A push on BEAT that asks first, on this row: a push again does it.
     beats_ask: Option<usize>,
     /// The page BEAT was opened from: BACK goes there.
     beat_from: Screen,
@@ -736,7 +738,8 @@ impl App {
             xy_held: Vec::new(),
             xy_from: None,
             auto: false,
-            click: true,
+            // Off until asked for, as on any drum machine: lit means heard, PLAY or RECORD.
+            click: false,
             bank: 0,
             repeat: None,
             latch: false,
@@ -1046,9 +1049,9 @@ impl App {
 
     /// A key, pad, knob or the body makes its small sound: with this much force (0 to 1),
     /// this far left (-1) or right (1) on the device. Silent with the sounds setting off.
-    pub fn touch(&mut self, touch: Touch, force: f32, side: f32) {
+    pub fn touch(&mut self, touch: Touch, force: f32, side: f32, tune: f32) {
         if self.touch_sounds {
-            let clip = self.touches.get(touch, force, side);
+            let clip = self.touches.get(touch, force, side, tune);
             self.send(Command::Touch(clip));
         }
     }
@@ -2434,6 +2437,9 @@ impl App {
         if pad >= per {
             return;
         }
+        // A step still held is settled first, as letting it go would: two fingers never
+        // leave a step lit that was told it goes off.
+        self.let_go_step();
         self.row = self.row / per * per + pad;
         let lit = self.step().is_some();
         if !lit && self.pad_is_empty() {
@@ -2742,7 +2748,7 @@ impl App {
                 } else {
                     self.screen = Screen::Tempo;
                     self.swing_focus = true;
-                    self.say("SELECT turns swing now. SHIFT+SNAP again: tempo");
+                    self.say("SELECT turns swing now. SHIFT + SNAP again: tempo");
                 }
             }
             // With one sequence there is no next: it says how to make one.
@@ -2804,10 +2810,12 @@ impl App {
             }
             (Key::Click, false) => {
                 self.click = !self.click;
-                self.say(if self.click {
-                    "Click on. SHIFT+METRONOME: tempo, swing, count-in"
+                self.say(if self.click && self.song {
+                    "Click on. The song plays without it: a sequence ticks"
+                } else if self.click {
+                    "Click on: it ticks with PLAY and RECORD. Again: off"
                 } else {
-                    "Click off. SHIFT+METRONOME: tempo, swing, count-in"
+                    "Click off. SHIFT + METRONOME: tempo, swing, count-in"
                 });
                 self.send_pattern();
             }
@@ -3045,7 +3053,7 @@ impl App {
                 let silent = (self.project.sequences.iter())
                     .all(|one| one.tracks.iter().all(|track| track.events.is_empty()));
                 let quiet = self.recording == Recording::Off && !self.overdub;
-                if silent && quiet && !song_shown {
+                if silent && quiet && !song_shown && !self.click {
                     self.say("Nothing to play yet. STEPS or RECORD makes a beat");
                 }
             }
@@ -3066,10 +3074,12 @@ impl App {
         press(self);
         if from_steps {
             let words = self.message.take().map(|(words, _)| words);
-            self.say(match words {
-                Some(words) => format!("Left STEPS. {words}"),
-                None => "Left STEPS: the pads play live".to_owned(),
-            });
+            match words {
+                Some(words) => self.say(format!("Left STEPS. {words}")),
+                // The count-in shows on the hint line itself: nothing said may cover it.
+                None if self.counting_in() => {}
+                None => self.say("Left STEPS: the pads play live"),
+            }
         }
     }
 
@@ -3168,6 +3178,7 @@ impl App {
             // Count-in on (TEMPO page): one bar of clicks, then it records.
             Recording::Armed if self.count_first => return self.count_in(),
             // Before anything is lost, it says what a take does to the pads played.
+            Recording::Armed if self.sequence_is_empty() && !self.click => self.say(ARMED_SILENT),
             Recording::Armed if self.sequence_is_empty() => self.say(ARMED_EMPTY),
             Recording::Armed => self.say(ARMED_WORDS),
             Recording::Off if was == Recording::On && self.playing() => self.say_recorded(),
@@ -3226,9 +3237,10 @@ impl App {
         self.overdub && self.recording == Recording::Off
     }
 
-    /// The metronome sounds while recording or overdubbing, when it is on.
+    /// The metronome sounds whenever a sequence runs, PLAY or RECORD, while its light is on:
+    /// a lit key that stayed silent under PLAY read as broken. A song plays without it.
     fn clicking(&self) -> bool {
-        self.click && (self.recording == Recording::On || self.overdubbing())
+        self.click && !self.song
     }
 
     /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.
@@ -4160,7 +4172,7 @@ fn fresh(folder: &Path) -> Project {
             origin: Origin::Kit,
         });
         ids.push(id);
-        let layer = Layer::whole(id, &project.sounds[&id]);
+        let layer = library::first_layer(id, &project.sounds[&id]);
         let selection = Selection {
             pad: index,
             ..Selection::default()
@@ -4427,7 +4439,7 @@ mod light_tests {
         app.turn_select(1);
         app.push_select();
         assert_eq!(app.folder, was, "a new beat asks first");
-        assert!(app.page().hint.contains("PUSH again"));
+        assert!(app.page().hint.contains("Push again"));
         app.push_select();
         assert_ne!(app.folder, was, "a new beat, in its own folder");
         assert_eq!(app.screen, Screen::Home);
@@ -5187,11 +5199,11 @@ mod touch_tests {
     fn a_touch_is_heard_and_with_the_sounds_setting_off_nothing_is_sent() {
         let (mut app, mut engine) = app();
         assert_eq!(heard(&mut engine), 0.0);
-        app.touch(Touch::KeyDown, 1.0, 0.0);
+        app.touch(Touch::KeyDown, 1.0, 0.0, 0.0);
         assert!(heard(&mut engine) > 0.05);
         app.set_setting(0, false);
         for touch in [Touch::KeyDown, Touch::PadDown, Touch::Slide, Touch::Land] {
-            app.touch(touch, 1.0, -0.5);
+            app.touch(touch, 1.0, -0.5, 0.3);
         }
         assert_eq!(heard(&mut engine), 0.0);
     }
@@ -5200,7 +5212,7 @@ mod touch_tests {
     fn the_devices_own_sounds_never_reach_what_is_recorded_from_the_output() {
         let (mut app, mut engine) = app();
         app.send(Command::Listen(true));
-        app.touch(Touch::CapDown, 1.0, 0.0);
+        app.touch(Touch::CapDown, 1.0, 0.0, 0.0);
         assert!(heard(&mut engine) > 0.05);
         let recorded = app.remote.as_mut().unwrap().heard();
         assert!(!recorded.is_empty());

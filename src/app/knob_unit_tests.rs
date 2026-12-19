@@ -77,7 +77,8 @@ fn filter_tilt_and_warp_pop_up_in_words() {
     app.press(Key::Open(Screen::Pad));
     app.row = 2;
     app.set_dial(0, 0.3);
-    assert_eq!(app.dials()[0].value, "Low 60");
+    // The same plain words under the knob and in its popup.
+    assert_eq!(app.dials()[0].value, "Darker 60");
     assert_eq!(popped(&mut app).1, "Darker 60");
     app.set_dial(0, 0.7);
     assert_eq!(popped(&mut app).1, "Brighter 40");

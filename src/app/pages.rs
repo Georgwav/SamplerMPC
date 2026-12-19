@@ -10,7 +10,7 @@ use crate::media::chop;
 use crate::media::files::Depth;
 use crate::project::model::{
     Effect, EffectKind, Layer, LayerPick, Length, MAX_INSERTS, Origin, PADS, PADS_PER_BANK, PPQ,
-    Pad, PadMode, SequenceId, SoundId, Stretch,
+    Pad, PadMode, Sequence, SequenceId, SoundId, Stretch,
 };
 use crate::screen::{Body, Dial, Page, Popup, Run, Spot, Strip, Transport};
 
@@ -81,15 +81,32 @@ pub(super) enum SongRow {
 
 /// What a copy of a sequence is called: a numbered one takes the next number, so its name
 /// is where it is ("Sequence 2"); a named one is "Verse copy".
-fn copy_name(name: &str, place: usize) -> String {
+/// No two sequences share a name: "Verse copy", then "Verse copy 2".
+fn copy_name(name: &str, sequences: &[Sequence]) -> String {
     let numbered = name
         .strip_prefix("Sequence ")
         .is_some_and(|rest| rest.parse::<usize>().is_ok());
     if numbered {
-        format!("Sequence {}", place + 1)
-    } else {
-        format!("{name} copy")
+        return new_name(sequences);
     }
+    let taken = |name: &String| sequences.iter().any(|one| &one.name == name);
+    let copy = format!("{name} copy");
+    if !taken(&copy) {
+        return copy;
+    }
+    (2..)
+        .map(|number| format!("{name} copy {number}"))
+        .find(|name| !taken(name))
+        .unwrap_or(copy)
+}
+
+/// What a new sequence is called: the number of its place, or after one was deleted the next
+/// number that no sequence has, so two are never both "Sequence 3".
+fn new_name(sequences: &[Sequence]) -> String {
+    (sequences.len() + 1..)
+        .map(|number| format!("Sequence {number}"))
+        .find(|name| sequences.iter().all(|one| &one.name != name))
+        .unwrap_or_default()
 }
 
 /// Whether a pad's layers take different hits, rather than all playing together.
@@ -566,6 +583,7 @@ impl App {
             // A knob that cannot act says why on the hint line, not "= -".
             Some(dial) if dial.value == "-" => return None,
             Some(dial) => {
+                let dial = self.plain(dial.clone());
                 let (name, value) = self.spelled(dial.name, &dial.value);
                 (name, value, dial.share)
             }
@@ -601,36 +619,50 @@ impl App {
             "+1" | "-1" => format!("{value} {unit}"),
             _ => format!("{value} {unit}s"),
         };
-        let chop_row = (self.screen == Screen::Chop).then_some(self.row);
         let (name, value) = match (name, value) {
             // Space is the reverb: said where its value shows big, for anyone looking for one.
             ("Space", _) => ("Space (reverb)", value.to_owned()),
             ("Pitch", _) => (name, count("semitone")),
             ("Fine", _) if self.screen == Screen::Pad => (name, count("cent")),
-            ("Filter", _) if let Some(amount) = value.strip_prefix("Low ") => {
-                (name, format!("Darker {amount}"))
-            }
-            ("Filter", _) if let Some(amount) = value.strip_prefix("High ") => {
-                (name, format!("Brighter {amount}"))
-            }
-            ("Tilt", _) if let Some(amount) = value.strip_prefix('+') => {
-                (name, format!("Brighter {amount}"))
-            }
-            ("Tilt", _) if let Some(amount) = value.strip_prefix('-') => {
-                (name, format!("Darker {amount}"))
-            }
-            ("Warp", "Warp") => (name, "Keeps pitch".to_owned()),
+            ("Warp", "Stretch") => (name, "Keeps pitch".to_owned()),
             ("Warp", "Vinyl") => (name, "Like vinyl".to_owned()),
-            ("Swing", "50%") => (name, "Off".to_owned()),
             ("Start", "At once") if self.screen == Screen::Sample => ("Starts", value.to_owned()),
             ("Start", _) if self.screen == Screen::Sample => {
                 ("Starts when louder than", value.to_owned())
             }
-            ("Start" | "End", _) if chop_row == Some(1) => (name, format!("{value} s")),
-            ("Place", _) if chop_row == Some(3) => (name, format!("{value} s")),
             _ => (name, value.to_owned()),
         };
         (name.to_owned(), value)
+    }
+
+    /// A knob's value in plain words, under the knob and in its popup alike: which way a
+    /// filter goes instead of "Low 60", what Warp does instead of its own name, no swing as
+    /// "Off", and seconds that say they are seconds.
+    fn plain(&self, mut dial: Dial) -> Dial {
+        let chop_row = (self.screen == Screen::Chop).then_some(self.row);
+        let value = dial.value.as_str();
+        let plain = match (dial.name, value) {
+            ("Filter", _) if let Some(amount) = value.strip_prefix("Low ") => {
+                format!("Darker {amount}")
+            }
+            ("Filter", _) if let Some(amount) = value.strip_prefix("High ") => {
+                format!("Brighter {amount}")
+            }
+            ("Tilt", _) if let Some(amount) = value.strip_prefix('+') => {
+                format!("Brighter {amount}")
+            }
+            ("Tilt", _) if let Some(amount) = value.strip_prefix('-') => {
+                format!("Darker {amount}")
+            }
+            // Short under the knob, where "Keeps pitch" would be cut; the popup has the room.
+            ("Warp", "Warp") => "Stretch".to_owned(),
+            ("Swing", "50%") => "Off".to_owned(),
+            ("Start" | "End", _) if chop_row == Some(1) && value != "-" => format!("{value} s"),
+            ("Place", _) if chop_row == Some(3) && value != "-" => format!("{value} s"),
+            _ => return dial,
+        };
+        dial.value = plain;
+        dial
     }
 
     /// Why the knob cannot act right now, in plain words; none when it can.
@@ -1230,7 +1262,7 @@ impl App {
     // ---------- the three knobs ----------
 
     pub fn dials(&self) -> [Dial; 3] {
-        self.dials_with(self.shift)
+        self.dials_with(self.shift).map(|dial| self.plain(dial))
     }
 
     /// The knobs' dials, with or without SHIFT's tempo layer.
@@ -1306,7 +1338,7 @@ impl App {
                 let third = if self.shift {
                     let at = Depth::ALL.iter().position(|one| *one == choice.depth);
                     dial(
-                        "Bit depth",
+                        "Quality",
                         depth_words(choice.depth),
                         share_of(at.unwrap_or(1), Depth::ALL.len()),
                     )
@@ -2216,9 +2248,9 @@ impl App {
             let mut sequence = project.sequences[selection.sequence].clone();
             sequence.id = SequenceId(project.new_id());
             if copy {
-                sequence.name = copy_name(&sequence.name, place);
+                sequence.name = copy_name(&sequence.name, &project.sequences);
             } else {
-                sequence.name = format!("Sequence {}", place + 1);
+                sequence.name = new_name(&project.sequences);
                 sequence
                     .tracks
                     .iter_mut()
@@ -2254,7 +2286,7 @@ impl App {
         };
         let mut copy = self.project.sequences[from].clone();
         copy.id = offer.made;
-        copy.name = copy_name(&copy.name, last);
+        copy.name = copy_name(&copy.name, &self.project.sequences[..last]);
         self.project.sequences[last] = copy;
         self.touched();
         self.sync();
@@ -2360,7 +2392,7 @@ impl App {
             )
         }));
         rows.push(("Save or export".into(), "SHIFT + SONG".into()));
-        let next = format!("Sequence {}", self.project.sequences.len() + 1);
+        let next = new_name(&self.project.sequences);
         let hint = match self.song_row() {
             SongRow::Sequence(index) if self.project.song.is_empty() => format!(
                 "Push: {name} starts the song. ERASE + push: delete {name}",
@@ -2496,7 +2528,7 @@ impl App {
         let actions = BEAT_HEAD + others;
         let hint = match self.row {
             0 => "Finished? Turn SELECT to Export: one push writes a sound file".into(),
-            1 if asked => "PUSH again for a new, empty beat. Turn SELECT to keep this one".into(),
+            1 if asked => "Push again for a new, empty beat. Turn SELECT to keep this one".into(),
             1 => format!("Push: a new beat. {open} is saved and stays"),
             BEAT_EXPORT_ROW => format!("Push: {open}.wav is written, a file any player opens"),
             row if row < actions && rows[row].1 == "open now" => {
@@ -2504,7 +2536,7 @@ impl App {
             }
             row if row < actions => "Push to open it. This one is saved as you go".into(),
             row if row == actions + 2 && asked => format!(
-                "PUSH again: {open} goes to the {}. Turn SELECT to keep it",
+                "Push again: {open} goes to the {}. Turn SELECT to keep it",
                 crate::platform::TRASH
             ),
             row if row == actions + 2 => format!(
@@ -2531,7 +2563,7 @@ impl App {
             }
             1 if !asked => {
                 self.beats_ask = Some(1);
-                self.say("New beat? PUSH again. Turn SELECT to keep this one");
+                self.say("New beat? Push again. Turn SELECT to keep this one");
             }
             1 => {
                 self.choose_project(0);
@@ -2550,7 +2582,7 @@ impl App {
             _ if !asked => {
                 self.beats_ask = Some(self.row);
                 self.say(format!(
-                    "{} to the {}? PUSH again",
+                    "{} to the {}? Push again",
                     self.project.name,
                     crate::platform::TRASH
                 ));

@@ -380,6 +380,13 @@ pub struct Layer {
     pub part: Option<u16>,
 }
 
+/// How long a whole sound fades in, in seconds: just enough to stop a click, so a drum
+/// keeps all of its attack.
+pub const WHOLE_FADE: f32 = 0.000_3;
+/// How long a sound that starts in the middle of a wave fades in: there a short fade
+/// would still tick.
+pub const CUT_FADE: f32 = 0.004;
+
 impl Layer {
     pub fn whole(id: SoundId, sound: &Sound) -> Self {
         Self {
@@ -389,7 +396,7 @@ impl Layer {
             velocity: (1, 127),
             gain: 1.0,
             normalize: true,
-            fade_in: 0.004,
+            fade_in: WHOLE_FADE,
             fade_out: 0.012,
             speed: 1.0,
             semitones: 0,

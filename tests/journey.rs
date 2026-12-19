@@ -494,7 +494,7 @@ fn export_writes_the_mix_and_every_pad() {
         player.run(0.01);
         player.app.page().hint.starts_with("Exported")
     });
-    let mix = files::read(&folder.join("Mix.wav")).unwrap();
+    let mix = files::read(&folder.join("Beat.wav")).unwrap();
     let kick = files::read(&folder.join("A01 Kick.wav")).unwrap();
     // A new beat is one bar: at 120 that is two seconds.
     assert!(mix.frames.len() >= RATE as usize * 2 && mix.frames == kick.frames);
@@ -2101,36 +2101,27 @@ fn export_takes_the_song_once_it_has_parts_and_says_where_it_went() {
     player.app.press(Key::Open(Screen::Song));
     player.app.push_select();
     assert_eq!(player.app.project.song.len(), 1);
-    // SONG's last row leads to BEAT, where Export is the third row.
+    // SONG's last row leads to BEAT, where one push on Export, the third row, writes the song.
     player.app.turn_select(50);
     player.app.push_select();
     player.app.turn_select(2);
     player.app.push_select();
     let page = player.app.page();
     assert_eq!(page.title, "EXPORT");
-    assert!(
-        page.hint.starts_with("Push SELECT: export"),
-        "{}",
-        page.hint
-    );
     assert_eq!(page.dials[0].value, "Song");
-    let Body::Words { big, .. } = page.body else {
-        panic!("EXPORT says what it writes")
-    };
-    assert!(big.starts_with("The song"), "{big}");
-    player.app.push_select();
     player.until(|player| {
         player.run(0.01);
-        matches!(player.app.page().body, Body::Words { big, .. } if big == "Exported")
+        matches!(player.app.page().body, Body::Words { .. })
     });
     let Body::Words { big, small } = player.app.page().body else {
         panic!("EXPORT says what it wrote")
     };
-    assert_eq!(big, "Exported");
+    assert!(big.starts_with("Beat.wav"), "{big}");
     assert!(
-        small.starts_with("Mix.wav, in ") && small.contains("exports"),
+        small.starts_with("It is in ") && small.ends_with("exports"),
         "{small}"
     );
+    assert!(player.home.join("Beat/exports/Beat.wav").is_file());
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 

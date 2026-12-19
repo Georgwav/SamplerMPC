@@ -843,11 +843,12 @@ impl App {
         }
     }
 
-    /// Writing the beat out: what will be written, then how far, then where it went.
+    /// Writing the beat out: how far it has got, then the file and where it is. After a knob
+    /// is turned, what a push would now write.
     fn export_page(&self) -> (String, Body, &'static str) {
         if let Some(share) = self.export_share() {
             let body = Body::Progress {
-                label: "Writing".into(),
+                label: "Writing the sound file".into(),
                 share,
             };
             return (
@@ -856,25 +857,34 @@ impl App {
                 "It keeps going if you leave this page",
             );
         }
-        if let Some(folder) = self.export_done() {
-            let body = Body::Words {
-                big: "Exported".into(),
-                small: format!("Mix.wav, in {folder}"),
-            };
-            return ("EXPORT".into(), body, "Push SELECT to write it again");
-        }
-        let (has_song, seconds, empty) = self.export_about();
-        // A muted pad is left out of the file too: say so before it is written.
+        // A muted pad is left out of the file too: say so.
         let muted = (self.pads().iter())
             .filter(|pad| pad.mute && !pad.layers.is_empty())
             .count();
+        let muted_words = match muted {
+            0 => String::new(),
+            1 => ". 1 pad is muted: not in the file".into(),
+            n => format!(". {n} pads are muted: not in the file"),
+        };
+        if let Some((file, seconds, place)) = self.export_done() {
+            let body = Body::Words {
+                big: format!("{file} · {}", minutes(seconds)),
+                small: format!("It is in {place}{muted_words}"),
+            };
+            return (
+                "EXPORT".into(),
+                body,
+                "Push SELECT: show the file. Turn a knob to change it, then push again",
+            );
+        }
+        let (has_song, seconds, empty) = self.export_about();
         if empty {
             let body = Body::Words {
                 big: "Nothing to export".into(),
                 small: if muted > 0 {
-                    "The pads with hits are muted: MUTE, then the pads".into()
+                    "Every pad with hits is muted. MUTE, then tap those pads".into()
                 } else {
-                    "Record a beat first".into()
+                    "No hits yet. STEPS or RECORD makes a beat".into()
                 },
             };
             return ("EXPORT".into(), body, "SHIFT + SONG: back to BEAT");
@@ -883,36 +893,24 @@ impl App {
         let what = if has_song && !choice.sequence_only {
             "The song".to_owned()
         } else {
-            self.sequence().name.clone()
-        };
-        let length = format!("{}:{:02}", (seconds / 60.0) as u32, seconds as u32 % 60);
-        let muted = match muted {
-            0 => String::new(),
-            1 => ". 1 pad is muted: not in the file".into(),
-            n => format!(". {n} pads are muted: not in the file"),
+            match choice.loops {
+                1 => self.sequence().name.clone(),
+                loops => format!("{}, {loops} times", self.sequence().name),
+            }
         };
         let files = if choice.pads {
-            "Mix and a file per pad"
+            "The mix and a file for each pad"
         } else {
-            "One mixed file"
+            "One sound file"
         };
         let body = Body::Words {
-            big: format!("{what} · {length}"),
-            small: format!(
-                "{files}, {}{}{}",
-                depth_words(choice.depth),
-                if has_song {
-                    ""
-                } else {
-                    ". No song yet: SONG makes one"
-                },
-                muted
-            ),
+            big: format!("{what} · {}", minutes(seconds)),
+            small: format!("{files}, {}{muted_words}", depth_words(choice.depth)),
         };
         (
             "EXPORT".into(),
             body,
-            "Push SELECT: export. Knobs: what, files, times. SHIFT + knob 3: bit depth",
+            "Push SELECT: write it as a sound file. Knob 3: longer or shorter",
         )
     }
 
@@ -1130,15 +1128,16 @@ impl App {
             Screen::Pad if self.row == PAD_PAGES.len() => self.feel_dials(),
             Screen::Steps if !self.shift && self.scale.is_some() => self.note_step_dials(),
             Screen::Export => {
-                let (has_song, _, _) = self.export_about();
                 let choice = &self.export_choice;
-                let song = has_song && !choice.sequence_only;
+                let song = self.export_about().0 && !choice.sequence_only;
+                let seconds = self.export_about().1;
+                // The length it would have, as it turns: "0:16". A song plays once.
                 let times = if song {
-                    dial("Times", "Once", 0.0)
+                    dial("Length", minutes(seconds), 0.0)
                 } else {
                     dial(
-                        "Times",
-                        format!("{}x", choice.loops),
+                        "Length",
+                        minutes(seconds),
                         share_of(choice.loops.saturating_sub(1) as usize, 8),
                     )
                 };
@@ -1146,7 +1145,7 @@ impl App {
                 let third = if self.shift {
                     let at = Depth::ALL.iter().position(|one| *one == choice.depth);
                     dial(
-                        "Bit depth",
+                        "Quality",
                         depth_words(choice.depth),
                         share_of(at.unwrap_or(1), Depth::ALL.len()),
                     )
@@ -1155,10 +1154,10 @@ impl App {
                 };
                 let what = if song { "Song" } else { "Sequence" };
                 [
-                    dial("What", what, f64::from(u8::from(!song))),
+                    dial("Write", what, f64::from(u8::from(!song))),
                     dial(
-                        "Files",
-                        if choice.pads { "Mix + pads" } else { "Mix" },
+                        "Pad files",
+                        if choice.pads { "Each pad" } else { "None" },
                         f64::from(u8::from(choice.pads)),
                     ),
                     third,
@@ -1279,7 +1278,7 @@ impl App {
 
     /// Sets the sequence's length. Shorter, the hits past the end are kept for when it grows
     /// again, and it says so.
-    fn set_bars(&mut self, bars: u32) {
+    pub(in crate::app) fn set_bars(&mut self, bars: u32) {
         let was = self.sequence().length;
         if was == Length::Bars(bars) {
             return;
@@ -1506,19 +1505,23 @@ impl App {
                 if !self.export_about().0 {
                     self.say("There is no song yet: it writes this sequence. SONG makes one");
                 }
-                self.changed = true;
+                self.export_changed();
             }
             (Screen::Export, 2) if self.shift => {
                 self.export_choice.depth = Depth::ALL[choice(share, Depth::ALL.len())];
-                self.changed = true;
+                self.export_changed();
             }
             (Screen::Export, 1) => {
                 self.export_choice.pads = share > 0.5;
-                self.changed = true;
+                self.export_changed();
             }
             (Screen::Export, _) => {
                 self.export_choice.loops = choice(share, 8) as u32 + 1;
-                self.changed = true;
+                self.export_choice.loops_picked = true;
+                if self.export_about().0 && !self.export_choice.sequence_only {
+                    self.say("The song plays once, as SONG has it. Knob 1: this sequence");
+                }
+                self.export_changed();
             }
             (Screen::Sounds, 0 | 1) => {
                 if index == 0 {
@@ -1642,8 +1645,8 @@ impl App {
             "Bars" => (BAR_CHOICES - 1) as f64,
             "Mode" => 2.0,
             "Choke group" => 8.0,
-            "Warp" | "Click" | "What" | "Files" => 1.0,
-            "Times" => 7.0,
+            "Warp" | "Click" | "Write" | "Pad files" => 1.0,
+            "Length" if self.screen == Screen::Export => 7.0,
             "Roll" => 7.0,
             "In song" => 16.0,
             "Tempo" => 200.0,
@@ -1914,8 +1917,7 @@ impl App {
             Screen::Pad | Screen::Notes | Screen::Repeat => self.preview(),
             Screen::Master => self.push_master(),
             Screen::Beats => self.push_beats(),
-            Screen::Export if !self.exporting() => self.export(),
-            Screen::Export => {}
+            Screen::Export => self.push_export(),
             // A push confirms, as a beginner expects; the count-in is SHIFT's.
             Screen::Tempo if self.shift => self.toggle_count_in(),
             Screen::Tempo => self.back(),
@@ -2136,7 +2138,7 @@ impl App {
                 },
             )
         }));
-        rows.push(("Beat".into(), "save, new, open, export".into()));
+        rows.push(("Save or export".into(), "SHIFT + SONG".into()));
         let next = format!("Sequence {}", self.project.sequences.len() + 1);
         let hint = match self.song_row() {
             SongRow::Sequence(index) if self.project.song.is_empty() => format!(
@@ -2153,7 +2155,9 @@ impl App {
             }
             SongRow::New => format!("Push: {next}, empty, for the pads to fill"),
             SongRow::Copy => format!("Push or COPY: {next}, with every hit of {shown}"),
-            SongRow::Beat => "Push: save, a new beat, open one, export. Or SHIFT + SONG".to_owned(),
+            SongRow::Beat => {
+                "Push, or SHIFT + SONG (SAVE): save, export a sound file, new beat".to_owned()
+            }
         };
         (rows, hint)
     }
@@ -2244,10 +2248,16 @@ impl App {
         let others = projects.len() - 1;
         let asked = self.beats_ask == Some(self.row);
         let open = self.project.name.clone();
+        // The open beat is named once, in the list below: here is only how it is kept.
+        let kept = if self.save_failed {
+            "push: try again"
+        } else {
+            "by itself, as you go"
+        };
         let mut rows = vec![
-            (self.save_state().to_owned(), open.clone()),
+            (self.save_state().to_owned(), kept.to_owned()),
             ("New beat".to_owned(), "empty".to_owned()),
-            ("Export".to_owned(), "as a sound file".to_owned()),
+            ("Export a sound file".to_owned(), format!("push: {open}.wav")),
         ];
         rows.extend(
             (projects.into_iter().skip(1)).map(|(name, note, _)| match note.as_str() {
@@ -2261,10 +2271,10 @@ impl App {
         );
         let actions = BEAT_HEAD + others;
         let hint = match self.row {
-            0 => "It also saves by itself. Turn SELECT: new, open, export".into(),
+            0 => "Finished? Turn SELECT to Export: one push writes a sound file".into(),
             1 if asked => "PUSH again for a new, empty beat. Turn SELECT to keep this one".into(),
             1 => format!("Push: a new beat. {open} is saved and stays"),
-            BEAT_EXPORT_ROW => "Push: write the song or this sequence as a sound file".into(),
+            BEAT_EXPORT_ROW => format!("Push: {open}.wav is written, a file any player opens"),
             row if row < actions && rows[row].1 == "open now" => {
                 "This beat is open. Its song is on SONG".into()
             }
@@ -2303,7 +2313,7 @@ impl App {
                 self.choose_project(0);
                 self.say(format!("{} is new and empty", self.project.name));
             }
-            BEAT_EXPORT_ROW => self.open_device_export(),
+            BEAT_EXPORT_ROW => self.export_from_device(),
             row if row < actions && projects[row - BEAT_HEAD + 1].1 == "open" => {
                 self.say("This beat is already open");
             }
@@ -2398,6 +2408,11 @@ impl App {
             self.hear(Arc::new(crate::audio::engine::Clip::new(clip)));
         }
     }
+}
+
+/// A length as a clock shows it: "0:16".
+fn minutes(seconds: f64) -> String {
+    format!("{}:{:02}", (seconds / 60.0) as u32, seconds as u32 % 60)
 }
 
 fn depth_words(depth: Depth) -> &'static str {

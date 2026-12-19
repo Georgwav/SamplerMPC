@@ -4071,7 +4071,9 @@ mod light_tests {
         assert_eq!(at, 0, "SELECT starts on Saved");
         let names: Vec<_> = rows[1..3].iter().map(|row| row.0.as_str()).collect();
         assert_eq!(names, ["New beat", "Export"]);
-        assert_eq!(rows[0].1, app.project.name);
+        // The open beat is named once, in the list of beats, not on the Saved row too.
+        let named = rows.iter().filter(|row| row.0 == app.project.name);
+        assert_eq!(named.count(), 1);
         assert!(rows.iter().any(|row| row.1 == "open now"));
         app.press(Key::Back);
         assert_eq!(app.screen, Screen::Song, "BACK goes where BEAT came from");

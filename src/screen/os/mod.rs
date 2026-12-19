@@ -25,8 +25,8 @@ mod sounds;
 
 pub use export::{ExportSpot, ExportView};
 pub use grid::{
-    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, SNAP_NAMES, lane_level, lane_words, length_at,
-    length_level, length_words,
+    Grid, GridTool, Keys, LANE_HELP, LANES, NOTE_LENGTHS, SNAP_NAMES, lane_level, lane_says,
+    lane_words, length_at, length_level, length_words,
 };
 pub use main::pad_velocity;
 pub use mixer::{EFFECT_NAMES, EffectPicker, MixStrip, Out};
@@ -34,7 +34,7 @@ pub use program::{Card, Control};
 pub use project::{ProjectSpot, ProjectView};
 pub use record::{LENGTHS, Rec, RecState};
 pub use sample::{BY_HAND, Sample, SoundChoice, SoundList, Stems};
-pub use song::{SongPart, SongView};
+pub use song::{Miniature, SongPart, SongView};
 pub use sounds::{Browser, SoundRow};
 
 use grid::grid_page;
@@ -199,6 +199,9 @@ pub struct PadCell {
     pub level: Option<f32>,
     /// While COPY, MUTE, SOLO, ERASE or CLEAR PAD has the pads: what a press on this one does.
     pub does: Option<String>,
+    /// A small outline of what the pad plays, each 0 to 1 from its start to its end; empty
+    /// when the pad has no sound or its audio is not read yet.
+    pub wave: std::sync::Arc<Vec<f32>>,
 }
 
 /// The selected pad's main values.
@@ -1365,6 +1368,7 @@ mod tests {
                 plays: None,
                 level: None,
                 does: None,
+                wave: Default::default(),
             })
             .collect();
         View {

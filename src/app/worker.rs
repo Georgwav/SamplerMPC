@@ -382,10 +382,20 @@ const MOST_LIFT: f32 = 3.981;
 /// the file is as loud as it can be without changing how it sounds. The pad files are turned
 /// up by the same amount, so together they still add up to the mix.
 fn write_out(export: &Export) -> Result<(PathBuf, usize), String> {
-    let folder = store::free_name(&export.folder, &export.name, "");
     let failed = |error: std::io::Error| format!("Not exported: {error}");
-    std::fs::create_dir_all(&folder).map_err(failed)?;
-    let mix = folder.join("Mix.wav");
+    std::fs::create_dir_all(&export.folder).map_err(failed)?;
+    // The file is named after the beat: "exports/Beat.wav", then "Beat 2.wav". With a file
+    // for each pad they share a folder, "exports/Beat/Beat.wav".
+    let (folder, mix) = if export.pads {
+        let folder = store::free_name(&export.folder, &export.name, "");
+        std::fs::create_dir_all(&folder).map_err(failed)?;
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        let mix = folder.join(format!("{name}.wav"));
+        (folder, mix)
+    } else {
+        let mix = store::free_name(&export.folder, &export.name, "wav");
+        (export.folder.clone(), mix)
+    };
     let pads: Vec<(&String, Vec<Hit>)> = if export.pads {
         let of = |pad: usize| {
             let hits = export.pattern.hits.iter();

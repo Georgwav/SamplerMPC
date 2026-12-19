@@ -12,6 +12,8 @@ mod key_tests;
 mod repeat_tests;
 #[cfg(test)]
 mod knob_unit_tests;
+#[cfg(test)]
+mod mute_tests;
 mod rows;
 mod tempo;
 mod text;
@@ -1791,6 +1793,21 @@ impl App {
         self.say(format!("{} {now} ({muted} muted)", self.name()));
     }
 
+    /// Every muted pad plays again: one press, one step of UNDO. MUTE goes off, as its work
+    /// is done.
+    fn unmute_all(&mut self) {
+        let TrackKind::Drum(program) = self.sequence().tracks[self.selection.track].kind;
+        self.edit("unmute", |project, _| {
+            if let Some(program) = project.programs.get_mut(&program) {
+                for pad in &mut program.pads {
+                    pad.mute = false;
+                }
+            }
+        });
+        self.mute = false;
+        self.say("All pads play again. Mute is off");
+    }
+
     /// Presses one of the device's sixteen pads: what it does is what `pad_role` says, the same
     /// answer the pad lights and the banner give.
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
@@ -2474,6 +2491,17 @@ impl App {
         if left_copy {
             self.mode_off(placing::Takes::Copy);
         }
+        // MUTE and SOLO pick pads on the page they were pressed on: a page key ends the
+        // picking, so the pads of the next page do that page's work. What is muted stays muted.
+        let mut left_pick = None;
+        if matches!(key, Key::Open(_)) && (self.mute || self.soloing) {
+            self.mode_off(if self.mute {
+                placing::Takes::Mute
+            } else {
+                placing::Takes::Solo
+            });
+            left_pick = self.message.as_ref().map(|(words, _)| words.clone());
+        }
         match (key, self.shift) {
             (Key::Shift, _) => self.shift = !self.shift,
             // SHIFT + PAD, printed LOOP: it says what the pad does now, as nothing else shows it.
@@ -2555,6 +2583,10 @@ impl App {
                 // COPY copies the bar on STEPS, so a pad copy waiting is let go.
                 if self.screen == Screen::Steps && left_copy {
                     self.say("Copy is off. On STEPS, COPY copies the bar shown to the next");
+                }
+                // The new page opens saying MUTE or SOLO let the pads go, and what stays muted.
+                if let Some(words) = left_pick {
+                    self.say(words);
                 }
             }
             (Key::Back, _) => self.back(),
@@ -2823,6 +2855,10 @@ impl App {
                     self.mute = true;
                     self.say(format!("MUTE: press pads to mute them{off}"));
                 }
+            }
+            // ERASE while MUTE is on and pads are muted: every pad plays again, in one press.
+            (Key::Erase, false) if self.mute && self.pads().iter().any(|pad| pad.mute) => {
+                self.unmute_all();
             }
             // ERASE takes hits away; SHIFT + ERASE, CLEAR PAD, takes a pad's sound off.
             (Key::Erase, clear) => {

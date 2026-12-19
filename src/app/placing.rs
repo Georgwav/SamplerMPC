@@ -405,6 +405,11 @@ impl App {
                 "Solo".to_owned(),
                 "Press pads to hear only those. SHIFT + MUTE again: off".to_owned(),
             ),
+            // With pads muted, the banner gives the one press that hears them all again.
+            PadRole::Mute if !self.muted_pads().is_empty() => (
+                "Mute".to_owned(),
+                "ERASE: all pads play again. MUTE again: off".to_owned(),
+            ),
             PadRole::Mute => (
                 "Mute".to_owned(),
                 "Press pads to mute them. MUTE again: off".to_owned(),
@@ -510,7 +515,11 @@ impl App {
                     1..=4 => format!("Muted: {}", pads.join(" ")),
                     many => format!("{many} pads muted"),
                 };
-                (what, "MUTE, then a muted pad: hear it again".to_owned())
+                let how = match pads.len() {
+                    1 => "MUTE, then a muted pad: hear it again",
+                    _ => "MUTE, then ERASE: all pads play again",
+                };
+                (what, how.to_owned())
             }
             PadRole::Put(_) | PadRole::Play if self.latch && !self.latched.is_empty() => (
                 self.repeat_words().trim_end_matches(". ").to_owned(),

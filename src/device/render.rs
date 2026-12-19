@@ -651,7 +651,10 @@ impl Renderer {
         // The shadows only move when something does: a still view being refined, or a new
         // picture on the screen, keeps the map it has.
         let mut shadowed = bytemuck::bytes_of(&light).to_vec();
-        shadowed.extend_from_slice(bytemuck::cast_slice(parts));
+        // Only where a part is: a light that changes moves no shadow.
+        for part in parts {
+            shadowed.extend_from_slice(bytemuck::bytes_of(&part.world));
+        }
         if shadowed != self.shadowed {
             self.shadowed = shadowed;
             let mut pass = pass(&mut encoder, &[], Some(&self.shadow_map));

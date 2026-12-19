@@ -2728,7 +2728,7 @@ impl App {
                         "CLEAR PAD: press a pad to take its sound off"
                     } else if self.screen == Screen::Steps {
                         "ERASE: press a lit step to take it away"
-                    } else if self.playing() {
+                    } else if self.playing() && !self.song {
                         "ERASE: hold a pad, its hits go as they pass"
                     } else {
                         "ERASE: press a pad to wipe its hits"

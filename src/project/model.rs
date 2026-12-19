@@ -72,6 +72,21 @@ impl WholeMix {
 }
 
 impl Project {
+    /// The name a layer goes by: its sound's, and for a part of a chop its number after it,
+    /// as "Soul Loop 3".
+    pub fn layer_name(&self, layer: &Layer) -> Option<String> {
+        let name = &self.sounds.get(&layer.sound)?.name;
+        Some(match layer.part {
+            Some(part) => format!("{name} {part}"),
+            None => name.clone(),
+        })
+    }
+
+    /// The name of the sound a pad plays first, if it has one.
+    pub fn pad_name(&self, pad: &Pad) -> Option<String> {
+        self.layer_name(pad.layers.first()?)
+    }
+
     /// One program, one two-bar sequence and one drum track, ready to play.
     pub fn new(name: impl Into<String>) -> Self {
         let program = ProgramId(1);
@@ -321,6 +336,9 @@ pub struct Layer {
     pub cents: i8,
     pub stretch: Stretch,
     pub reverse: bool,
+    /// Which part of a chop this is, from 1: it is named after its sound, as "Soul Loop 3".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<u16>,
 }
 
 impl Layer {
@@ -339,6 +357,7 @@ impl Layer {
             cents: 0,
             stretch: Stretch::Warp,
             reverse: false,
+            part: None,
         }
     }
 }
@@ -542,6 +561,29 @@ mod tests {
         let id = project.add_sound(sound(name));
         let layer = Layer::whole(id, &project.sounds[&id]);
         project.programs.get_mut(&ProgramId(1)).unwrap().pads[pad].layers = vec![layer];
+    }
+
+    #[test]
+    fn a_part_of_a_chop_is_named_by_its_number() {
+        let mut project = Project::new("Test");
+        put(&mut project, 0, "Soul Loop");
+        let pad = &mut project.programs.get_mut(&ProgramId(1)).unwrap().pads[0];
+        let whole = pad.clone();
+        pad.layers[0].part = Some(3);
+        let pad = pad.clone();
+        assert_eq!(project.pad_name(&whole).as_deref(), Some("Soul Loop"));
+        assert_eq!(project.pad_name(&pad).as_deref(), Some("Soul Loop 3"));
+        assert_eq!(project.pad_name(&Pad::default()), None);
+        // Kept in a save, and left out of one when there is none.
+        let saved = serde_json::to_string(&pad.layers[0]).unwrap();
+        assert!(saved.contains("\"part\":3"), "{saved}");
+        assert!(
+            !serde_json::to_string(&whole.layers[0])
+                .unwrap()
+                .contains("part")
+        );
+        let back: Layer = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.part, Some(3));
     }
 
     #[test]

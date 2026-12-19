@@ -72,9 +72,16 @@ impl App {
     /// come up, so there is something to press.
     pub(super) fn start_placing(&mut self, placing: Placing) {
         let words = match &placing {
-            Placing::Parts { parts, .. } if parts.len() > 1 => {
-                "Press the pad for part 1; the rest go on the empty pads after it".to_owned()
-            }
+            Placing::Parts { parts, .. } if parts.len() > super::PADS_PER_BANK => format!(
+                "Press the pad for part 1: the {} parts take {} empty pads from it, on into the next bank",
+                parts.len(),
+                parts.len()
+            ),
+            Placing::Parts { parts, .. } if parts.len() > 1 => format!(
+                "Press the pad for part 1: the {} parts take {} empty pads from it",
+                parts.len(),
+                parts.len()
+            ),
             _ => "Press the pad to put it on. Lit pads are empty".to_owned(),
         };
         self.placing = Some(placing);
@@ -141,9 +148,7 @@ impl App {
                     return;
                 };
                 let pad = super::library::new_pad(id, sound);
-                let was = self.pads().get(at).and_then(|pad| pad.layers.first());
-                let was = was.and_then(|layer| self.project.sounds.get(&layer.sound));
-                let was = was.map(|sound| sound.name.clone());
+                let was = self.sound_on(at);
                 self.select(at);
                 // On a pad in use only the sound changes: its level, pan, effects and mode
                 // stay, as the touch screen's Replace does.
@@ -167,6 +172,7 @@ impl App {
                         self.pad_name()
                     ),
                 });
+                self.follow_loop(id);
             }
             Placing::Parts { layer, parts } => {
                 self.put_parts(layer, &parts, at);
@@ -332,12 +338,7 @@ impl App {
 
     /// The name of the sound on a pad, if it has one.
     pub(super) fn sound_on(&self, index: usize) -> Option<String> {
-        let pad = self.pads().get(index)?;
-        let layer = pad.layers.first()?;
-        self.project
-            .sounds
-            .get(&layer.sound)
-            .map(|sound| sound.name.clone())
+        self.project.pad_name(self.pads().get(index)?)
     }
 
     /// While a key changes what the pads do: what is on, and how to leave it. Both screens
@@ -368,7 +369,7 @@ impl App {
                         .get(id)
                         .map_or_else(String::new, |sound| sound.name.clone()),
                     Placing::Parts { parts, .. } if parts.len() > 1 => {
-                        format!("{} parts", parts.len())
+                        format!("{} parts, on {} pads", parts.len(), parts.len())
                     }
                     Placing::Parts { .. } => "The part".to_owned(),
                 };

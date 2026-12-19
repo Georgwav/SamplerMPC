@@ -1338,9 +1338,8 @@ impl App {
                     let name = self
                         .pads()
                         .get(index)
-                        .and_then(|one| one.layers.first())
-                        .and_then(|layer| self.project.sounds.get(&layer.sound))
-                        .map_or_else(|| format!("Pad {}", index + 1), |sound| sound.name.clone());
+                        .and_then(|one| self.project.pad_name(one))
+                        .unwrap_or_else(|| format!("Pad {}", index + 1));
                     self.say(format!("{name}'s old hits make way. UNDO brings them back"));
                 }
                 let track = &mut self.project.sequences[self.selection.sequence].tracks
@@ -1997,6 +1996,10 @@ impl App {
                     Screen::Song => self.sequence_row(self.selection.sequence),
                     _ => 0,
                 };
+                // A page just opened says what it does, not what was said before it.
+                if self.screen != Screen::Home {
+                    self.message = None;
+                }
                 // The Library is looked through again each time Sounds opens.
                 if self.screen == Screen::Sounds {
                     self.fill_shelf();
@@ -2978,6 +2981,7 @@ fn undo_words(what: &'static str) -> &'static str {
         "song" => "song order",
         "song repeats" => "song repeats",
         "moves" => "knob moves",
+        "loop tempo" => "the beat's tempo, set by the loop",
         other => other,
     }
 }

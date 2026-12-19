@@ -5,8 +5,8 @@
 //! back through another one to be freed elsewhere. Blocks are split where
 //! events fall, so every hit starts on its exact frame.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -453,6 +453,8 @@ impl Remote {
 }
 
 pub fn engine(rate: u32) -> (Remote, Engine) {
+    // Worked out here, so the first note played between frames never waits for it.
+    LazyLock::force(&WEIGHTS);
     let (commands, incoming) = RingBuffer::new(COMMANDS);
     let (fast_in, fast) = RingBuffer::new(FAST);
     let (outgoing, trash) = RingBuffer::new(COMMANDS * 4);
@@ -589,6 +591,11 @@ impl Engine {
         self.rate
     }
 
+    /// How many frames late everything comes out: the limiter hears that far ahead.
+    pub fn latency(&self) -> usize {
+        self.limiter.latency()
+    }
+
     pub fn status(&self) -> &Status {
         &self.status
     }
@@ -601,6 +608,7 @@ impl Engine {
         while let Some((clip, _)) = self.touches.pop() {
             self.discard(Trash::Clip(clip));
         }
+        self.limiter.clear();
         self.status.voices.store(0, Relaxed);
     }
 
@@ -1104,6 +1112,51 @@ impl Engine {
     }
 }
 
+/// How many frames around its place a voice weighs together when it reads between frames.
+const TAPS: usize = 16;
+/// How many of them lie before the place it reads.
+const BEFORE: usize = TAPS / 2 - 1;
+/// How many places between two frames have their weights worked out ahead; a place between
+/// two of those blends its neighbours.
+const PHASES: usize = 256;
+/// How sharply the weights die away to the sides: this much keeps false tones about 90 dB
+/// under the sound while everything the copies hold comes through at its full level.
+const TAPER: f64 = 9.0;
+
+/// The weights for reading between frames, worked out once before any sound plays, so a
+/// bright sound played higher or lower stays as clean as it is at its own pitch.
+static WEIGHTS: LazyLock<Vec<[f32; TAPS]>> = LazyLock::new(weights);
+
+/// One row for each place between two frames, from on the first to on the second.
+fn weights() -> Vec<[f32; TAPS]> {
+    // How much a frame this far from the centre counts, 1 at the centre and falling to the edge.
+    let bell = |x: f64| {
+        let mut sum = 1.0;
+        let mut term = 1.0;
+        for k in 1..40 {
+            term *= (x / (2.0 * f64::from(k))).powi(2);
+            sum += term;
+        }
+        sum
+    };
+    let half = (TAPS / 2) as f64;
+    (0..=PHASES)
+        .map(|phase| {
+            let between = phase as f64 / PHASES as f64;
+            let row: [f64; TAPS] = std::array::from_fn(|tap| {
+                let away = tap as f64 - BEFORE as f64 - between;
+                let turn = away * std::f64::consts::PI;
+                let wave = if turn == 0.0 { 1.0 } else { turn.sin() / turn };
+                let edge = (1.0 - (away / half).powi(2)).max(0.0).sqrt();
+                wave * bell(TAPER * edge) / bell(TAPER)
+            });
+            // Each row adds up to one, so a steady level stays exactly where it is.
+            let sum: f64 = row.iter().sum();
+            row.map(|weight| (weight / sum) as f32)
+        })
+        .collect()
+}
+
 /// Which copy of the clip to play `step` times faster, and how much faster to play it:
 /// above its own pitch, the copy that leaves nothing too high to be played back.
 /// A loop always plays the clip itself, so it keeps its exact length.
@@ -1125,6 +1178,7 @@ impl Voice {
 
     /// False once it has nothing left to play.
     fn render(&mut self, output: &mut [Frame], bus: &mut [Frame], fall: f32) -> bool {
+        let weights: &[[f32; TAPS]] = &WEIGHTS;
         for (frame, send) in output.iter_mut().zip(bus) {
             let length = self.frames().len() as f64;
             if self.position >= length {
@@ -1144,7 +1198,7 @@ impl Voice {
                     return false;
                 }
             }
-            let mut source = self.source();
+            let mut source = self.source(weights);
             if self.tone > 0.0 {
                 source = self.filter(source);
             }
@@ -1174,33 +1228,55 @@ impl Voice {
         })
     }
 
-    /// The clip where the voice is, smoothly between frames when it plays at another pitch.
-    fn source(&self) -> Frame {
+    /// The clip where the voice is. At its own pitch that is the frame itself, untouched; at
+    /// another pitch it lies between frames and is weighed from the sixteen around it, which
+    /// keeps bright sounds free of false tones. Past either end a loop reads on round the
+    /// other end and anything else reads silence.
+    fn source(&self, weights: &[[f32; TAPS]]) -> Frame {
         let clip = self.frames();
         let at = self.position as usize;
-        let between = self.position.fract() as f32;
-        if between == 0.0 {
+        let between = self.position.fract();
+        // On a frame, or as good as: the frame itself, which also keeps a whole note cheap.
+        if between < 1e-6 {
             return clip[at];
         }
-        let near = |offset: isize| {
-            let index = at as isize + offset;
-            if self.looped {
-                clip[index.rem_euclid(clip.len() as isize) as usize]
-            } else {
-                usize::try_from(index)
-                    .ok()
-                    .and_then(|index| clip.get(index))
-                    .copied()
-                    .unwrap_or_default()
+        let place = between * PHASES as f64;
+        let phase = (place as usize).min(PHASES - 1);
+        let blend = (place - phase as f64) as f32;
+        let (low, high) = (&weights[phase], &weights[phase + 1]);
+        let mut edge = [[0.0; 2]; TAPS];
+        let near: &[Frame] = match at
+            .checked_sub(BEFORE)
+            .and_then(|first| clip.get(first..first + TAPS))
+        {
+            Some(near) => near,
+            None => {
+                for (tap, frame) in edge.iter_mut().enumerate() {
+                    let index = at as isize + tap as isize - BEFORE as isize;
+                    if self.looped {
+                        *frame = clip[index.rem_euclid(clip.len() as isize) as usize];
+                    } else if let Some(found) =
+                        usize::try_from(index).ok().and_then(|i| clip.get(i))
+                    {
+                        *frame = *found;
+                    }
+                }
+                &edge
             }
         };
-        let (a, b, c, d) = (near(-1), near(0), near(1), near(2));
-        [0, 1].map(|side: usize| {
-            let (a, b, c, d) = (a[side], b[side], c[side], d[side]);
-            let bend = 0.5 * (d - a) + 1.5 * (b - c);
-            let curve = a - 2.5 * b + 2.0 * c - 0.5 * d;
-            ((bend * between + curve) * between + 0.5 * (c - a)) * between + b
-        })
+        // Four sums side by side, so the processor can add them at once.
+        let mut sums = [[0.0f32; 4]; 2];
+        let (groups, _) = near.as_chunks::<4>();
+        let (lows, _) = low.as_chunks::<4>();
+        let (highs, _) = high.as_chunks::<4>();
+        for ((frames, low), high) in groups.iter().zip(lows).zip(highs) {
+            for (lane, frame) in frames.iter().enumerate() {
+                let weight = low[lane] + (high[lane] - low[lane]) * blend;
+                sums[0][lane] += frame[0] * weight;
+                sums[1][lane] += frame[1] * weight;
+            }
+        }
+        sums.map(|sum| (sum[0] + sum[1]) + (sum[2] + sum[3]))
     }
 }
 
@@ -1214,9 +1290,10 @@ fn tone(filter: f32, rate: f32) -> f32 {
     (std::f32::consts::PI * hertz.min(rate * 0.45) / rate).tan()
 }
 
-/// Untouched up to 0.8, then rounded off, so whatever gets past the limiter never cracks.
+/// Untouched up to 0.9, then rounded off. The limiter holds the mix under that, so this
+/// only ever works if MAIN VOLUME is sent above full: even then nothing cracks.
 fn soft_clip(x: f32) -> f32 {
-    const KNEE: f32 = 0.8;
+    const KNEE: f32 = 0.9;
     if x.abs() <= KNEE {
         return x;
     }
@@ -1226,6 +1303,7 @@ fn soft_clip(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::master::CEILING;
 
     const RATE: u32 = 48_000;
 
@@ -1249,7 +1327,9 @@ mod tests {
     }
 
     fn with(pads: Vec<Option<KitPad>>) -> (Remote, Engine) {
-        let (mut remote, engine) = engine(RATE);
+        let (mut remote, mut engine) = engine(RATE);
+        // Hears nothing ahead, so every test finds a sound on the very frame it was played.
+        engine.limiter = Limiter::hearing(RATE as f32, 0);
         assert!(remote.send(Command::Kit(Arc::new(Kit(pads)))));
         (remote, engine)
     }
@@ -1302,6 +1382,50 @@ mod tests {
             tune: 24,
         });
         assert!(run(&mut engine, 500, 128)[499] > 0.4);
+    }
+
+    #[test]
+    fn everything_comes_out_later_by_what_the_limiter_hears_ahead() {
+        let (mut remote, mut engine) = engine(RATE);
+        remote.send(Command::Kit(Arc::new(Kit(vec![pad(
+            100,
+            PadMode::OneShot,
+            None,
+        )]))));
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        let late = engine.latency();
+        assert_eq!(late, 72);
+        let sound = run(&mut engine, 300, 128);
+        assert!(sound[..late].iter().all(|x| *x == 0.0));
+        assert!((sound[late] - 0.5).abs() < 1e-3);
+        assert!(sound[late + 99] > 0.4 && sound[late + 100] == 0.0);
+    }
+
+    #[test]
+    fn many_loud_pads_at_once_never_come_out_over_the_ceiling() {
+        let pads = (0..8).map(|_| pad(4000, PadMode::OneShot, None)).collect();
+        let (mut remote, mut engine) = engine(RATE);
+        remote.send(Command::Kit(Arc::new(Kit(pads))));
+        run(&mut engine, 1000, 128);
+        for pad in 0..8 {
+            remote.send(Command::Hit {
+                pad,
+                velocity: 127,
+                tune: 0,
+            });
+        }
+        let sound = run(&mut engine, 6000, 128);
+        let loudest = sound.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+        assert!(
+            loudest > CEILING * 0.99 && loudest <= CEILING + 1e-6,
+            "{loudest}"
+        );
+        // The soft clip after the limiter has nothing left to round off.
+        assert!(sound.iter().all(|x| soft_clip(*x) == *x));
     }
 
     #[test]
@@ -1837,6 +1961,125 @@ mod tests {
         }
         let octave = played(1_000.0, 12);
         assert!(octave[23_000].abs() > 0.0 && octave[24_500] == 0.0);
+    }
+
+    /// How far under the loudest tone the strongest other one is, in dB.
+    fn false_tone(sound: &[f32]) -> f64 {
+        const N: usize = 4096;
+        let turn = |i: usize| i as f64 / N as f64 * std::f64::consts::TAU;
+        let turns: Vec<(f64, f64)> = (0..N).map(|i| turn(i).sin_cos()).collect();
+        // Shaped so each tone stays in its own few bins.
+        let shaped = sound[..N].iter().enumerate().map(|(i, x)| {
+            let t = turn(i);
+            let shape =
+                0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos();
+            f64::from(*x) * shape
+        });
+        let shaped: Vec<f64> = shaped.collect();
+        let power = |bin: usize| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, x) in shaped.iter().enumerate() {
+                let (sin, cos) = turns[i * bin % N];
+                re += x * cos;
+                im += x * sin;
+            }
+            re * re + im * im
+        };
+        let powers: Vec<f64> = (0..N / 2).map(power).collect();
+        let loudest = |bins: &mut dyn Iterator<Item = usize>| {
+            bins.fold((0, 0.0), |best, bin| {
+                if powers[bin] > best.1 {
+                    (bin, powers[bin])
+                } else {
+                    best
+                }
+            })
+        };
+        let (own, tone) = loudest(&mut (8..N / 2));
+        let (_, other) = loudest(&mut (8..N / 2).filter(|bin| bin.abs_diff(own) > 12));
+        10.0 * (other / tone).log10()
+    }
+
+    #[test]
+    fn a_bright_tone_played_at_another_pitch_brings_no_false_tones() {
+        for tune in [7, -12, -5, 3] {
+            let sound = played(10_000.0, tune);
+            let under = false_tone(&sound[4_800..]);
+            assert!(under < -50.0, "{tune}: {under} dB");
+        }
+    }
+
+    fn voice(clip: Vec<Frame>, step: f64, looped: bool) -> Voice {
+        Voice {
+            clip: Arc::new(Clip::new(clip)),
+            pad: 0,
+            tune: 0,
+            position: 0.0,
+            step,
+            level: 0,
+            gain: [1.0; 2],
+            send: 0.0,
+            looped,
+            held: false,
+            release_in: None,
+            fade: 1.0,
+            fading: false,
+            peak: 0.0,
+            tone: 0.0,
+            low: [0.0; 2],
+            band: [0.0; 2],
+        }
+    }
+
+    #[test]
+    fn at_its_own_pitch_a_voice_plays_the_clip_exactly() {
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let clip: Vec<Frame> = (0..1_000).map(|_| [noise(), noise()]).collect();
+        let mut voice = voice(clip.clone(), 1.0, false);
+        let mut output = vec![[0.0; 2]; 1_200];
+        let mut bus = vec![[0.0; 2]; 1_200];
+        assert!(!voice.render(&mut output, &mut bus, 0.0));
+        let bits = |frames: &[Frame]| -> Vec<u32> {
+            let samples = frames.as_flattened().iter();
+            samples.map(|sample| sample.to_bits()).collect()
+        };
+        assert_eq!(bits(&output[..1_000]), bits(&clip));
+        assert!(output[1_000..].iter().all(|frame| *frame == [0.0; 2]));
+    }
+
+    #[test]
+    fn a_loop_read_between_frames_carries_on_smoothly_round_its_end() {
+        // Ten whole waves, so the end runs straight into the start.
+        let wave = |at: f64| (at / 48.0 * std::f64::consts::TAU).sin() * 0.5;
+        let clip: Vec<Frame> = (0..480).map(|i| [wave(f64::from(i)) as f32; 2]).collect();
+        let mut voice = voice(clip, 0.7, true);
+        let mut output = vec![[0.0; 2]; 3_000];
+        let mut bus = vec![[0.0; 2]; 3_000];
+        assert!(voice.render(&mut output, &mut bus, 0.0));
+        for (i, frame) in output.iter().enumerate() {
+            let off = (f64::from(frame[0]) - wave(i as f64 * 0.7)).abs();
+            assert!(off < 1e-4, "frame {i} is {off} off");
+        }
+    }
+
+    #[test]
+    fn past_its_ends_a_sound_played_once_reads_silence() {
+        let mut voice = voice(vec![[0.5; 2]; 64], 0.5, false);
+        let mut output = vec![[0.0; 2]; 200];
+        let mut bus = vec![[0.0; 2]; 200];
+        assert!(!voice.render(&mut output, &mut bus, 0.0));
+        // Steady in the middle, where every frame around is there.
+        for frame in &output[20..100] {
+            assert!((frame[0] - 0.5).abs() < 1e-6, "{}", frame[0]);
+        }
+        // Half a frame before the end it is on its way down to the silence after it.
+        let last = output[127][0];
+        assert!(last > 0.1 && last < 0.4, "{last}");
+        assert!(output[128..].iter().all(|frame| *frame == [0.0; 2]));
     }
 
     #[test]

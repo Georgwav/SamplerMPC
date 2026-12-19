@@ -51,14 +51,7 @@ fn run(audio: &[Frame], effect: &Effect, rate: f32) -> Vec<Frame> {
             };
             filter(audio, &[shape])
         }
-        EffectKind::Crunch => {
-            let drive = 1.0 + 30.0 * amount * amount;
-            let level = (1.0 - 0.45 * amount) / drive.tanh();
-            audio
-                .iter()
-                .map(|frame| frame.map(|x| (x * drive).tanh() * level))
-                .collect()
-        }
+        EffectKind::Crunch => crunch(audio, amount),
         EffectKind::Punch => punch(audio, amount, rate),
         EffectKind::Eq => {
             let tilt = (amount - 0.5) * 12.0;
@@ -139,14 +132,51 @@ fn echo(audio: &[Frame], amount: f32, time: f32, rate: f32) -> Vec<Frame> {
         .collect()
 }
 
-/// A fast compressor with the level put back.
+/// The most Punch may add to a sound's loudest point: enough to hit harder, not to jump out.
+const PUNCH_RISE: f32 = 1.78;
+/// The most Crunch turns a sound up to keep it as loud as it was.
+const CRUNCH_LIFT: f32 = 1.41;
+
+/// How loud the audio is over its whole length, and its loudest point.
+fn level_and_peak(audio: &[Frame]) -> (f32, f32) {
+    let (mut squares, mut peak) = (0.0f64, 0.0f32);
+    for x in audio.as_flattened() {
+        squares += f64::from(*x) * f64::from(*x);
+        peak = peak.max(x.abs());
+    }
+    let count = audio.as_flattened().len().max(1);
+    ((squares / count as f64).sqrt() as f32, peak)
+}
+
+/// Drives the sound into a soft clip, then puts it back as loud as it came in: turning
+/// Crunch up makes a sound dirtier, not louder.
+fn crunch(audio: &[Frame], amount: f32) -> Vec<Frame> {
+    let drive = 1.0 + 30.0 * amount * amount;
+    let mut wet: Vec<Frame> = audio
+        .iter()
+        .map(|frame| frame.map(|x| (x * drive).tanh()))
+        .collect();
+    let (dry, _) = level_and_peak(audio);
+    let (driven, _) = level_and_peak(&wet);
+    let trim = if dry > 1e-6 && driven > 1e-6 {
+        (dry / driven).min(CRUNCH_LIFT)
+    } else {
+        1.0
+    };
+    for x in wet.as_flattened_mut() {
+        *x *= trim;
+    }
+    wet
+}
+
+/// A fast compressor with the level put back, the loudest point held near where it was.
 fn punch(audio: &[Frame], amount: f32, rate: f32) -> Vec<Frame> {
     let threshold = -8.0 - 22.0 * amount;
     let ratio = 2.0 + 10.0 * amount;
     let makeup = -threshold * (1.0 - 1.0 / ratio) * 0.5;
     let (attack, release) = ((-1.0 / (0.006 * rate)).exp(), (-1.0 / (0.12 * rate)).exp());
     let mut held = 0.0f32;
-    audio
+    let mut wet = audio
         .iter()
         .map(|frame| {
             let level = 20.0 * frame[0].abs().max(frame[1].abs()).max(1e-5).log10();
@@ -156,7 +186,16 @@ fn punch(audio: &[Frame], amount: f32, rate: f32) -> Vec<Frame> {
             let gain = 10f32.powf((makeup - held) / 20.0);
             frame.map(|x| x * gain)
         })
-        .collect()
+        .collect::<Vec<Frame>>();
+    let (_, dry) = level_and_peak(audio);
+    let (_, peak) = level_and_peak(&wet);
+    if peak > dry * PUNCH_RISE && peak > 0.0 {
+        let trim = dry * PUNCH_RISE / peak;
+        for x in wet.as_flattened_mut() {
+            *x *= trim;
+        }
+    }
+    wet
 }
 
 fn chorus(audio: &[Frame], amount: f32, rate: f32) -> Vec<Frame> {
@@ -318,6 +357,56 @@ mod tests {
                     .fold(0.0f32, |peak, x| peak.max(x.abs()));
                 assert!(peak.is_finite() && peak < 2.5, "{kind:?} {amount}: {peak}");
                 assert!(out.len() >= 24_000);
+            }
+        }
+    }
+
+    /// A low thump that dies away, or a short burst of hiss: a kick and a hat, near enough.
+    fn drum(hat: bool) -> Vec<Frame> {
+        let mut seed = 3u32;
+        (0..if hat { 4_800 } else { 19_200 })
+            .map(|i| {
+                let time = i as f32 / 48_000.0;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let hiss = (seed >> 8) as f32 / 8_388_608.0 - 1.0;
+                if hat {
+                    [hiss * (-time * 60.0).exp() * 0.2; 2]
+                } else {
+                    [(time * 55.0 * 2.0 * PI).sin() * (-time * 9.0).exp() * 0.45; 2]
+                }
+            })
+            .collect()
+    }
+
+    fn decibels(share: f32) -> f32 {
+        20.0 * share.log10()
+    }
+
+    #[test]
+    fn crunch_changes_the_sound_not_how_loud_it_is() {
+        for hat in [false, true] {
+            let dry = drum(hat);
+            for amount in [0.1, 0.5, 1.0] {
+                let wet = apply(dry.clone(), &[effect(EffectKind::Crunch, amount)], 48_000);
+                let moved = decibels(loudness(&wet) / loudness(&dry));
+                assert!(moved.abs() < 1.5, "hat {hat} at {amount}: {moved} dB");
+                assert!(wet != dry);
+            }
+        }
+    }
+
+    #[test]
+    fn punch_hits_harder_without_jumping_out() {
+        for hat in [false, true] {
+            let dry = drum(hat);
+            for amount in [0.5, 1.0] {
+                let wet = apply(dry.clone(), &[effect(EffectKind::Punch, amount)], 48_000);
+                let (was, now) = (level_and_peak(&dry), level_and_peak(&wet));
+                let rise = decibels(now.1 / was.1);
+                assert!(
+                    rise > 0.5 && rise < 5.1,
+                    "hat {hat} at {amount}: peak {rise} dB"
+                );
             }
         }
     }

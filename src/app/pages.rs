@@ -505,7 +505,7 @@ impl App {
             None if waiting => (
                 "SAMPLE".into(),
                 meter("Keep it?", "Press a pad for the take".into()),
-                "Press a pad to keep it. REC: the next empty pad. BACK: throw it away",
+                "Press a pad to keep it. REC: the next empty pad. UNDO: throw it away",
             ),
             None => (
                 "SAMPLE".into(),

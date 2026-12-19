@@ -85,6 +85,43 @@ impl App {
         self.changed = true;
     }
 
+    /// A page key while something waits for its pad. CHOP, SAMPLE and PAD are about a sound
+    /// just brought in: it goes on the first empty pad, selected, and the page opens on it. Any
+    /// other page key leaves it in SOUNDS; what else waits is not put anywhere. True if the
+    /// key did all there is to do.
+    pub(super) fn page_key_while_placing(&mut self, screen: Screen) -> bool {
+        let fresh = self.placing.as_ref().and_then(|one| self.fresh_for(one));
+        let Some(fresh) = fresh else {
+            self.cancel_placing();
+            return false;
+        };
+        if !matches!(screen, Screen::Chop | Screen::Sample | Screen::Pad) {
+            // Kept, a take too: only UNDO or BACK throw it away.
+            if let Some(waiting) = &mut self.pending.fresh {
+                waiting.take = false;
+            }
+            self.leave_fresh();
+            return false;
+        }
+        let Some(at) = self.first_empty_pad() else {
+            self.say("Every pad is used: press a pad to replace its sound");
+            return true;
+        };
+        self.placing = None;
+        self.put(Placing::Sound(fresh.id), at);
+        let on = format!("{} is on pad {}", self.name(), self.pad_name());
+        self.say(if screen == Screen::Chop {
+            format!("{on}. Push SELECT to put its parts on pads")
+        } else {
+            on
+        });
+        // The page opens, or stays open: it is about this sound now.
+        if self.os.is_none() && self.screen == screen {
+            self.screen = Screen::Home;
+        }
+        false
+    }
+
     pub(super) fn cancel_placing(&mut self) {
         if self.leave_fresh() {
             return;
@@ -335,10 +372,7 @@ impl App {
                     }
                     Placing::Parts { .. } => "The part".to_owned(),
                 };
-                (
-                    format!("Press a pad: {what}"),
-                    self.placing_leave().to_owned(),
-                )
+                (format!("Press a pad: {what}"), self.placing_leave())
             }
             PadRole::Copy { from } => (
                 format!(

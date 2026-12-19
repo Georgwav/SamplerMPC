@@ -43,6 +43,7 @@ const MOST_UNDO: usize = 200;
 /// Edits made by a press, not a turn: never joined with the one before.
 const STEPWISE: &[&str] = &[
     "add",
+    "add sounds",
     "chop",
     "clear row",
     "copy",
@@ -391,6 +392,10 @@ pub struct App {
     /// Files of a drop of many: how many are in, how many could not be read, how many in all.
     adding: (usize, usize),
     adding_failed: usize,
+    /// The files of a drop of many that are in, kept until the last so they come in together.
+    arrived: Vec<worker::Added>,
+    /// The folder dropped, when it was one: the name a kit from it is called by.
+    kit_name: Option<String>,
     row: usize,
     shift: bool,
     /// Held on the keyboard, so it stays on until it is let go.
@@ -591,6 +596,8 @@ impl App {
             save_failed: false,
             adding: (0, 0),
             adding_failed: 0,
+            arrived: Vec::new(),
+            kit_name: None,
             row: 0,
             shift: false,
             shift_held: false,
@@ -707,6 +714,11 @@ impl App {
 
     pub fn sequence(&self) -> &Sequence {
         &self.project.sequences[self.selection.sequence]
+    }
+
+    /// The bank the pads show, 0 for A.
+    pub fn bank(&self) -> usize {
+        self.bank
     }
 
     fn pads(&self) -> &[Pad] {
@@ -999,6 +1011,13 @@ impl App {
         self.unsaved = Some(Instant::now());
         let done = if back { "Undone" } else { "Redone" };
         self.say(format!("{done}: {}{place}", undo_words(what)));
+        // A sound undone while it waited for its pad waits no more.
+        if let Some(placing::Placing::Sound(id)) = self.placing
+            && !self.project.sounds.contains_key(&id)
+        {
+            self.placing = None;
+            self.pending.fresh = None;
+        }
     }
 
     /// Whether the work is kept, in a word: it saves by itself, and every screen says so.
@@ -1455,8 +1474,8 @@ impl App {
         self.add_files(vec![path]);
     }
 
-    /// Brings in files and whole folders. One file goes straight onto a pad; many only into
-    /// Sounds, so a sample pack never fills the pads.
+    /// Brings in files and whole folders. One file waits for its pad; up to sixteen go on empty
+    /// pads as a kit; more only into Sounds, so a sample pack never fills the pads.
     pub fn add_files(&mut self, paths: Vec<PathBuf>) {
         let name = |path: &PathBuf| {
             path.file_name()
@@ -1489,6 +1508,15 @@ impl App {
         if to == Goes::Pad {
             self.say(format!("Adding {}", name(&found[0])));
         } else {
+            if self.adding.1 == 0 {
+                self.kit_name = match paths.as_slice() {
+                    [folder] if folder.is_dir() => Some(name(folder)),
+                    _ => None,
+                };
+            } else {
+                // A second drop while the first comes in: they come in together, unnamed.
+                self.kit_name = None;
+            }
             self.adding.1 += found.len();
             self.say(format!("Adding {} sounds", self.adding.1 - self.adding.0));
         }
@@ -1919,6 +1947,13 @@ impl App {
 
     pub fn press(&mut self, key: Key) {
         self.changed = true;
+        if let Key::Open(screen) = key
+            && !self.shift
+            && self.placing.is_some()
+            && self.page_key_while_placing(screen)
+        {
+            return;
+        }
         match (key, self.shift) {
             (Key::Shift, _) => self.shift = !self.shift,
             (Key::Open(Screen::Pad), true) => {
@@ -2927,6 +2962,7 @@ fn line_up(stack: &[Project], what: &mut Vec<&'static str>) {
 fn undo_words(what: &'static str) -> &'static str {
     match what {
         "add" => "sound added",
+        "add sounds" => "sounds added",
         "remove" => "sound removed",
         "put" => "sound put on a pad",
         "sequence" => "new sequence",

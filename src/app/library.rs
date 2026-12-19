@@ -135,7 +135,7 @@ impl App {
         };
         match to {
             Goes::Sounds => {
-                self.keep_sound(&added);
+                self.arrived.push(added);
                 self.added_one_of_many();
             }
             Goes::Pad | Goes::Take | Goes::Edit => {
@@ -161,9 +161,13 @@ impl App {
             undo: self.past.len(),
         });
         self.start_placing(Placing::Sound(id));
+        // The pads show a bank with an empty pad to blink, if the one shown has none.
+        if let Some(empty) = self.first_empty_pad() {
+            self.bank = empty / PADS_PER_BANK;
+        }
         let name = self.project.sounds[&id].name.clone();
         self.say(if take {
-            format!("{name}: press a pad to keep it. BACK throws it away")
+            format!("{name}: press a pad to keep it. UNDO throws it away")
         } else {
             format!("{name} is in SOUNDS. Press a pad for it")
         });
@@ -175,16 +179,63 @@ impl App {
         matches!(placing, Placing::Sound(id) if *id == fresh.id).then_some(fresh)
     }
 
-    /// The banner's second line while a sound waits for its pad.
-    pub(super) fn placing_leave(&self) -> &'static str {
+    /// The banner's second line while a sound waits for its pad: which pads blink, and the
+    /// device keys that leave. (BACK on the computer leaves too.)
+    pub(super) fn placing_leave(&self) -> String {
+        let pads = self.pads();
+        let letter = char::from(b'A' + self.bank as u8);
+        let shown = (pads
+            .iter()
+            .skip(self.bank * PADS_PER_BANK)
+            .take(PADS_PER_BANK))
+        .any(|pad| pad.layers.is_empty());
+        let blink = if shown {
+            format!("Blinking pads on bank {letter} are empty")
+        } else if pads.iter().any(|pad| pad.layers.is_empty()) {
+            format!(
+                "Bank {letter} is full: press a pad to replace its sound, or BANK for empty ones"
+            )
+        } else {
+            "Every pad is used: press a pad to replace its sound".to_owned()
+        };
         match self.placing.as_ref().and_then(|one| self.fresh_for(one)) {
-            Some(fresh) if fresh.take => "Blinking pads are empty. BACK: throw the take away",
-            Some(_) => "Blinking pads are empty. BACK: it stays in SOUNDS",
-            None if matches!(self.placing, Some(Placing::Sound(_))) => {
-                "Blinking pads are empty; on a used pad it takes the sound's place. BACK: cancel"
+            Some(fresh) if fresh.take => {
+                format!("{blink}. SOUNDS: keep it there. UNDO: throw it away")
             }
-            None => "Blinking pads are empty. BACK: cancel",
+            Some(_) => format!("{blink}. SOUNDS: keep it there"),
+            None if matches!(self.placing, Some(Placing::Sound(_))) && shown => {
+                format!("{blink}; on a used pad it takes the sound's place. Any page key: cancel")
+            }
+            None => format!("{blink}. Any page key: cancel"),
         }
+    }
+
+    /// The first empty pad on the bank shown, or else on the first bank with one.
+    pub(super) fn first_empty_pad(&self) -> Option<usize> {
+        let pads = self.pads();
+        let from = self.bank * PADS_PER_BANK;
+        (from..from + PADS_PER_BANK)
+            .chain(0..pads.len())
+            .find(|&pad| pads.get(pad).is_some_and(|pad| pad.layers.is_empty()))
+    }
+
+    /// Where `count` sounds go as a kit: the first bank with all sixteen pads empty, or else the
+    /// first run of that many empty pads on one bank.
+    fn kit_pads(&self, count: usize) -> Option<usize> {
+        let pads = self.pads();
+        let empty = |from: usize, count: usize| {
+            (from..from + count).all(|pad| pads.get(pad).is_some_and(|pad| pad.layers.is_empty()))
+        };
+        let banks = pads.len() / PADS_PER_BANK;
+        let starts = (0..banks).map(|bank| bank * PADS_PER_BANK);
+        starts
+            .clone()
+            .find(|&from| empty(from, PADS_PER_BANK))
+            .or_else(|| {
+                starts
+                    .flat_map(|from| from..=from + PADS_PER_BANK - count)
+                    .find(|&from| empty(from, count))
+            })
     }
 
     /// BACK while a new sound waits for its pad: a take is thrown away, anything else stays
@@ -196,6 +247,8 @@ impl App {
         self.placing = None;
         self.pending.fresh = None;
         self.changed = true;
+        // The pads show the selected pad's bank again, as before it waited.
+        self.bank = self.selection.pad / PADS_PER_BANK;
         let name = self
             .project
             .sounds
@@ -516,11 +569,26 @@ impl App {
         }
         let failed = std::mem::take(&mut self.adding_failed);
         self.adding = (0, 0);
-        let good = all - failed;
+        let arrived = std::mem::take(&mut self.arrived);
+        let name = self.kit_name.take();
+        let good = arrived.len();
+        let kit = self.keep_together(arrived);
         let them = if good == 1 { "It is" } else { "They are" };
-        let mut words = match good {
-            0 => "None of those files could be read".to_owned(),
-            1 => format!("Added 1 sound. {them} in SOUNDS, under Files"),
+        let mut words = match (good, kit) {
+            (0, _) => "None of those files could be read".to_owned(),
+            (_, Some(first)) => {
+                let pad = first % PADS_PER_BANK + 1;
+                format!(
+                    "{}{good} sounds on bank {}, pads {pad}-{}. UNDO takes them off",
+                    name.map_or_else(String::new, |name| format!("{name}: ")),
+                    char::from(b'A' + (first / PADS_PER_BANK) as u8),
+                    pad + good - 1
+                )
+            }
+            (1, None) => format!("Added 1 sound. {them} in SOUNDS, under Files"),
+            (2..=16, None) => format!(
+                "Added {good} sounds. No {good} empty pads in a row: they are in SOUNDS, under Files"
+            ),
             _ => format!("Added {good} sounds. {them} in SOUNDS, under Files"),
         };
         if failed > 0 && good > 0 {
@@ -529,35 +597,74 @@ impl App {
         self.say(words);
     }
 
+    /// The sounds of one drop, in as one step of undo, listed A to Z. Two to sixteen go on empty
+    /// pads too, A to Z from the first, and that bank shows. Gives back the first pad, if so.
+    fn keep_together(&mut self, mut arrived: Vec<Added>) -> Option<usize> {
+        if arrived.is_empty() {
+            return None;
+        }
+        arrived.sort_by_cached_key(|added| added.name.to_lowercase());
+        let count = arrived.len();
+        let kit = (2..=PADS_PER_BANK)
+            .contains(&count)
+            .then(|| self.kit_pads(count))
+            .flatten();
+        let mut ids = vec![SoundId(0); count];
+        self.edit("add sounds", |project, selection| {
+            // SOUNDS lists the newest first: in Z to A, they read A to Z there.
+            for (index, added) in arrived.iter().enumerate().rev() {
+                ids[index] = project.add_sound(sound_of(added));
+            }
+            let Some(first) = kit else {
+                return;
+            };
+            for (at, id) in (first..).zip(&ids) {
+                let pad = new_pad(*id, &project.sounds[id]);
+                let here = Selection {
+                    pad: at,
+                    ..selection
+                };
+                if let Some(old) = here.pad_mut(project) {
+                    *old = pad;
+                }
+            }
+        });
+        for (id, added) in ids.iter().zip(&arrived) {
+            self.listen(*id, added);
+        }
+        if self.screen == Screen::Sounds && self.row > 0 {
+            self.row += count;
+        }
+        let first = kit?;
+        self.select(first);
+        // The pads show where they went, on the touch screen too.
+        if self.os.is_some() {
+            self.os = Some(crate::screen::os::Tab::Main);
+        }
+        Some(first)
+    }
+
     /// Writes a new sound into the project and starts finding its tempo and key.
     fn keep_sound(&mut self, added: &Added) -> SoundId {
-        let seconds = added.audio.frames.len() as f64 / f64::from(added.audio.rate);
-        let origin = match added.origin {
-            Origin::File if seconds > SONG => Origin::Song,
-            origin => origin,
-        };
-        let sound = Sound {
-            name: added.name.clone(),
-            file: added.file.clone(),
-            frames: added.audio.frames.len() as u64,
-            rate: added.audio.rate,
-            bpm: None,
-            key: None,
-            origin,
-        };
+        let sound = sound_of(added);
         let mut id = SoundId(0);
         self.edit("add", |project, _| id = project.add_sound(sound));
         // SOUNDS lists the newest first: SELECT stays on the row it was on.
         if self.screen == Screen::Sounds && self.row > 0 {
             self.row += 1;
         }
+        self.listen(id, added);
+        id
+    }
+
+    /// A sound just kept: its audio is at hand, and its tempo and key are being found.
+    fn listen(&mut self, id: SoundId, added: &Added) {
         self.audio.insert(id, Arc::clone(&added.audio));
         self.analysing.insert(id);
         self.worker.send(Job::Analyse {
             sound: id,
             audio: Arc::clone(&added.audio),
         });
-        id
     }
 
     /// Tempo and key arrive a moment after the sound; they are no step of undo.
@@ -1146,6 +1253,24 @@ impl App {
 }
 
 /// How a sound sits on a pad at first: long ones start and stop with a press.
+/// The project's record of a file just brought in.
+fn sound_of(added: &Added) -> Sound {
+    let seconds = added.audio.frames.len() as f64 / f64::from(added.audio.rate);
+    let origin = match added.origin {
+        Origin::File if seconds > SONG => Origin::Song,
+        origin => origin,
+    };
+    Sound {
+        name: added.name.clone(),
+        file: added.file.clone(),
+        frames: added.audio.frames.len() as u64,
+        rate: added.audio.rate,
+        bpm: None,
+        key: None,
+        origin,
+    }
+}
+
 pub(super) fn new_pad(id: SoundId, sound: &Sound) -> Pad {
     let (color, long) = match sound.origin {
         Origin::Stem { part, .. } => (part_color(part), true),

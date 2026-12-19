@@ -730,7 +730,7 @@ fn chop_row(ui: &mut Ui, sample: &Sample, [x, top, w]: [f32; 3]) {
     }
     let send = match sample.parts {
         0 | 1 => "Put it on a pad".to_owned(),
-        parts => format!("Put {parts} parts on pads"),
+        parts => format!("Put {parts} slices on pads"),
     };
     ui.button(
         [x + w - 210.0, top, 210.0, KEY_H.medium],

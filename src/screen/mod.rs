@@ -424,6 +424,11 @@ pub fn fits_hint(words: &str) -> bool {
     measure(&TEXT, words, 36.0) <= WIDTH - EDGE * 2.0
 }
 
+/// A hint that answers a key just pressed is read whole in its frame, not cut short.
+pub fn fits_said(words: &str) -> bool {
+    measure(&TEXT, words, 38.0) <= WIDTH - EDGE * 2.0 - 40.0
+}
+
 /// How wide a line of text is at a size, in the same units.
 fn measure(font: &FontVec, words: &str, size: f32) -> f32 {
     let scaled = font.as_scaled(PxScale::from(size));
@@ -1185,6 +1190,19 @@ mod tests {
             zoomed: false,
             pointer: Some((0.5, 0.5)),
             banner: None,
+        }
+    }
+
+    #[test]
+    fn the_chop_knob_names_fit_beside_their_values() {
+        let room = (WIDTH - EDGE * 2.0) / 3.0 - 34.0;
+        for (name, value) in [
+            ("Sensitivity", "100%"),
+            ("Slices", "By hand"),
+            ("Slice", "32 of 32"),
+        ] {
+            let value = measure(&DOTS, value, 56.0);
+            assert!(measure(&TEXT, name, 42.0) <= room - value - 20.0, "{name}");
         }
     }
 

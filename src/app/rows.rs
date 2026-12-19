@@ -11,7 +11,10 @@ use crate::screen::os::{GridTool, NOTE_LENGTHS as LENGTHS};
 
 /// The rows of the CHOP page, and what a push does on each.
 pub(super) const CHOP_ROWS: [(&str, &str); 4] = [
-    ("Chop", "Pads play the parts. Push SELECT: put them on pads"),
+    (
+        "Chop",
+        "Pads play the slices. Push SELECT: put them on pads",
+    ),
     ("Trim", "Push SELECT to hear it"),
     (
         "New sound",
@@ -77,7 +80,7 @@ pub(super) fn way_words(way: usize) -> String {
         0 => "at the hits".to_owned(),
         super::pages::BY_BEAT => "by the beat".to_owned(),
         super::pages::BY_BAR => "by the bar".to_owned(),
-        parts => format!("into {parts} parts"),
+        parts => format!("into {parts} slices"),
     }
 }
 
@@ -258,7 +261,7 @@ impl App {
         let time = |frame: u64| format!("{:.2}", frame as f64 / f64::from(rate));
         let Some(layer) = layer else {
             let names = match self.row {
-                0 => ["Parts", "Sense", "Part"],
+                0 => ["Slices", "Sensitivity", "Slice"],
                 1 => ["Start", "End", "Snap"],
                 2 => ["Reverse", "Normalise", "Gain"],
                 _ => ["Place", "Fine", "Cuts"],
@@ -283,21 +286,21 @@ impl App {
                 };
                 // Cuts by hand win: how sensitive the hits are means nothing then.
                 let sense = if self.marks.is_some() {
-                    dial("Sense", "-", self.sense.into())
+                    dial("Sensitivity", "-", self.sense.into())
                 } else {
-                    dial("Sense", percent(self.sense), self.sense.into())
+                    dial("Sensitivity", percent(self.sense), self.sense.into())
                 };
                 let count = self.cuts().len().max(1);
                 let at = self.part_at.min(count - 1);
                 [
                     dial(
-                        "Parts",
+                        "Slices",
                         parts,
                         share_of(self.parts, super::pages::PARTS.len()),
                     ),
                     sense,
                     dial(
-                        "Part",
+                        "Slice",
                         format!("{} of {count}", at + 1),
                         share_of(at, count),
                     ),
@@ -480,7 +483,7 @@ impl App {
                 let before = self.cuts().len();
                 self.add_cut(share);
                 if self.cuts().len() > before {
-                    self.say(format!("Cut: {} parts", self.cuts().len()));
+                    self.say(format!("Cut: {} slices", self.cuts().len()));
                 } else {
                     self.say("Too near the edge or another cut");
                 }
@@ -691,8 +694,8 @@ impl App {
             "Arpeggio" => count(NOTES_CARD, 3),
             "Repeat" | "Rate" => count(TIMING_CARD, 0),
             "Let go" | "Start" | "Hits" | "Snap" | "Reverse" | "Normalise" => Some(1.0),
-            "Dynamics" | "Sense" => Some(20.0),
-            "Part" => Some(self.cuts().len().max(2) as f64 - 1.0),
+            "Dynamics" | "Sensitivity" => Some(20.0),
+            "Slice" => Some(self.cuts().len().max(2) as f64 - 1.0),
             "Cuts" => Some(self.inner_cuts().len().max(2) as f64 - 1.0),
             "From" => Some(
                 self.inputs
@@ -881,7 +884,7 @@ mod tests {
         let mut app = app_with_sound();
         app.press(Key::Open(Screen::Chop));
         for (row, names) in [
-            ["Parts", "Sense", "Part"],
+            ["Slices", "Sensitivity", "Slice"],
             ["Start", "End", "Snap"],
             ["Reverse", "Normalise", "Gain"],
             ["Place", "Fine", "Cuts"],
@@ -892,10 +895,10 @@ mod tests {
             app.row = row;
             let shown: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
             assert_eq!(shown, names);
-            // Start, End, Parts and Gain step as they always did.
+            // Start, End, Slices and Gain step as they always did.
             for name in names
                 .into_iter()
-                .filter(|name| !["Start", "End", "Parts", "Gain"].contains(name))
+                .filter(|name| !["Start", "End", "Slices", "Gain"].contains(name))
             {
                 assert!(app.dial_steps(name).is_some(), "{name}");
             }

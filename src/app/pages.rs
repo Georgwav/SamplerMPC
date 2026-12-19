@@ -1774,7 +1774,10 @@ impl App {
         self.select_turned = Some(std::time::Instant::now());
         // Turning SELECT passes on the copy offer: its words go with it.
         if self.copy_offer.take().is_some() {
-            self.message = None;
+            self.say(format!(
+                "{} stays empty: SELECT was turned, so no copy",
+                self.sequence().name
+            ));
         }
         if self.screen == Screen::Tempo {
             // SELECT steps the tempo here, a BPM a turn; with SHIFT held, 0.1 BPM. After

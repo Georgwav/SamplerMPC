@@ -570,7 +570,8 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         canvas.chevron((EDGE + 14.0, 52.0), 16.0, inks.ink);
         x += 50.0;
     }
-    let room = NOTE_FROM - 24.0 - x;
+    // Never into the note and play counter on the right, however far left they reach.
+    let room = (NOTE_FROM - 24.0).min(taken - 36.0) - x;
     canvas.write(&DOTS, &page.title, (x, 74.0), 64.0, inks.ink, 0.0, room);
     let wide = measure(&DOTS, &page.title, 64.0).min(room);
     let left = room - wide - 24.0;

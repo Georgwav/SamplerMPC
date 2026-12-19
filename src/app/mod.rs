@@ -2652,9 +2652,22 @@ impl App {
             }
             // On SAMPLE, REC records a sample, as a push of SELECT does.
             (Key::Record, false) if self.screen == Screen::Sample => self.toggle_take(),
-            // SHIFT + RECORD, printed COUNT-IN: a bar of clicks before RECORD records, or not.
-            (Key::Record, true) => self.toggle_count_in(),
-            (Key::Record, false) => self.live_from_steps(Self::press_record),
+            // SHIFT + RECORD, printed COUNT-IN: a bar of clicks, then it records.
+            // From stop it records after a bar of clicks, whatever the TEMPO page's count-in.
+            (Key::Record, true)
+                if !self.playing()
+                    && !self.song
+                    && !self.overdub
+                    && self.recording == Recording::Off =>
+            {
+                self.live_from_steps(|app| {
+                    app.press_record();
+                    if app.recording == Recording::Armed {
+                        app.count_in();
+                    }
+                })
+            }
+            (Key::Record, _) => self.live_from_steps(Self::press_record),
             (Key::Overdub, _) => self.live_from_steps(Self::press_overdub),
             (Key::Stop, _) => self.stop(),
             (Key::Play, true) => self.preview(),
@@ -4220,16 +4233,14 @@ mod swarm_tests {
     }
 
     #[test]
-    fn shift_record_turns_the_count_in_on_and_off() {
+    fn shift_record_records_after_a_count_in_whatever_the_setting() {
         let mut app = app();
-        let was = app.count_first;
+        app.count_first = false;
         app.press(Key::Shift);
         app.press(Key::Record);
-        assert_eq!(app.count_first, !was);
-        assert_eq!(app.recording, Recording::Off, "it doesn't record");
-        app.press(Key::Shift);
-        app.press(Key::Record);
-        assert_eq!(app.count_first, was);
+        assert_eq!(app.recording, Recording::On);
+        assert!(app.counting_in(), "a bar of clicks first");
+        assert!(!app.count_first, "the TEMPO page's setting stays");
     }
 
     #[test]

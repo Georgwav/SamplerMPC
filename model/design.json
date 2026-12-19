@@ -112,13 +112,22 @@
       "play": "triangle"
     },
     "groups": {
-      "$comment": "Left column, top to bottom: each job in one place.",
+      "$comment": "Each column, top to bottom: each job in one place.",
       "left": [
         "volume",
         "undo / redo",
         "screens: sounds sample chop pad steps mix song + next seq",
         "this pad: pad level, copy, mute, erase",
         "shift"
+      ],
+      "right": [
+        "what the pads play: notes, soft to hard",
+        "how they play: repeat, fx pads",
+        "which and how hard: bank, always hard",
+        "recording: knob rec, snap",
+        "select",
+        "tempo: tap tempo, metronome",
+        "transport"
       ]
     }
   },

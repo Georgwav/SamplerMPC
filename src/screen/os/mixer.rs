@@ -29,6 +29,32 @@ pub struct Out {
     pub clipped: bool,
 }
 
+/// The effects a pad's Effects cell offers, in the Program tab's order, after None.
+pub const EFFECT_NAMES: [&str; 8] = [
+    "None",
+    "Filter",
+    "Tilt",
+    "Crunch",
+    "Punch",
+    "Echo",
+    "Chorus",
+    "Space (reverb)",
+];
+
+/// The list a strip's Effects cell opens over the strips: every effect, a light on those the
+/// pad has, and how much of the one picked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EffectPicker {
+    /// Which strip of the bank it belongs to.
+    pub strip: usize,
+    /// The pad's label and sound, as "A03 Snare".
+    pub pad: String,
+    /// Which of `EFFECT_NAMES` are on: None when the pad has no effect.
+    pub on: [bool; 8],
+    /// How much of the effect picked, and whether its middle is "nothing"; none without one.
+    pub amount: Option<(Knob, bool)>,
+}
+
 /// Width of the Master strip at the end of the pads'.
 const OUT_W: f32 = 60.0;
 
@@ -215,6 +241,71 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             Spot::EchoTime(index as u8),
         );
     }
+    if let Some(picker) = &view.fx_picker {
+        // Under its strip's Effects cell, kept inside the pads' strips.
+        let card_w = 320.0f32.min(strips_w - NAMES);
+        let under = x + NAMES + picker.strip as f32 * (strip_w + 5.0);
+        let from = under.clamp(x + NAMES, x + left - OUT_W - 14.0 - card_w);
+        effect_picker(
+            ui,
+            picker,
+            [from, fx_y + KEY_H.small + 6.0, card_w, keys_y - fx_y - 40.0],
+        );
+    }
+}
+
+/// The effect picker: every effect to tap, then a slider for how much of the one picked.
+fn effect_picker(ui: &mut Ui, picker: &EffectPicker, [x, y, w, room]: [f32; 4]) {
+    let rows = EFFECT_NAMES.len().div_ceil(2) as f32;
+    let tall = (44.0 + rows * (KEY_H.medium + 6.0) + 56.0).min(room);
+    let card = [x, y, w, tall];
+    ui.fill(card, RADIUS.medium, ui.inks.back);
+    ui.outline(card, RADIUS.medium, ui.inks.accent, 2.0);
+    ui.hit(card, Spot::EffectCard);
+    let inner = w - 24.0;
+    let done = [x + w - 12.0 - 64.0, y + 10.0, 64.0, KEY_H.small];
+    ui.caption(
+        &format!("EFFECT ON {}", picker.pad.to_uppercase()),
+        x + 12.0,
+        y + 26.0,
+        inner - done[2] - 8.0,
+    );
+    ui.key(done, "Done", true, Spot::EffectDone);
+    let half = (inner - 6.0) / 2.0;
+    let top = y + 44.0;
+    for (index, name) in EFFECT_NAMES.iter().enumerate() {
+        let rect = [
+            x + 12.0 + (index % 2) as f32 * (half + 6.0),
+            top + (index / 2) as f32 * (KEY_H.medium + 6.0),
+            half,
+            KEY_H.medium,
+        ];
+        ui.toggle(rect, name, picker.on[index], Spot::EffectPick(index));
+    }
+    let slider = [
+        x + 12.0,
+        top + rows * (KEY_H.medium + 6.0) + 2.0,
+        inner,
+        44.0,
+    ];
+    match &picker.amount {
+        Some((amount, middle)) => ui.slider_line(
+            slider,
+            (&amount.name, &amount.value),
+            amount.share,
+            0,
+            (*middle, true),
+            Spot::EffectAmount,
+        ),
+        None => ui.slider_line(
+            slider,
+            ("Amount", "-"),
+            0.0,
+            0,
+            (false, false),
+            Spot::EffectAmount,
+        ),
+    }
 }
 
 /// A strip's name: its pad's number and the sound on it. Click to pick the pad.
@@ -305,7 +396,7 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
     );
 }
 
-/// What effects a pad has: the one's name, or how many. A tap steps to the next effect.
+/// What effects a pad has: the one's name, or how many. A tap opens the list of them.
 fn effects(ui: &mut Ui, strip: &MixStrip, rect: [f32; 4], spot: Spot) {
     if !strip.used {
         return;
@@ -318,7 +409,7 @@ fn effects(ui: &mut Ui, strip: &MixStrip, rect: [f32; 4], spot: Spot) {
     if ui.over(rect) {
         ui.fill(rect, RADIUS.small, ui.inks.line);
     }
-    // Outlined like the keys under it: a tap steps to the next effect.
+    // Outlined like the keys under it: a tap opens the effect picker.
     ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
     let ink = if strip.effects.is_empty() {
         ui.inks.dim

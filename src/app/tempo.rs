@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::App;
+use super::{App, Screen};
 use crate::project::model::{Origin, SoundId};
 
 /// The slowest and fastest tempo a sequence can have.
@@ -123,6 +123,26 @@ impl App {
         } else {
             "Count-in off: RECORD waits for your first pad"
         });
+    }
+
+    /// SELECT turns Swing on the TEMPO page, after SHIFT + SNAP, rather than the tempo.
+    pub fn swing_selected(&self) -> bool {
+        self.swing_focus && self.screen == Screen::Tempo
+    }
+
+    /// Puts SELECT back on the tempo, on the TEMPO page.
+    pub(super) fn select_tempo(&mut self) {
+        self.screen = Screen::Tempo;
+        self.swing_focus = false;
+        self.say("SELECT turns the tempo again");
+    }
+
+    /// Steps the beat's swing by whole percents, from straight (50%) to 75%.
+    pub fn step_swing(&mut self, by: i32) {
+        let now = (self.sequence().swing * 100.0).round();
+        let swing = (now + f64::from(by)).clamp(50.0, 75.0) / 100.0;
+        self.edit_sequence("swing", |one| one.swing = swing);
+        self.changed = true;
     }
 
     /// SELECT steps 0.1 BPM on the Tempo page while SHIFT is held.

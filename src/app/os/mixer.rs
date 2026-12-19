@@ -5,7 +5,7 @@ use std::time::Instant;
 use super::*;
 use crate::app::pages::effect_of;
 use crate::project::model::{EffectKind, PADS, Pad};
-use crate::screen::os::{MixStrip, Out};
+use crate::screen::os::{EffectPicker, MixStrip, Out};
 
 /// How fast a meter falls back, in decibels a second.
 const FALL: f32 = 26.0;
@@ -58,7 +58,7 @@ fn effect_name(kind: EffectKind) -> &'static str {
     }
 }
 
-/// The effects a tap on a strip's Effects cell steps through, in the Program tab's order.
+/// The effects of the Effects cell's picker, in the Program tab's order, after None.
 const EFFECT_ORDER: [EffectKind; 7] = [
     EffectKind::Filter,
     EffectKind::Eq,
@@ -69,7 +69,7 @@ const EFFECT_ORDER: [EffectKind; 7] = [
     EffectKind::Space,
 ];
 
-/// How much of an effect a tap puts on: enough to hear it at once.
+/// How much of an effect a pick puts on: enough to hear it at once.
 fn heard_amount(kind: EffectKind) -> f32 {
     match kind {
         // Low 60: the top taken off.
@@ -79,15 +79,16 @@ fn heard_amount(kind: EffectKind) -> f32 {
     }
 }
 
-/// The effect after this one on the Effects cell; nothing after the last.
-fn after(now: Option<EffectKind>) -> Option<EffectKind> {
-    match now {
-        None => Some(EFFECT_ORDER[0]),
-        Some(kind) => EFFECT_ORDER
-            .iter()
-            .position(|one| *one == kind)
-            .and_then(|at| EFFECT_ORDER.get(at + 1))
-            .copied(),
+/// Where an effect's amount is on the PAD page and the Program tab: its box and place.
+fn place_of(kind: EffectKind) -> (usize, usize) {
+    match kind {
+        EffectKind::Filter => (2, 0),
+        EffectKind::Eq => (2, 1),
+        EffectKind::Crunch => (3, 0),
+        EffectKind::Punch => (3, 1),
+        EffectKind::Echo => (4, 0),
+        EffectKind::Chorus => (4, 1),
+        EffectKind::Space => (4, 2),
     }
 }
 
@@ -163,42 +164,124 @@ impl App {
             .collect()
     }
 
-    /// A tap on the selected pad's Effects cell: none, then each effect in turn, then none again.
-    /// A pad with more than one effect keeps them; those change on the Program tab.
-    fn next_effect(&mut self) {
-        let Some(pad) = self.pad() else {
-            return;
-        };
-        if pad.layers.is_empty() {
+    /// The Effects cell's picker, while it is open on a pad of the bank shown that has a sound.
+    pub(super) fn os_fx_picker(&self) -> Option<EffectPicker> {
+        let (index, focus) = self.fx_pick?;
+        let strip = index.checked_sub(self.bank * PADS_PER_BANK)?;
+        let pad = self.pads().get(index).filter(|_| strip < PADS_PER_BANK)?;
+        let layer = pad.layers.first()?;
+        let has = |kind: EffectKind| pad.inserts.iter().any(|one| one.kind == kind && one.on);
+        let mut on = [false; 8];
+        on[0] = pad.inserts.is_empty();
+        for (at, kind) in EFFECT_ORDER.iter().enumerate() {
+            on[at + 1] = has(*kind);
+        }
+        // The effect picked, or else the pad's first, so its amount is there at once.
+        let shown = focus.or_else(|| pad.inserts.first().map(|one| one.kind));
+        let amount = shown.map(|kind| {
+            let (row, at) = place_of(kind);
+            let dial = &self.pad_dials_at(pad, Some(layer), row)[at];
+            let knob = Knob {
+                name: format!("{} amount", effect_name(kind)),
+                value: dial.value.clone(),
+                share: dial.share,
+            };
+            (knob, matches!(kind, EffectKind::Filter | EffectKind::Eq))
+        });
+        Some(EffectPicker {
+            strip,
+            pad: format!("{} {}", Self::label_of(index), self.sound_name_of(pad)),
+            on,
+            amount,
+        })
+    }
+
+    /// The sound a pad plays first, by name.
+    fn sound_name_of(&self, pad: &Pad) -> String {
+        pad.layers
+            .first()
+            .and_then(|layer| self.project.sounds.get(&layer.sound))
+            .map_or_else(String::new, |sound| sound.name.clone())
+    }
+
+    /// A tap on a strip's Effects cell: its picker opens over the strips, or shuts if it was open.
+    fn open_effects(&mut self, index: usize) {
+        self.select(index);
+        if self.pad().is_none_or(|pad| pad.layers.is_empty()) {
+            self.fx_pick = None;
             self.say("Put a sound on this pad first, in Sounds");
             return;
         }
-        let now = match pad.inserts.as_slice() {
-            [] => None,
-            [one] => Some(one.kind),
-            all => {
-                let count = all.len();
-                self.say(format!(
-                    "This pad has {count} effects. Change them on the Program tab"
-                ));
-                return;
-            }
+        let open = self.fx_pick.is_some_and(|(pad, _)| pad == index);
+        self.fx_pick = (!open).then_some((index, None));
+    }
+
+    /// An effect picked in the picker: 0 takes every effect off. A pad with one effect or none
+    /// swaps it for this one; a pad with several keeps them and adds this one.
+    fn pick_effect(&mut self, pick: usize) {
+        let Some((index, _)) = self.fx_pick else {
+            return;
         };
-        let next = after(now);
-        // Each tap is its own step of undo.
-        self.edit_pad("fx", |pad| {
-            pad.inserts = next
-                .map(|kind| vec![effect_of(kind, heard_amount(kind))])
-                .unwrap_or_default();
-        });
+        self.select(index);
         let name = self.pad_name();
-        self.say(match next {
-            Some(kind) => format!(
-                "{} on {name}. Tap again for the next effect",
-                effect_name(kind)
-            ),
-            None => format!("No effect on {name}. Tap again for Filter"),
+        let Some(kind) = pick
+            .checked_sub(1)
+            .and_then(|at| EFFECT_ORDER.get(at))
+            .copied()
+        else {
+            self.edit_pad("fx", |pad| pad.inserts.clear());
+            self.fx_pick = Some((index, None));
+            self.say(format!("No effect on {name}"));
+            return;
+        };
+        let inserts = self.pad().map_or(0, |pad| pad.inserts.len());
+        let has = self
+            .pad()
+            .is_some_and(|pad| pad.inserts.iter().any(|one| one.kind == kind));
+        if !has {
+            if inserts <= 1 {
+                self.edit_pad("fx", |pad| {
+                    pad.inserts = vec![effect_of(kind, heard_amount(kind))];
+                });
+            } else {
+                let (row, at) = place_of(kind);
+                self.set_pad_dial_at(row, at, f64::from(heard_amount(kind)));
+                if self
+                    .pad()
+                    .is_none_or(|pad| pad.inserts.iter().all(|one| one.kind != kind))
+                {
+                    // Full: set_effect said why.
+                    return;
+                }
+            }
+        }
+        self.fx_pick = Some((index, Some(kind)));
+        self.say(format!(
+            "{} on {name}. Drag Amount for more or less",
+            effect_name(kind)
+        ));
+    }
+
+    /// The picker's Amount: the same as the effect's value on the Program tab.
+    fn set_effect_amount(&mut self, share: f64) {
+        let Some((index, focus)) = self.fx_pick else {
+            return;
+        };
+        let kind = focus.or_else(|| {
+            self.pads()
+                .get(index)
+                .and_then(|pad| pad.inserts.first())
+                .map(|one| one.kind)
         });
+        let Some(kind) = kind else {
+            return;
+        };
+        if self.selection.pad != index {
+            self.select(index);
+        }
+        let (row, at) = place_of(kind);
+        self.set_pad_dial_at(row, at, share);
+        self.fx_pick = Some((index, Some(kind)));
     }
 
     pub(super) fn os_master(&self) -> Vec<Knob> {
@@ -234,10 +317,10 @@ impl App {
             }
             Spot::Strip(index) if first => self.select(at(index)),
             // The effect is picked right here: the tab never changes under the next tap.
-            Spot::StripEffects(index) if first => {
-                self.select(at(index));
-                self.next_effect();
-            }
+            Spot::StripEffects(index) if first => self.open_effects(at(index)),
+            Spot::EffectPick(pick) if first => self.pick_effect(pick),
+            Spot::EffectAmount => self.set_effect_amount(across),
+            Spot::EffectDone if first => self.fx_pick = None,
             Spot::TrackLevel(track) => self.edit_sequence("track level", |one| {
                 if let Some(track) = one.tracks.get_mut(track) {
                     track.level = across as f32;
@@ -261,7 +344,7 @@ impl App {
             }
             Spot::XyOff if first => self.press(Key::Fx),
             Spot::ClearMoves(_) | Spot::EchoTime(_) | Spot::StripEffects(_) | Spot::XyOff => {}
-            Spot::XyCard => {}
+            Spot::EffectPick(_) | Spot::EffectDone | Spot::EffectCard | Spot::XyCard => {}
             Spot::StripMute(_) | Spot::StripSolo(_) | Spot::Strip(_) => {}
             _ => return false,
         }
@@ -274,6 +357,7 @@ impl App {
 mod tests {
     use super::super::tests::{app, find_on, middle};
     use super::*;
+    use crate::screen::os::EFFECT_NAMES;
 
     #[test]
     fn a_mixer_fader_sets_its_pad_level_from_how_high() {
@@ -399,57 +483,97 @@ mod tests {
         app.edit_pad("sound", |one| one.layers = vec![layer]);
     }
 
+    /// Presses a spot of the Mixer and lets go.
+    fn tap(app: &mut App, wanted: Spot) {
+        let hit = find_on(app, Tab::Mixer, |spot| *spot == wanted);
+        app.os_press(hit, middle(hit));
+        app.os_release(hit);
+    }
+
     #[test]
-    fn a_strip_names_its_effect_and_steps_through_them_in_place() {
+    fn an_effects_cell_opens_every_effect_and_an_amount_in_place() {
         let mut app = app();
         with_sound(&mut app, 2);
         app.edit_pad("fx", |pad| pad.inserts = vec![effect(EffectKind::Chorus)]);
         assert_eq!(app.os_strips()[2].effects, ["Chorus"]);
-        let fx = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripEffects(2));
         app.select(0);
-        app.os_press(fx, middle(fx));
-        // The pad is picked and the next effect is on, and the Mixer stays.
+        tap(&mut app, Spot::StripEffects(2));
+        // The pad is picked, the Mixer stays, and the list shows what is on and how much.
         assert_eq!((app.selection.pad, app.os), (2, Some(Tab::Mixer)));
-        assert_eq!(app.os_strips()[2].effects, ["Space"]);
-        app.os_release(fx);
-        app.os_press(fx, middle(fx));
+        let picker = app.os_view().fx_picker.unwrap();
+        assert_eq!(picker.strip, 2);
+        assert_eq!(picker.on.iter().filter(|on| **on).count(), 1);
+        assert!(picker.on[6]);
+        let (amount, _) = picker.amount.unwrap();
+        assert_eq!(
+            (amount.name.as_str(), amount.value.as_str()),
+            ("Chorus amount", "70%")
+        );
+        // Every effect is there by name, reverb too, and each is one tap.
+        assert!(EFFECT_NAMES[7].contains("reverb"));
+        for (at, kind) in EFFECT_ORDER.iter().enumerate() {
+            assert!(EFFECT_NAMES[at + 1].starts_with(effect_name(*kind)));
+        }
+        for pick in 0..EFFECT_NAMES.len() {
+            find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::EffectPick(pick));
+        }
+        // Echo takes Chorus's place, at an amount that is heard.
+        tap(&mut app, Spot::EffectPick(5));
+        assert_eq!(app.os_strips()[2].effects, ["Echo"]);
+        // The amount is the Program tab's Echo, set the same way.
+        let amount = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::EffectAmount);
+        let [x, _, w, _] = amount.rect;
+        app.os_press(amount, (x + w * 0.75, middle(amount).1));
+        app.os_release(amount);
+        let echo = app.pad().unwrap().inserts[0].clone();
+        assert_eq!(echo.kind, EffectKind::Echo);
+        assert!((echo.amount - 0.75).abs() < 0.01, "{}", echo.amount);
+        let (amount, _) = app.os_view().fx_picker.unwrap().amount.unwrap();
+        assert_eq!(amount.value, app.os_cards()[4].controls[0].value);
+        // None takes it off; Done shuts the list, and the Mixer is still there.
+        tap(&mut app, Spot::EffectPick(0));
         assert!(app.os_strips()[2].effects.is_empty());
-        app.os_release(fx);
-        app.os_press(fx, middle(fx));
-        assert_eq!(app.os_strips()[2].effects, ["Filter"]);
-        // What it put on is heard: the filter is not left in the middle, where it does nothing.
-        let filter = &app.pad().unwrap().inserts[0];
-        assert!(filter.on && (filter.amount - 0.5).abs() > 0.1);
+        assert!(app.os_view().fx_picker.unwrap().on[0]);
+        tap(&mut app, Spot::EffectDone);
+        assert!(app.os_view().fx_picker.is_none());
+        assert_eq!(app.os, Some(Tab::Mixer));
     }
 
     #[test]
-    fn taps_after_an_effect_cell_never_land_on_another_tab() {
+    fn the_effect_list_shuts_on_a_tap_elsewhere_or_another_tab() {
         let mut app = app();
         with_sound(&mut app, 0);
-        let fx = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripEffects(0));
-        app.os_press(fx, middle(fx));
-        app.os_release(fx);
-        // The next taps go to the whole mix, as aimed, and turn on no pad mode.
-        for index in 0..3 {
-            let knob = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::Master(index));
-            app.os_press(knob, middle(knob));
-            app.os_release(knob);
-        }
-        assert_eq!(app.os, Some(Tab::Mixer));
+        tap(&mut app, Spot::StripEffects(0));
+        assert!(app.os_view().fx_picker.is_some());
+        // The same cell again shuts it.
+        tap(&mut app, Spot::StripEffects(0));
+        assert!(app.os_view().fx_picker.is_none());
+        tap(&mut app, Spot::StripEffects(0));
+        tap(&mut app, Spot::Master(0));
+        assert!(app.os_view().fx_picker.is_none());
+        tap(&mut app, Spot::StripEffects(0));
+        tap(&mut app, Spot::Tab(Tab::Grid));
+        app.os = Some(Tab::Mixer);
+        assert!(app.os_view().fx_picker.is_none());
+        // Taps after it go where they are aimed, and turn on no pad mode.
         assert_eq!((app.scale, app.chords), (None, 0));
         assert!(app.os_view().banner.is_none());
     }
 
     #[test]
-    fn a_pad_with_many_effects_keeps_them_and_says_where_they_change() {
+    fn a_pad_with_many_effects_keeps_them_and_adds_the_one_picked() {
         let mut app = app();
         with_sound(&mut app, 1);
         app.edit_pad("fx", |pad| {
             pad.inserts = [EffectKind::Echo, EffectKind::Space].map(effect).to_vec()
         });
-        let fx = find_on(&mut app, Tab::Mixer, |spot| *spot == Spot::StripEffects(1));
-        app.os_press(fx, middle(fx));
-        assert_eq!(app.os_strips()[1].effects, ["Echo", "Space"]);
+        tap(&mut app, Spot::StripEffects(1));
+        let picker = app.os_view().fx_picker.unwrap();
+        assert!(picker.on[5] && picker.on[7] && !picker.on[0]);
+        tap(&mut app, Spot::EffectPick(3));
+        assert_eq!(app.os_strips()[1].effects, ["Echo", "Space", "Crunch"]);
+        let (amount, _) = app.os_view().fx_picker.unwrap().amount.unwrap();
+        assert_eq!(amount.name, "Crunch amount");
         assert_eq!(app.os, Some(Tab::Mixer));
     }
 
@@ -462,7 +586,7 @@ mod tests {
             pad.inserts = [Filter, Crunch, Punch, Echo].map(effect).to_vec()
         });
         let cards = app.os_cards();
-        assert_eq!(cards[4].note, "4 of 4 effects");
+        assert_eq!(cards[4].note, "1 on \u{b7} pad full");
         // Echo is on, Chorus and Space are not and there is no room for them.
         let live: Vec<bool> = cards[4].controls.iter().map(|one| one.live).collect();
         assert_eq!(live, [true, false, false]);

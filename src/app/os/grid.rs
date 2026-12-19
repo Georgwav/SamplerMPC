@@ -4,7 +4,9 @@ use super::*;
 use crate::app::TIMINGS;
 use crate::project::model::PPQ;
 use crate::project::model::{Event, Sequence};
-use crate::screen::os::{Grid, GridTool, Keys, LANES, lane_level, length_at, length_level};
+use crate::screen::os::{
+    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, lane_level, length_at, length_level, length_words,
+};
 
 /// Keys of the piano roll the grid shows at once.
 pub(super) const KEYS: i8 = 16;
@@ -132,9 +134,7 @@ impl App {
                     late[row][step - from] =
                         ((event.tick % cell) as f32 / cell as f32 + swung).min(1.0);
                     marks[row][step - from] = (f32::from(event.chance) / 100.0, event.ratchet);
-                    if self.os_notes.is_some() {
-                        lengths[row][step - from] = event.length as f32 / cell as f32;
-                    }
+                    lengths[row][step - from] = event.length as f32 / cell as f32;
                 }
                 *here = here.max(level);
             }
@@ -224,7 +224,7 @@ impl App {
                 let tune = self.os_notes.unwrap_or(0) + KEYS - 1 - row as i8;
                 self.play_tune(KEY_HELD + row, tune, 100);
             }
-            Spot::Lane { .. } => self.set_lane(hit, x, y),
+            Spot::Lane { .. } => self.set_lane(hit, x, y, true),
             Spot::Snap(index) => {
                 let (name, ticks) = TIMINGS[index.min(TIMINGS.len() - 1)];
                 self.grid = ticks;
@@ -265,7 +265,7 @@ impl App {
                     }
                 }
             }
-            Spot::Lane { .. } => self.set_lane(hit, x, y),
+            Spot::Lane { .. } => self.set_lane(hit, x, y, false),
             _ => return false,
         }
         true
@@ -355,8 +355,9 @@ impl App {
     }
 
     /// The lane under the pointer: how hard, how likely, how many times or how long the
-    /// selected pad plays on that step.
-    fn set_lane(&mut self, hit: Hit, x: f32, y: f32) {
+    /// selected pad plays on that step. A tap on Length steps to the next length; a drag sets
+    /// it by height.
+    fn set_lane(&mut self, hit: Hit, x: f32, y: f32, tap: bool) {
         let up = lane_level(hit.rect, y);
         match self.os_lane {
             1 => {
@@ -368,11 +369,39 @@ impl App {
                 self.set_on_step(hit, x, y, "roll", move |event| event.ratchet = ratchet);
             }
             3 => {
-                let length = length_at(up) * (PPQ / 4);
+                // Only where the selected pad has a hit.
+                let Some(now) = self.length_here(hit, x, y) else {
+                    return;
+                };
+                let sixteenths = if tap {
+                    let at = NOTE_LENGTHS.iter().position(|one| *one > now);
+                    NOTE_LENGTHS[at.unwrap_or(0)]
+                } else {
+                    length_at(up)
+                };
+                let length = sixteenths * (PPQ / 4);
                 self.set_on_step(hit, x, y, "length", move |event| event.length = length);
+                self.say(format!("Length {}", length_words(sixteenths)));
             }
             _ => self.set_velocity(hit, x, y),
         }
+    }
+
+    /// How long, in sixteenths, the selected pad's hit lasts on the step under the pointer.
+    fn length_here(&self, hit: Hit, x: f32, y: f32) -> Option<u32> {
+        let (_, step) = hit.cell(x, y)?;
+        let pad = self.selection.pad as u8;
+        let notes = self.os_notes;
+        let cell = self.cell_ticks();
+        self.sequence().tracks[self.selection.track]
+            .events
+            .iter()
+            .find(|event| {
+                event.pad == pad
+                    && (event.tick / cell) as usize == step
+                    && notes.is_none_or(|low| (low..low.saturating_add(KEYS)).contains(&event.tune))
+            })
+            .map(|event| event.length / (PPQ / 4))
     }
 
     fn set_on_step(
@@ -422,6 +451,20 @@ impl App {
     }
 
     /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
+    /// Every pad's hits in the sequence move onto SNAP's grid, as one change UNDO takes back.
+    pub(in crate::app) fn snap_every_hit(&mut self) {
+        let (snap, ticks) = (self.grid, self.sequence().ticks().max(1));
+        if snap == 0 {
+            return;
+        }
+        self.edit_sequence("fix timing", |sequence| {
+            for track in &mut sequence.tracks {
+                snap_onto(&mut track.events, snap, ticks, |_| true);
+            }
+        });
+        self.say("Every pad's hits are on the grid. UNDO takes it back");
+    }
+
     pub(in crate::app) fn grid_tool(&mut self, tool: GridTool) {
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
         let (cell, snap) = (self.cell_ticks(), self.grid);
@@ -453,15 +496,7 @@ impl App {
             GridTool::FixTiming if snap > 0 => {
                 self.edit_sequence("fix timing", |sequence| {
                     let events = &mut sequence.tracks[track].events;
-                    for event in events.iter_mut().filter(|event| event.pad == pad) {
-                        event.tick = crate::project::pattern::quantize(event.tick, snap, ticks);
-                    }
-                    // Two hits pulled onto the same line become one, the harder one.
-                    events.sort_by_key(|event| {
-                        (event.pad, event.tune, event.tick, u8::MAX - event.velocity)
-                    });
-                    events.dedup_by_key(|event| (event.pad, event.tune, event.tick));
-                    events.sort_by_key(|event| event.tick);
+                    snap_onto(events, snap, ticks, |event| event.pad == pad);
                 });
                 self.say(format!("{name}'s hits are on the grid"));
             }
@@ -500,10 +535,25 @@ impl App {
                     sequence.moves.extend(moves);
                     sequence.length = Length::Bars(bars * 2);
                 });
-                self.say(format!("{} bars, playing what was there twice", bars * 2));
+                self.say(if self.screen == Screen::Steps && self.os.is_none() {
+                    format!("{} bars now. Turn SELECT past 16 to see them", bars * 2)
+                } else {
+                    format!("{} bars, playing what was there twice", bars * 2)
+                });
             }
         }
     }
+}
+
+/// Moves the hits `which` picks onto the nearest line of a `snap`-tick grid. Two hits pulled
+/// onto the same line become one, the harder one.
+fn snap_onto(events: &mut Vec<Event>, snap: u32, ticks: u32, which: impl Fn(&Event) -> bool) {
+    for event in events.iter_mut().filter(|event| which(event)) {
+        event.tick = crate::project::pattern::quantize(event.tick, snap, ticks);
+    }
+    events.sort_by_key(|event| (event.pad, event.tune, event.tick, u8::MAX - event.velocity));
+    events.dedup_by_key(|event| (event.pad, event.tune, event.tick));
+    events.sort_by_key(|event| event.tick);
 }
 
 #[cfg(test)]

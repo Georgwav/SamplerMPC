@@ -751,27 +751,29 @@ fn banner(
     // It stops short of the play counter, so a mode never hides where the beat is.
     let (x, wide) = (EDGE - 18.0, (NOTE_FROM - EDGE).min(taken - 12.0 - EDGE));
     canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
+    let room = wide - 36.0;
+    // Beside the mode's name only: the line under it keeps the whole width for its words.
     let mut from = EDGE;
     if back {
-        canvas.chevron((EDGE + 14.0, 52.0), 16.0, on);
-        from += 50.0;
+        canvas.chevron((EDGE + 12.0, 38.0), 13.0, on);
+        from += 42.0;
     }
-    let room = wide - 36.0 - (from - EDGE);
+    let top = room - (from - EDGE);
     let (title, what) = (title.to_uppercase(), what.to_uppercase());
     let both = format!("{title} · {what}");
     // Only when both fit: the mode itself must never be cut short.
     let what = if title.is_empty()
         || what.starts_with(&title)
-        || measure(&DOTS, &both, 44.0 * 2.0 / 3.0) > room
+        || measure(&DOTS, &both, 44.0 * 2.0 / 3.0) > top
     {
         what
     } else {
         both
     };
-    let size = fitting(&DOTS, &what, 44.0, room);
-    canvas.write(&DOTS, &what, (from, 52.0), size, on, 0.0, room);
+    let size = fitting(&DOTS, &what, 44.0, top);
+    canvas.write(&DOTS, &what, (from, 52.0), size, on, 0.0, top);
     let size = fitting(&TEXT, leave, 28.0, room);
-    canvas.text(leave, (from, 88.0), size, on, 0.0, room);
+    canvas.text(leave, (EDGE, 88.0), size, on, 0.0, room);
 }
 
 /// The page's rows on the left when it has several, then the next step to take.
@@ -1529,7 +1531,7 @@ mod tests {
         shown.banner = Some(("Solo".into(), "SHIFT + MUTE again: off".into()));
         let on = rgb(design::color("os.dark.onAccent")).to_color_u8();
         // The point of the "<", at the banner's left edge.
-        let at = ((52 * SIZE.0 + (EDGE as u32 + 6)) * 4) as usize;
+        let at = ((38 * SIZE.0 + (EDGE as u32 + 6)) * 4) as usize;
         let with = draw(&shown);
         assert_eq!(with[at..at + 3], [on.red(), on.green(), on.blue()]);
         // HOME has no "<", so its banner has none either, unless its words name it.

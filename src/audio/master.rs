@@ -213,48 +213,135 @@ impl Echo {
     }
 }
 
-/// Keeps everything the device plays under full level without distorting it: when the
-/// pads add up to more than the ceiling, the whole mix is turned down for a moment,
-/// fast enough to catch a hit and slow enough to let go without pumping. It looks at
-/// nothing ahead, so it adds no delay; the soft clip after it rounds off whatever an
-/// attack gets past it.
+/// Keeps everything the device plays under the ceiling without distorting it. It hears
+/// the mix a moment before it lets it out, so by the time a loud hit comes out the whole
+/// mix is already turned down for it, smoothly: nothing ever comes out over the ceiling,
+/// and a mix that stays under it comes out exactly as it went in. After a loud moment
+/// it waits a little, so a low bass note keeps its shape, then lets go slowly enough
+/// not to pump.
 pub struct Limiter {
-    gain: f32,
-    catch: f32,
+    /// The mix on its way out, and how far it was turned down as each frame came in.
+    line: Vec<Frame>,
+    levels: Vec<u32>,
+    at: usize,
+    /// All of `levels` added up: their average is what the frame going out is turned by.
+    sum: u64,
+    lowest: Lowest,
+    level: f32,
+    /// Frames it waits before letting go, and how many of them are left.
+    hold: u32,
+    wait: u32,
     let_go: f32,
 }
 
-/// Where the limiter holds the mix: just under where the soft clip starts to round off.
-pub const CEILING: f32 = 0.79;
+/// Where the limiter holds the mix: 1 dB under full level, which leaves room for the
+/// peaks a speaker makes between two samples.
+pub const CEILING: f32 = 0.89;
+
+/// How far ahead the limiter hears, how long it waits after a loud moment, and how
+/// long it takes to let go, in seconds. The wait spans half a wave of the lowest bass,
+/// so a long 808 is turned down evenly instead of once a wave; after it, letting go is
+/// quick, so what plays under a kick is back before the ear misses it.
+const AHEAD: f32 = 0.001_5;
+const HOLD: f32 = 0.02;
+const LET_GO: f32 = 0.04;
+
+/// Full level for `levels`: whole numbers, so their sum never drifts.
+const WHOLE: u32 = 1 << 24;
 
 impl Limiter {
     pub fn new(rate: f32) -> Self {
-        let over = |seconds: f32| 1.0 - (-1.0 / (seconds * rate)).exp();
+        Self::hearing(rate, (AHEAD * rate).round() as usize)
+    }
+
+    /// One that hears `ahead` frames before it lets them out.
+    pub(super) fn hearing(rate: f32, ahead: usize) -> Self {
+        let span = ahead + 1;
         Self {
-            gain: 1.0,
-            catch: over(0.000_3),
-            let_go: over(0.15),
+            line: vec![[0.0; 2]; span],
+            levels: vec![WHOLE; span],
+            at: 0,
+            sum: span as u64 * u64::from(WHOLE),
+            lowest: Lowest::new(span),
+            level: 1.0,
+            hold: (HOLD * rate) as u32,
+            wait: 0,
+            let_go: 1.0 - (-1.0 / (LET_GO * rate)).exp(),
         }
     }
 
+    /// How many frames late everything comes out.
+    pub fn latency(&self) -> usize {
+        self.line.len() - 1
+    }
+
     pub fn process(&mut self, audio: &mut [Frame]) {
+        let span = self.line.len();
+        let full = (span as u64 * u64::from(WHOLE)) as f64;
         for frame in audio {
             let peak = frame[0].abs().max(frame[1].abs());
-            let wanted = if peak > CEILING { CEILING / peak } else { 1.0 };
-            let speed = if wanted < self.gain {
-                self.catch
+            let needed = if peak > CEILING { CEILING / peak } else { 1.0 };
+            // Never above what any frame still on its way out needs.
+            let lowest = self.lowest.push(needed);
+            if lowest <= self.level {
+                self.level = lowest;
+                self.wait = self.hold;
+            } else if self.wait > 0 {
+                self.wait -= 1;
             } else {
-                self.let_go
-            };
-            self.gain += (wanted - self.gain) * speed;
-            // Lets go all the way, so a quiet mix passes untouched.
-            if self.gain > 0.999 {
-                self.gain = 1.0;
+                let risen = self.level + (1.0 - self.level) * self.let_go;
+                // Lets go all the way, so a quiet mix passes untouched.
+                self.level = if risen > 0.9999 { 1.0 } else { risen }.min(lowest);
             }
-            if self.gain < 1.0 {
-                *frame = frame.map(|x| x * self.gain);
-            }
+            // The average of the levels since the frame going out came in: it slides to
+            // each new level and is there, at the latest, as the frame that needs it leaves.
+            let level = (self.level * WHOLE as f32) as u32;
+            self.sum = self.sum + u64::from(level) - u64::from(self.levels[self.at]);
+            self.levels[self.at] = level;
+            self.line[self.at] = *frame;
+            self.at = (self.at + 1) % span;
+            let gain = (self.sum as f64 / full) as f32;
+            *frame = self.line[self.at].map(|x| x * gain);
         }
+    }
+}
+
+/// The lowest of the last few values given to it, found without going through them all.
+struct Lowest {
+    /// The values that can still be the lowest, oldest first and rising, each with when
+    /// it came.
+    queue: Vec<(f32, u32)>,
+    first: usize,
+    count: usize,
+    now: u32,
+}
+
+impl Lowest {
+    /// The lowest of the last `span` values.
+    fn new(span: usize) -> Self {
+        Self {
+            queue: vec![(1.0, 0); span],
+            first: 0,
+            count: 0,
+            now: 0,
+        }
+    }
+
+    fn push(&mut self, value: f32) -> f32 {
+        let span = self.queue.len();
+        // The oldest goes once it is `span` values back.
+        if self.count > 0 && self.now.wrapping_sub(self.queue[self.first].1) as usize >= span {
+            self.first = (self.first + 1) % span;
+            self.count -= 1;
+        }
+        // Nothing that came before a lower value can be the lowest again.
+        while self.count > 0 && self.queue[(self.first + self.count - 1) % span].0 >= value {
+            self.count -= 1;
+        }
+        self.queue[(self.first + self.count) % span] = (value, self.now);
+        self.count += 1;
+        self.now = self.now.wrapping_add(1);
+        self.queue[self.first].0
     }
 }
 
@@ -398,26 +485,151 @@ mod tests {
         assert!(!echo.ringing());
     }
 
+    fn peak(audio: &[Frame]) -> f32 {
+        audio.iter().flatten().fold(0.0, |peak, x| peak.max(x.abs()))
+    }
+
+    /// Noise between -1 and 1, the same every time.
+    fn noise(frames: usize) -> Vec<Frame> {
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+        };
+        (0..frames).map(|_| [next(), next()]).collect()
+    }
+
+    /// Everything that could get past a limiter: steps, single spikes, loud sines low
+    /// and high, bursts of noise, and a kick out of silence.
+    fn hard_cases(rate: f32) -> Vec<Vec<Frame>> {
+        let sine = |hertz: f32, level: f32| -> Vec<Frame> {
+            (0..rate as usize / 2)
+                .map(|i| [(i as f32 / rate * hertz * std::f32::consts::TAU).sin() * level; 2])
+                .collect()
+        };
+        let mut step = vec![[0.0; 2]; 1000];
+        step.extend(vec![[4.0, -3.0]; 3000]);
+        step.extend(vec![[0.5; 2]; 3000]);
+        step.extend(vec![[-9.0, 0.1]; 2000]);
+        let mut spikes = vec![[0.0; 2]; 6000];
+        for (at, level) in [(0, 8.0), (1, -8.0), (500, 30.0), (571, 2.0), (573, -40.0)] {
+            spikes[at] = [level, level * 0.3];
+        }
+        let mut bursts = Vec::new();
+        for level in [3.0, 0.9, 12.0, 1.5] {
+            bursts.extend(noise(700).iter().map(|f| f.map(|x| x * level)));
+            bursts.extend(vec![[0.0; 2]; 900]);
+        }
+        let mut kick = vec![[0.0; 2]; rate as usize / 4];
+        kick.extend((0..rate as usize / 4).map(|i| {
+            let t = i as f32 / rate;
+            let phase = 50.0 * t - 4.0 * ((-30.0 * t).exp() - 1.0);
+            [(phase * std::f32::consts::TAU).cos() * (-9.0 * t).exp() * 3.0; 2]
+        }));
+        vec![
+            step,
+            spikes,
+            bursts,
+            kick,
+            sine(45.0, 4.0),
+            sine(1000.0, 4.0),
+            sine(15_000.0, 4.0),
+            sine(rate / 2.0 - 1.0, 4.0),
+        ]
+    }
+
+    #[test]
+    fn nothing_ever_comes_out_of_the_limiter_over_the_ceiling() {
+        for rate in [44_100.0, 48_000.0, 96_000.0] {
+            for (case, audio) in hard_cases(rate).into_iter().enumerate() {
+                // One limiter for one case, and the same one for all of them in a row.
+                for block in [1, 64, 509] {
+                    let mut limiter = Limiter::new(rate);
+                    let mut out = audio.clone();
+                    out.chunks_mut(block).for_each(|part| limiter.process(part));
+                    let mut rest = vec![[0.0; 2]; limiter.latency()];
+                    limiter.process(&mut rest);
+                    assert!(peak(&audio) > 1.0);
+                    let over = peak(&out).max(peak(&rest));
+                    assert!(over <= CEILING + 1e-6, "{rate} Hz, case {case}: {over}");
+                }
+            }
+            let mut limiter = Limiter::new(rate);
+            for mut audio in hard_cases(rate) {
+                limiter.process(&mut audio);
+                assert!(peak(&audio) <= CEILING + 1e-6, "{rate} Hz: {}", peak(&audio));
+            }
+        }
+    }
+
+    #[test]
+    fn the_limiter_brings_the_loudest_peak_right_up_to_the_ceiling() {
+        let mut limiter = Limiter::new(48_000.0);
+        let mut audio = vec![[0.0; 2]; 2000];
+        audio[100] = [-5.0, 1.0];
+        limiter.process(&mut audio);
+        let late = limiter.latency();
+        assert!((audio[100 + late][0] + CEILING).abs() < 1e-5);
+        assert!((audio[100 + late][1] - CEILING / 5.0).abs() < 1e-5, "both sides turn down alike");
+    }
+
+    #[test]
+    fn a_mix_under_the_ceiling_comes_out_of_the_limiter_exactly_as_it_went_in() {
+        let mut limiter = Limiter::new(48_000.0);
+        let late = limiter.latency();
+        assert_eq!(late, 72, "a millisecond and a half");
+        let quiet: Vec<Frame> = noise(20_000)
+            .iter()
+            .map(|f| f.map(|x| x * CEILING))
+            .collect();
+        let mut out = quiet.clone();
+        out.chunks_mut(100).for_each(|part| limiter.process(part));
+        assert!(out[..late].iter().all(|frame| *frame == [0.0; 2]));
+        assert!(out[late..] == quiet[..quiet.len() - late]);
+        // And again once a loud moment is over.
+        limiter.process(&mut noise(5000).iter().map(|f| f.map(|x| x * 6.0)).collect::<Vec<_>>());
+        limiter.process(&mut vec![[0.0; 2]; 48_000]);
+        let mut out = quiet.clone();
+        limiter.process(&mut out);
+        assert!(out[late..] == quiet[..quiet.len() - late]);
+    }
+
     #[test]
     fn the_limiter_holds_a_loud_mix_without_bending_its_shape() {
-        let peak = |audio: &[Frame]| audio.iter().fold(0.0f32, |p, f| p.max(f[0].abs()));
+        // A low bass note is the hardest: its waves are long enough to be followed.
+        for hertz in [45.0, 220.0] {
+            let mut limiter = Limiter::new(48_000.0);
+            let late = limiter.latency();
+            let big: Vec<Frame> = tone(hertz).iter().map(|f| f.map(|x| x * 4.0)).collect();
+            let mut out = big.clone();
+            limiter.process(&mut out);
+            let settled = &out[4800 + late..];
+            assert!(peak(settled) <= CEILING + 1e-6, "{}", peak(settled));
+            assert!(peak(settled) > CEILING * 0.999, "{}", peak(settled));
+            // Turned down evenly: what comes out is the tone, only quieter.
+            let bent = settled
+                .iter()
+                .zip(&big[4800..])
+                .map(|(out, x)| (out[0] - x[0] * CEILING / 2.0).abs())
+                .fold(0.0, f32::max);
+            assert!(bent < 0.001, "{hertz} Hz: {bent}");
+        }
+    }
+
+    #[test]
+    fn the_limiter_lets_go_soon_after_a_hit() {
         let mut limiter = Limiter::new(48_000.0);
-        let big: Vec<Frame> = tone(220.0).iter().map(|f| f.map(|x| x * 4.0)).collect();
-        let mut out = big.clone();
-        limiter.process(&mut out);
-        let settled = &out[4800..];
-        assert!(peak(settled) <= CEILING * 1.02, "{}", peak(settled));
-        // Turned down evenly: what comes out is the tone, only quieter.
-        let ratio = peak(settled) / 2.0;
-        let bent = settled
-            .iter()
-            .zip(&big[4800..])
-            .map(|(out, x)| (out[0] - x[0] * ratio).abs())
-            .fold(0.0, f32::max);
-        assert!(bent < 0.03, "{bent}");
-        let mut quiet = tone(220.0);
-        limiter.process(&mut vec![[0.0; 2]; 96_000]);
-        limiter.process(&mut quiet);
-        assert!(quiet == tone(220.0));
+        let mut audio = vec![[0.4; 2]; 48_000];
+        audio[1000] = [2.0; 2];
+        limiter.process(&mut audio);
+        let late = limiter.latency();
+        // Already turned down as the hit comes out, with no jump on the way there.
+        assert!(audio[999 + late][0] < 0.4 * 0.5 && audio[1000 + late][0] <= CEILING + 1e-6);
+        let steepest = audio.windows(2).map(|pair| (pair[1][0] - pair[0][0]).abs());
+        let jumps = steepest.filter(|jump| *jump > 0.01).count();
+        assert_eq!(jumps, 2, "only the hit itself, up and down");
+        // Half way back within a tenth of a second, all the way within one.
+        assert!(audio[1000 + 4800][0] > 0.3, "{}", audio[1000 + 4800][0]);
+        assert!(audio[47_000..].iter().all(|frame| *frame == [0.4; 2]));
     }
 }

@@ -589,6 +589,11 @@ impl Engine {
         self.rate
     }
 
+    /// How many frames late everything comes out: the limiter hears that far ahead.
+    pub fn latency(&self) -> usize {
+        self.limiter.latency()
+    }
+
     pub fn status(&self) -> &Status {
         &self.status
     }
@@ -1207,9 +1212,10 @@ fn tone(filter: f32, rate: f32) -> f32 {
     (std::f32::consts::PI * hertz.min(rate * 0.45) / rate).tan()
 }
 
-/// Untouched up to 0.8, then rounded off, so whatever gets past the limiter never cracks.
+/// Untouched up to 0.9, then rounded off. The limiter holds the mix under that, so this
+/// only ever works if MAIN VOLUME is sent above full: even then nothing cracks.
 fn soft_clip(x: f32) -> f32 {
-    const KNEE: f32 = 0.8;
+    const KNEE: f32 = 0.9;
     if x.abs() <= KNEE {
         return x;
     }
@@ -1219,6 +1225,7 @@ fn soft_clip(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::master::CEILING;
 
     const RATE: u32 = 48_000;
 
@@ -1242,7 +1249,9 @@ mod tests {
     }
 
     fn with(pads: Vec<Option<KitPad>>) -> (Remote, Engine) {
-        let (mut remote, engine) = engine(RATE);
+        let (mut remote, mut engine) = engine(RATE);
+        // Hears nothing ahead, so every test finds a sound on the very frame it was played.
+        engine.limiter = Limiter::hearing(RATE as f32, 0);
         assert!(remote.send(Command::Kit(Arc::new(Kit(pads)))));
         (remote, engine)
     }
@@ -1295,6 +1304,43 @@ mod tests {
             tune: 24,
         });
         assert!(run(&mut engine, 500, 128)[499] > 0.4);
+    }
+
+    #[test]
+    fn everything_comes_out_later_by_what_the_limiter_hears_ahead() {
+        let (mut remote, mut engine) = engine(RATE);
+        remote.send(Command::Kit(Arc::new(Kit(vec![pad(100, PadMode::OneShot, None)]))));
+        remote.send(Command::Hit {
+            pad: 0,
+            velocity: 127,
+            tune: 0,
+        });
+        let late = engine.latency();
+        assert_eq!(late, 72);
+        let sound = run(&mut engine, 300, 128);
+        assert!(sound[..late].iter().all(|x| *x == 0.0));
+        assert!((sound[late] - 0.5).abs() < 1e-3);
+        assert!(sound[late + 99] > 0.4 && sound[late + 100] == 0.0);
+    }
+
+    #[test]
+    fn many_loud_pads_at_once_never_come_out_over_the_ceiling() {
+        let pads = (0..8).map(|_| pad(4000, PadMode::OneShot, None)).collect();
+        let (mut remote, mut engine) = engine(RATE);
+        remote.send(Command::Kit(Arc::new(Kit(pads))));
+        run(&mut engine, 1000, 128);
+        for pad in 0..8 {
+            remote.send(Command::Hit {
+                pad,
+                velocity: 127,
+                tune: 0,
+            });
+        }
+        let sound = run(&mut engine, 6000, 128);
+        let loudest = sound.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+        assert!(loudest > CEILING * 0.99 && loudest <= CEILING + 1e-6, "{loudest}");
+        // The soft clip after the limiter has nothing left to round off.
+        assert!(sound.iter().all(|x| soft_clip(*x) == *x));
     }
 
     #[test]

@@ -425,9 +425,13 @@ fn play(export: &Export, hits: Vec<Hit>, shown: &dyn Fn(f32)) -> Vec<Frame> {
     remote.send(Command::EchoTime(export.echo));
     remote.send(Command::Pattern(Arc::new(pattern)));
     remote.send(Command::Play);
-    let mut audio = vec![[0.0; 2]; (length + rate * 12).next_multiple_of(512)];
-    let mut end = audio.len();
-    for (block, part) in audio.chunks_mut(512).enumerate() {
+    // The engine plays everything a moment late; that much more is played and its start
+    // dropped, so the file begins on the first frame and is as long as the music.
+    let late = engine.latency();
+    let most = (length + rate * 12).next_multiple_of(512);
+    let mut audio = vec![[0.0; 2]; most + late];
+    let mut end = most;
+    for (block, part) in audio[..most].chunks_mut(512).enumerate() {
         if block % 64 == 0 {
             shown(((block * 512) as f32 / (length + rate).max(1) as f32).min(0.99));
         }
@@ -450,6 +454,8 @@ fn play(export: &Export, hits: Vec<Hit>, shown: &dyn Fn(f32)) -> Vec<Frame> {
         while remote.report().is_some() {}
         remote.clean();
     }
+    engine.process(&mut audio[end..end + late]);
+    audio.drain(..late);
     audio.truncate(end.max(length));
     audio
 }
@@ -533,6 +539,39 @@ mod tests {
             loudness(&shut[2_400..20_000]),
         );
         assert!(shut < open * 0.5, "{shut} is not quieter than {open}");
+    }
+
+    #[test]
+    fn the_export_starts_on_the_first_frame_and_is_as_long_as_the_music() {
+        // One click on the very first frame, loud enough for the limiter to work.
+        let mut click = vec![[0.0; 2]; 1000];
+        click[0] = [1.5; 2];
+        let mut export = export(Master::default());
+        let Some(pad) = &export.kit.0[0] else {
+            unreachable!()
+        };
+        let layer = KitLayer {
+            clip: Arc::new(Clip::new(click)),
+            ..pad.layers[0].clone()
+        };
+        export.kit = Arc::new(Kit(vec![Some(KitPad {
+            layers: vec![layer],
+            ..pad.clone()
+        })]));
+        let hit = export.pattern.hits[0];
+        let again = Hit {
+            frame: 23_999,
+            ..hit
+        };
+        let audio = play(&export, vec![hit, again], &|_| {});
+        let ceiling = crate::audio::master::CEILING;
+        assert!((audio[0][0] - ceiling).abs() < 1e-4, "{}", audio[0][0]);
+        assert!((audio[23_999][0] - ceiling).abs() < 1e-4);
+        let others = audio.iter().enumerate();
+        let others = others.filter(|(at, _)| *at != 0 && *at != 23_999);
+        assert!(others.fold(0.0f32, |peak, (_, x)| peak.max(x[0].abs())) < 1e-6);
+        // Whole blocks, up to where the last click has rung out.
+        assert_eq!(audio.len(), 25_000usize.next_multiple_of(512));
     }
 
     #[test]

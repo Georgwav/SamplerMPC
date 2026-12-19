@@ -415,7 +415,7 @@ pub struct App {
     /// What each step of `past` and `future` was, lined up from their ends: undo names it.
     past_what: Vec<&'static str>,
     future_what: Vec<&'static str>,
-    /// A push on BEAT that asks first, on this row: PUSH again does it.
+    /// A push on BEAT that asks first, on this row: a push again does it.
     beats_ask: Option<usize>,
     /// The page BEAT was opened from: BACK goes there.
     beat_from: Screen,
@@ -2236,6 +2236,9 @@ impl App {
         if pad >= per {
             return;
         }
+        // A step still held is settled first, as letting it go would: two fingers never
+        // leave a step lit that was told it goes off.
+        self.let_go_step();
         self.row = self.row / per * per + pad;
         let lit = self.step().is_some();
         if !lit && self.pad_is_empty() {
@@ -2493,7 +2496,7 @@ impl App {
                 } else {
                     self.screen = Screen::Tempo;
                     self.swing_focus = true;
-                    self.say("SELECT turns swing now. SHIFT+SNAP again: tempo");
+                    self.say("SELECT turns swing now. SHIFT + SNAP again: tempo");
                 }
             }
             // With one sequence there is no next: it says how to make one.
@@ -2556,9 +2559,9 @@ impl App {
             (Key::Click, false) => {
                 self.click = !self.click;
                 self.say(if self.click {
-                    "Click on. SHIFT+METRONOME: tempo, swing, count-in"
+                    "Click on. SHIFT + METRONOME: tempo, swing, count-in"
                 } else {
-                    "Click off. SHIFT+METRONOME: tempo, swing, count-in"
+                    "Click off. SHIFT + METRONOME: tempo, swing, count-in"
                 });
                 self.send_pattern();
             }
@@ -2791,10 +2794,12 @@ impl App {
         press(self);
         if from_steps {
             let words = self.message.take().map(|(words, _)| words);
-            self.say(match words {
-                Some(words) => format!("Left STEPS. {words}"),
-                None => "Left STEPS: the pads play live".to_owned(),
-            });
+            match words {
+                Some(words) => self.say(format!("Left STEPS. {words}")),
+                // The count-in shows on the hint line itself: nothing said may cover it.
+                None if self.counting_in() => {}
+                None => self.say("Left STEPS: the pads play live"),
+            }
         }
     }
 
@@ -4012,7 +4017,7 @@ mod light_tests {
         app.turn_select(1);
         app.push_select();
         assert_eq!(app.folder, was, "a new beat asks first");
-        assert!(app.page().hint.contains("PUSH again"));
+        assert!(app.page().hint.contains("Push again"));
         app.push_select();
         assert_ne!(app.folder, was, "a new beat, in its own folder");
         assert_eq!(app.screen, Screen::Home);

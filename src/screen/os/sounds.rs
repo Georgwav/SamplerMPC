@@ -328,7 +328,7 @@ fn manage(ui: &mut Ui, browser: &Browser, [ax, y, about_w]: [f32; 3]) {
     ui.button([ax, y, half, KEY_H.medium], words, renaming, Spot::Rename);
     // On pads, Remove asks first: pressed again it takes the sound off them too.
     let (words, asking) = match &browser.removing {
-        Some(pads) => (format!("Again: also off {pads}"), true),
+        Some(pads) => (format!("Remove from {pads}?"), true),
         None => ("Remove".to_owned(), false),
     };
     ui.button(

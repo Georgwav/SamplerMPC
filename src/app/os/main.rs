@@ -238,4 +238,55 @@ mod tests {
         assert_eq!(what, "Mute");
         assert_eq!(leave, "Tap pads to mute them. Leave: off");
     }
+
+    #[test]
+    fn no_two_sequences_share_a_name_after_one_is_deleted() {
+        let mut app = app();
+        app.new_sequence(false);
+        app.new_sequence(false);
+        // Sequence 2 goes: the next new one is not a second "Sequence 3".
+        app.selection.sequence = 1;
+        app.delete_sequence();
+        app.new_sequence(false);
+        app.new_sequence(true);
+        let names = |app: &App| -> Vec<String> {
+            (app.project.sequences.iter())
+                .map(|one| one.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names(&app),
+            ["Sequence 1", "Sequence 3", "Sequence 4", "Sequence 5"]
+        );
+        // The copies of a named one are told apart too.
+        app.project.sequences[0].name = "Verse".into();
+        for _ in 0..2 {
+            app.selection.sequence = 0;
+            app.new_sequence(true);
+        }
+        assert_eq!(names(&app)[4..], ["Verse copy", "Verse copy 2"]);
+    }
+
+    #[test]
+    fn a_lit_step_goes_off_even_if_the_next_step_is_pressed_before_it_is_let_go() {
+        use crate::app::{Key, Screen};
+        use crate::project::model::PPQ;
+        let mut app = app();
+        app.press(Key::Open(Screen::Steps));
+        for pad in [0, 1] {
+            app.press_pad(pad, 100);
+            app.release_pad(pad);
+        }
+        // Two fingers: the lit first step is told "Let go: off", and the third goes down
+        // before it is let go.
+        app.press_pad(0, 100);
+        app.press_pad(2, 100);
+        app.release_pad(0);
+        app.release_pad(2);
+        let mut steps: Vec<u32> = (app.sequence().tracks[0].events.iter())
+            .map(|event| event.tick / (PPQ / 4))
+            .collect();
+        steps.sort_unstable();
+        assert_eq!(steps, [1, 2], "the first step went off, the others stay");
+    }
 }

@@ -10,7 +10,7 @@ use crate::media::chop;
 use crate::media::files::Depth;
 use crate::project::model::{
     Effect, EffectKind, Layer, LayerPick, Length, MAX_INSERTS, Origin, PADS, PADS_PER_BANK, PPQ,
-    Pad, PadMode, SequenceId, SoundId, Stretch,
+    Pad, PadMode, Sequence, SequenceId, SoundId, Stretch,
 };
 use crate::screen::{Body, Dial, Page, Popup, Run, Spot, Strip, Transport};
 
@@ -81,15 +81,32 @@ pub(super) enum SongRow {
 
 /// What a copy of a sequence is called: a numbered one takes the next number, so its name
 /// is where it is ("Sequence 2"); a named one is "Verse copy".
-fn copy_name(name: &str, place: usize) -> String {
+/// No two sequences share a name: "Verse copy", then "Verse copy 2".
+fn copy_name(name: &str, sequences: &[Sequence]) -> String {
     let numbered = name
         .strip_prefix("Sequence ")
         .is_some_and(|rest| rest.parse::<usize>().is_ok());
     if numbered {
-        format!("Sequence {}", place + 1)
-    } else {
-        format!("{name} copy")
+        return new_name(sequences);
     }
+    let taken = |name: &String| sequences.iter().any(|one| &one.name == name);
+    let copy = format!("{name} copy");
+    if !taken(&copy) {
+        return copy;
+    }
+    (2..)
+        .map(|number| format!("{name} copy {number}"))
+        .find(|name| !taken(name))
+        .unwrap_or(copy)
+}
+
+/// What a new sequence is called: the number of its place, or after one was deleted the next
+/// number that no sequence has, so two are never both "Sequence 3".
+fn new_name(sequences: &[Sequence]) -> String {
+    (sequences.len() + 1..)
+        .map(|number| format!("Sequence {number}"))
+        .find(|name| sequences.iter().all(|one| &one.name != name))
+        .unwrap_or_default()
 }
 
 /// Whether a pad's layers take different hits, rather than all playing together.
@@ -1125,7 +1142,7 @@ impl App {
                 let third = if self.shift {
                     let at = Depth::ALL.iter().position(|one| *one == choice.depth);
                     dial(
-                        "Bit depth",
+                        "Quality",
                         depth_words(choice.depth),
                         share_of(at.unwrap_or(1), Depth::ALL.len()),
                     )
@@ -1972,9 +1989,9 @@ impl App {
             let mut sequence = project.sequences[selection.sequence].clone();
             sequence.id = SequenceId(project.new_id());
             if copy {
-                sequence.name = copy_name(&sequence.name, place);
+                sequence.name = copy_name(&sequence.name, &project.sequences);
             } else {
-                sequence.name = format!("Sequence {}", place + 1);
+                sequence.name = new_name(&project.sequences);
                 sequence
                     .tracks
                     .iter_mut()
@@ -2010,7 +2027,7 @@ impl App {
         };
         let mut copy = self.project.sequences[from].clone();
         copy.id = offer.made;
-        copy.name = copy_name(&copy.name, last);
+        copy.name = copy_name(&copy.name, &self.project.sequences[..last]);
         self.project.sequences[last] = copy;
         self.touched();
         self.sync();
@@ -2116,7 +2133,7 @@ impl App {
             )
         }));
         rows.push(("Beat".into(), "save, new, open, export".into()));
-        let next = format!("Sequence {}", self.project.sequences.len() + 1);
+        let next = new_name(&self.project.sequences);
         let hint = match self.song_row() {
             SongRow::Sequence(index) if self.project.song.is_empty() => format!(
                 "Push: {} starts the song. ERASE + push: delete it",
@@ -2241,7 +2258,7 @@ impl App {
         let actions = BEAT_HEAD + others;
         let hint = match self.row {
             0 => "It also saves by itself. Turn SELECT: new, open, export".into(),
-            1 if asked => "PUSH again for a new, empty beat. Turn SELECT to keep this one".into(),
+            1 if asked => "Push again for a new, empty beat. Turn SELECT to keep this one".into(),
             1 => format!("Push: a new beat. {open} is saved and stays"),
             BEAT_EXPORT_ROW => "Push: write the song or this sequence as a sound file".into(),
             row if row < actions && rows[row].1 == "open now" => {
@@ -2249,7 +2266,7 @@ impl App {
             }
             row if row < actions => "Push to open it. This one is saved as you go".into(),
             row if row == actions + 2 && asked => format!(
-                "PUSH again: {open} goes to the {}. Turn SELECT to keep it",
+                "Push again: {open} goes to the {}. Turn SELECT to keep it",
                 crate::platform::TRASH
             ),
             row if row == actions + 2 => format!(
@@ -2276,7 +2293,7 @@ impl App {
             }
             1 if !asked => {
                 self.beats_ask = Some(1);
-                self.say("New beat? PUSH again. Turn SELECT to keep this one");
+                self.say("New beat? Push again. Turn SELECT to keep this one");
             }
             1 => {
                 self.choose_project(0);
@@ -2295,7 +2312,7 @@ impl App {
             _ if !asked => {
                 self.beats_ask = Some(self.row);
                 self.say(format!(
-                    "{} to the {}? PUSH again",
+                    "{} to the {}? Push again",
                     self.project.name,
                     crate::platform::TRASH
                 ));

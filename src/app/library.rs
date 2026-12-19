@@ -247,7 +247,10 @@ impl App {
     pub(super) fn settle_put(&mut self, id: SoundId) {
         let fresh = self.pending.fresh.filter(|fresh| fresh.id == id);
         let hear = self.pending.hear;
-        let shaped = self.screen == Screen::Sounds && hear != (0, 1.0);
+        // A take, or a sound saved as it sounds, was never heard through SOUNDS' knobs.
+        let shaped = self.screen == Screen::Sounds
+            && hear != (0, 1.0)
+            && !fresh.is_some_and(|fresh| fresh.take || fresh.as_is);
         let selection = self.selection;
         self.ready_now = Some(selection.pad);
         if let Some(pad) = selection.pad_mut(&mut self.project)

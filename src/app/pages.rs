@@ -308,7 +308,7 @@ impl App {
                     .collect();
                 let at = self.selection.pad - from;
                 mix_hint = format!(
-                    "SELECT or a pad picks a strip; push mutes it. Main volume {}: VOLUME knob",
+                    "SELECT or a pad picks a strip; push hears it. Main volume {}: VOLUME knob",
                     percent(self.volume)
                 );
                 ("MIX".into(), Body::Strips { strips, at }, mix_hint.as_str())
@@ -431,7 +431,16 @@ impl App {
             Screen::Steps => {
                 let per = self.bar_steps();
                 let bars = self.step_levels().len().div_ceil(per);
-                format!("{}, bar {} of {bars}", self.name(), self.row / per + 1)
+                let bar = self.row / per + 1;
+                // With more than one sequence, it says which one the steps belong to.
+                match self.project.sequences.len() {
+                    1 => format!("{}, bar {bar} of {bars}", self.name()),
+                    _ => format!(
+                        "{}: {}, bar {bar} of {bars}",
+                        self.sequence().name,
+                        self.name()
+                    ),
+                }
             }
             Screen::Sounds => self.sounds_subject(),
             Screen::Beats => self.project.name.clone(),
@@ -1809,7 +1818,8 @@ impl App {
             Screen::Chop => self.push_chop(),
             Screen::Steps if self.shift => self.snap_hits(),
             Screen::Steps => self.toggle_step(100),
-            Screen::Mix => self.edit_pad("mute", |pad| pad.mute = !pad.mute),
+            // A push hears the strip's pad; muting is MUTE's job, so it never happens by surprise.
+            Screen::Mix => self.preview(),
             Screen::Song => self.push_song(),
         }
         false

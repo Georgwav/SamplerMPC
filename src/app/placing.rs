@@ -358,7 +358,9 @@ impl App {
                         Self::label_of(pad),
                         self.sound_on(pad).unwrap_or_default()
                     ),
-                    None => "Press a pad, then again, to take its sound off. SHIFT + ERASE: off".into(),
+                    None => {
+                        "Press a pad, then again, to take its sound off. SHIFT + ERASE: off".into()
+                    }
                 },
             ),
             PadRole::EraseStep => (

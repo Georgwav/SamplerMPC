@@ -61,6 +61,12 @@ pub(super) struct Pending {
     pub hear: (i8, f64),
     /// The input, heard while SAMPLE shows and nothing records, so its meter moves.
     monitor: Option<Monitor>,
+    /// A used pad pressed once while parts wait: pressed again, it takes them.
+    pub replace_at: Option<usize>,
+    /// The pad a sound was just put on, played as soon as its audio is ready, and since when.
+    pub audition: Option<(usize, Instant)>,
+    /// The Parts knob has chopped by count before: the first time, it lands on 8.
+    pub counted: bool,
 }
 
 impl Default for Pending {
@@ -71,6 +77,9 @@ impl Default for Pending {
             chop_way: None,
             hear: (0, 1.0),
             monitor: None,
+            replace_at: None,
+            audition: None,
+            counted: false,
         }
     }
 }
@@ -204,9 +213,11 @@ impl App {
             }
             Some(_) => format!("{blink}. SOUNDS: keep it there"),
             None if matches!(self.placing, Some(Placing::Sound(_))) && shown => {
-                format!("{blink}; on a used pad it takes the sound's place. Any page key: cancel")
+                format!(
+                    "{blink}; on a used pad it takes the sound's place. UNDO or a page key: cancel"
+                )
             }
-            None => format!("{blink}. Any page key: cancel"),
+            None => format!("{blink}. UNDO or a page key: cancel"),
         }
     }
 
@@ -577,12 +588,25 @@ impl App {
         let mut words = match (good, kit) {
             (0, _) => "None of those files could be read".to_owned(),
             (_, Some(first)) => {
+                // What went where, so nobody has to look for the kick.
                 let pad = first % PADS_PER_BANK + 1;
+                let pads = self.pads();
+                let shown: Vec<String> = (first..first + good.min(3))
+                    .filter_map(|at| {
+                        let name = self.project.pad_name(pads.get(at)?)?;
+                        Some(format!("{name} on {}", at % PADS_PER_BANK + 1))
+                    })
+                    .collect();
+                let more = if good > 3 {
+                    format!(" … {good} sounds, pads {pad}-{}", pad + good - 1)
+                } else {
+                    String::new()
+                };
                 format!(
-                    "{}{good} sounds on bank {}, pads {pad}-{}. UNDO takes them off",
-                    name.map_or_else(String::new, |name| format!("{name}: ")),
+                    "{} bank {}: {}{more}. UNDO takes them off",
+                    name.map_or_else(|| "On".to_owned(), |name| format!("{name} on")),
                     char::from(b'A' + (first / PADS_PER_BANK) as u8),
-                    pad + good - 1
+                    shown.join(", "),
                 )
             }
             (1, None) => format!("Added 1 sound. {them} in SOUNDS, under Files"),
@@ -597,13 +621,14 @@ impl App {
         self.say(words);
     }
 
-    /// The sounds of one drop, in as one step of undo, listed A to Z. Two to sixteen go on empty
-    /// pads too, A to Z from the first, and that bank shows. Gives back the first pad, if so.
+    /// The sounds of one drop, in as one step of undo, in drum machine order: kick, snare, clap
+    /// and on, then the rest A to Z. Two to sixteen go on empty pads too, in that order from the
+    /// first, and that bank shows. Gives back the first pad, if so.
     fn keep_together(&mut self, mut arrived: Vec<Added>) -> Option<usize> {
         if arrived.is_empty() {
             return None;
         }
-        arrived.sort_by_cached_key(|added| added.name.to_lowercase());
+        arrived.sort_by_cached_key(|added| (drum_rank(&added.name), added.name.to_lowercase()));
         let count = arrived.len();
         let kit = (2..=PADS_PER_BANK)
             .contains(&count)
@@ -1256,6 +1281,58 @@ impl App {
 
 /// How a sound sits on a pad at first: long ones start and stop with a press.
 /// The project's record of a file just brought in.
+/// Where a drum goes in a kit, by its name: kick first, then snare, clap, rim, closed hat,
+/// open hat, toms, cymbals, percussion, and 808s and basses last. Any other name after them.
+pub(super) fn drum_rank(name: &str) -> u8 {
+    let lower = name.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    // "Kick2" and "snare01" count as their word too.
+    let has = |names: &[&str]| {
+        words.iter().any(|word| {
+            let bare = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            names.contains(word) || names.contains(&bare)
+        })
+    };
+    if has(&["kick", "kik", "kck", "bd", "bassdrum"]) || has(&["bass"]) && has(&["drum"]) {
+        0
+    } else if has(&["snare", "snr", "sd"]) {
+        1
+    } else if has(&["clap", "clp", "cp", "claps"]) {
+        2
+    } else if has(&["rim", "rimshot", "rs", "sidestick", "stick"]) {
+        3
+    } else if has(&["oh", "openhat", "ohh"]) || has(&["open"]) && has(&["hat", "hh", "hihat"]) {
+        5
+    } else if has(&["hat", "hh", "ch", "chh", "hihat", "hats", "closedhat"]) {
+        4
+    } else if has(&["tom", "toms", "floortom"]) {
+        6
+    } else if has(&["crash", "ride", "cymbal", "cym", "splash", "china"]) {
+        7
+    } else if has(&[
+        "perc",
+        "percussion",
+        "shaker",
+        "shk",
+        "tamb",
+        "tambourine",
+        "cowbell",
+        "conga",
+        "bongo",
+        "clave",
+        "block",
+    ]) {
+        8
+    } else if has(&["808", "bass", "sub"]) {
+        9
+    } else {
+        10
+    }
+}
+
 fn sound_of(added: &Added) -> Sound {
     let seconds = added.audio.frames.len() as f64 / f64::from(added.audio.rate);
     let origin = match added.origin {
@@ -1301,5 +1378,50 @@ fn part_color(part: Part) -> u8 {
         Part::Bass => 1,
         Part::Vocals => 2,
         Part::Other => 3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn drums_line_up_as_on_a_drum_machine() {
+        let mut names = [
+            "Zap",
+            "808 Sub",
+            "Crash",
+            "Perc 1",
+            "Tom Lo",
+            "OH",
+            "Hat Closed",
+            "Rim",
+            "CP",
+            "SD 2",
+            "Kick2",
+            "BD",
+            "Bass Drum",
+            "Open HH",
+            "hh_01",
+        ];
+        names.sort_by_key(|name| (super::drum_rank(name), name.to_lowercase()));
+        assert_eq!(
+            names,
+            [
+                "Bass Drum",
+                "BD",
+                "Kick2",
+                "SD 2",
+                "CP",
+                "Rim",
+                "Hat Closed",
+                "hh_01",
+                "OH",
+                "Open HH",
+                "Tom Lo",
+                "Crash",
+                "Perc 1",
+                "808 Sub",
+                "Zap"
+            ]
+        );
     }
 }

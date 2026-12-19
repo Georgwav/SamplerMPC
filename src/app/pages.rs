@@ -26,8 +26,10 @@ const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 pub(super) const BY_BEAT: usize = usize::MAX;
 /// Chops a part a bar long.
 pub(super) const BY_BAR: usize = usize::MAX - 1;
-/// Ways to cut a sound: at its hits, by beats or bars, or into equal parts.
-pub(super) const PARTS: [usize; 8] = [0, BY_BEAT, BY_BAR, 2, 4, 8, 16, 32];
+/// Ways to cut a sound: at its hits, into equal parts, or by beats or bars.
+pub(super) const PARTS: [usize; 8] = [0, 2, 4, 8, 16, 32, BY_BEAT, BY_BAR];
+/// Where the Parts knob lands the first time it leaves the hits for a count: 8 parts.
+pub(super) const FIRST_COUNT: usize = 3;
 /// Time signatures, the common ones first. None has more than sixteen steps a bar.
 pub(super) const METERS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (2, 4)];
 pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
@@ -843,7 +845,37 @@ impl App {
         if parts.is_empty() {
             return;
         }
+        let count = parts.len();
         self.start_placing(super::placing::Placing::Parts { layer, parts });
+        // The pads show a bank with room for them in a row, if the one shown has none.
+        let pads = self.pads();
+        let need = count.min(PADS_PER_BANK);
+        let room = |bank: usize| {
+            let from = bank * PADS_PER_BANK;
+            (from..=from + PADS_PER_BANK - need).any(|start| {
+                (start..start + need).all(|pad| pads.get(pad).is_some_and(|p| p.layers.is_empty()))
+            })
+        };
+        let banks = pads.len() / PADS_PER_BANK;
+        let bank = if room(self.bank) {
+            None
+        } else {
+            (0..banks)
+                .find(|&bank| room(bank))
+                .or_else(|| self.first_empty_pad().map(|pad| pad / PADS_PER_BANK))
+        };
+        if let Some(bank) = bank.filter(|&bank| bank != self.bank) {
+            self.bank = bank;
+            let on = if count > PADS_PER_BANK {
+                ", on into the next bank"
+            } else {
+                ""
+            };
+            self.say(format!(
+                "Bank {} has room: press a blinking pad for part 1 of {count}{on}",
+                bank_letter(bank)
+            ));
+        }
     }
 
     /// The parts of a sound, the first on pad `at` and the rest on the empty pads after it.

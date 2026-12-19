@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn cuts_are_added_moved_and_taken_away_by_hand() {
         let mut app = with_tone();
-        app.parts = 3; // two parts
+        app.parts = 1; // two parts
         assert_eq!(app.cuts().len(), 2);
         app.add_cut(0.25);
         assert_eq!(app.cuts().len(), 3);
@@ -677,7 +677,7 @@ mod tests {
         // A way of chopping replaces what was done by hand, but only when pressed again.
         let chop = Hit {
             rect: [0.0; 4],
-            spot: Spot::Chop(4),
+            spot: Spot::Chop(2),
         };
         app.sample_press(chop, 0.0);
         assert_eq!(app.cuts().len(), 2, "the cuts by hand stay");
@@ -909,7 +909,7 @@ mod tests {
         let mut app = with_tone();
         app.edit_sequence("tempo", |one| one.tempo = 120.0);
         let before = app.project.sequences.len();
-        app.parts = 4; // four parts of a quarter second: half a beat each
+        app.parts = 2; // four parts of a quarter second: half a beat each
         app.send_parts();
         assert_eq!(
             app.project.sequences.len(),
@@ -940,9 +940,9 @@ mod tests {
     fn chops_by_beats_and_bars_at_the_tempo() {
         let mut app = with_tone();
         app.edit_sequence("tempo", |one| one.tempo = 120.0);
-        app.parts = 1; // beats: half a second each
+        app.parts = 6; // beats: half a second each
         assert_eq!(app.cuts(), [(0, 24_000), (24_000, 48_000)]);
-        app.parts = 2; // a 4/4 bar is two seconds: one part
+        app.parts = 7; // a 4/4 bar is two seconds: one part
         assert_eq!(app.cuts().len(), 1);
     }
 

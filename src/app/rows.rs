@@ -58,6 +58,11 @@ const FEEL_KNOBS: Mapped = [("Start", 0, 3), ("Dynamics", 1, 3), ("Hits", 5, 3)]
 const REPEAT_KNOBS: [(&str, usize, usize); 2] =
     [("Rate", TIMING_CARD, 0), ("Let go", TIMING_CARD, 3)];
 
+/// Whether a way of chopping is into equal parts, by a count.
+fn by_count(way: usize) -> bool {
+    (1..=5).contains(&way)
+}
+
 /// A way of chopping as the Parts knob names it.
 fn way_name(way: usize) -> String {
     match super::pages::PARTS[way.min(super::pages::PARTS.len() - 1)] {
@@ -337,7 +342,17 @@ impl App {
                 self.trim_snapped(index == 1, share as f32);
             }
             (1, _) => self.snap = share > 0.5,
-            (0, 0) => self.choose_chop_way(choice(share, super::pages::PARTS.len()), false),
+            (0, 0) => {
+                // Each way has as much of the knob's turn as the next.
+                let count = super::pages::PARTS.len();
+                let mut way = ((share * count as f64).floor() as usize).min(count - 1);
+                // The first click on from the hits lands on 8 parts, the usual; 2 and 4 are
+                // a click back from there.
+                if !self.pending.counted && self.parts == 0 && way == 1 {
+                    way = super::pages::FIRST_COUNT;
+                }
+                self.choose_chop_way(way, false);
+            }
             (0, 1) => {
                 self.sense = (share as f32 * 20.0).round() / 20.0;
                 self.part_at = 0;
@@ -397,6 +412,7 @@ impl App {
         }
         let replaced = self.marks.is_some();
         self.pending.chop_way = None;
+        self.pending.counted |= by_count(way);
         self.parts = way;
         self.marks = None;
         self.part_at = 0;

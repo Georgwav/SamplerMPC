@@ -1098,7 +1098,7 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     }
     let number = [right - 112.0, y, 112.0, h];
     // A field like any you type into: outlined, filled under the pointer, and while
-    // typing it shows the digits with a cursor, so it needs no line of help.
+    // typing it shows the digits with a cursor.
     let typing = view.typing.as_deref();
     if ui.over(number) || typing.is_some() {
         ui.fill(number, RADIUS.medium, ui.inks.line);
@@ -1123,6 +1123,18 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         1.0,
         80.0,
     );
+    // Nothing typed yet: the empty field says what to do.
+    if typing == Some("") {
+        ui.text(
+            "Type, Enter",
+            number[0] + 8.0,
+            y + 29.0,
+            12.0,
+            ui.inks.dim,
+            0.0,
+            56.0,
+        );
+    }
     ui.text(
         "BPM",
         number[0] + 76.0,

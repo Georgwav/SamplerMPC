@@ -274,23 +274,20 @@ impl App {
             Screen::Tempo => {
                 let sequence = self.sequence();
                 let small = format!(
-                    "{}, swing {:.0}%, click {}",
+                    "{}, swing {:.0}%, click {}, count-in {}",
                     self.length_words(),
                     sequence.swing * 100.0,
-                    if self.click { "on to record" } else { "off" }
+                    if self.click { "on" } else { "off" },
+                    if self.count_first { "1 bar" } else { "off" }
                 );
                 let (big, hint) = match self.typed_tempo() {
                     Some(typed) => (
                         format!("{typed}_ BPM"),
                         "Type the BPM. Enter sets it, Esc cancels",
                     ),
-                    None if self.fine_tempo() => (
-                        format!("{} BPM", bpm_words(sequence.tempo)),
-                        "Turn SELECT: tenths. Push it: whole beats. Or TAP TEMPO",
-                    ),
                     None => (
                         format!("{} BPM", bpm_words(sequence.tempo)),
-                        "Turn SELECT: whole beats. Push it: tenths. Or TAP TEMPO",
+                        "Turn SELECT: BPM. SHIFT+turn: 0.1 BPM. Push: count-in",
                     ),
                 };
                 ("TEMPO".into(), Body::Words { big, small }, hint)
@@ -1416,7 +1413,7 @@ impl App {
     pub fn nudge(&mut self, index: usize, by: f64) {
         let dial = &self.dials()[index];
         if dial.name == "Tempo" {
-            // A beat a step; on the Tempo page SHIFT makes it a tenth.
+            // A BPM a step; on the Tempo page SHIFT makes it 0.1 BPM.
             let fine = self.screen == Screen::Tempo && self.fine_tempo();
             return self.step_tempo(by.signum() as i32, fine);
         }
@@ -1460,7 +1457,8 @@ impl App {
     pub(super) fn set_pan(&mut self, share: f64) {
         let pan = share as f32 * 2.0 - 1.0;
         self.edit_pad("pan", |pad| {
-            pad.pan = if pan.abs() < 0.05 { 0.0 } else { pan }
+            // Rests at Mid near the middle, but a knob's step (1/20 of the way) still moves it.
+            pad.pan = if pan.abs() < 0.025 { 0.0 } else { pan }
         });
     }
 
@@ -1596,7 +1594,7 @@ impl App {
     pub fn turn_select(&mut self, steps: i32) {
         self.changed = true;
         if self.screen == Screen::Tempo {
-            // SELECT steps the tempo here, a beat a turn; pushed (or with SHIFT), a tenth.
+            // SELECT steps the tempo here, a BPM a turn; with SHIFT held, 0.1 BPM.
             self.typing_tempo = None;
             return self.step_tempo(steps, self.fine_tempo());
         }
@@ -1657,6 +1655,12 @@ impl App {
 
     fn push_select_here(&mut self) -> bool {
         self.changed = true;
+        // SNAP shows its value: a push snaps the selected pad's hits to it, as Fix timing.
+        if self.snap_showing() && self.grid > 0 {
+            self.snap_shown = None;
+            self.grid_tool(crate::screen::os::GridTool::FixTiming);
+            return false;
+        }
         match self.screen {
             Screen::Home if self.splitting_here().is_some() => self.cancel_split(),
             Screen::Home => match self.can_split() {
@@ -1668,7 +1672,7 @@ impl App {
             Screen::Beats => self.push_beats(),
             Screen::Export if !self.exporting() => self.export(),
             Screen::Export => {}
-            Screen::Tempo => self.toggle_fine_tempo(),
+            Screen::Tempo => self.toggle_count_in(),
             Screen::Sample => self.toggle_take(),
             // ERASE removes sounds of this beat only: the Add and Library rows do nothing.
             Screen::Sounds if self.erase && self.row == 0 => {

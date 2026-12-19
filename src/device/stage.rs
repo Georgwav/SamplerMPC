@@ -240,7 +240,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Undo => "UNDO: takes the last change back, and says what it was",
             Key::Redo => "REDO: brings back what UNDO took",
             Key::Tap => {
-                "TAP TEMPO: press it in time to set the tempo. SHIFT: match the sound's tempo"
+                "TAP TEMPO: opens TEMPO; tap in time or turn SELECT. SHIFT: fit the sound to it"
             }
             Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: the ones before",
             Key::Repeat => {
@@ -256,7 +256,9 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
             Key::Erase => "ERASE: press a pad to erase its hits. SHIFT: clear the pad itself",
-            Key::Record => "RECORD: records one pass of the sequence, from the first pad you play",
+            Key::Record => {
+                "RECORD: records one pass, from the first pad you play (or after a count-in)"
+            }
             Key::Overdub => {
                 "OVERDUB: adds to what is there, every time round, until you press it again"
             }
@@ -267,12 +269,16 @@ pub fn help(control: Control) -> &'static str {
             Key::Fx => "FX PADS: the pads sweep the filter and echo while you hold them",
             Key::Auto => "KNOB REC: records your knob moves too. SHIFT: clear them",
             Key::Full => "ALWAYS HARD: every hit at full strength, however you hit",
-            Key::Tc => "SNAP: what recorded hits snap to. SHIFT: the beat's swing",
+            Key::Tc => {
+                "SNAP: shows what recorded hits snap to; again changes it. SHIFT: the beat's swing"
+            }
             Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new, empty one",
             Key::Copy => {
                 "COPY: press a pad to copy the selected pad to it. SHIFT: double the sequence"
             }
-            Key::Click => "METRONOME: a click while you record. SHIFT: tempo, swing and bars",
+            Key::Click => {
+                "METRONOME: a click while you record. SHIFT: tempo, swing, bars and count-in"
+            }
         },
         Control::Pad(_) => {
             if cfg!(target_os = "macos") {

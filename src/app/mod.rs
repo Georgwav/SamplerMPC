@@ -496,8 +496,10 @@ pub struct App {
     browse: os::Browse,
     /// The BPM typed so far, while one is being typed.
     typing_tempo: Option<String>,
-    /// SELECT on the Tempo page steps by tenths of a beat; its push turns this on and off.
-    fine_tempo: bool,
+    /// RECORD from stop clicks one bar first, then records: set on the TEMPO page.
+    count_first: bool,
+    /// When SNAP last showed its value: presses while it shows change it.
+    snap_shown: Option<Instant>,
     /// The scale and repeat speed NOTES and REPEAT come back on with.
     kept_scale: usize,
     kept_repeat: usize,
@@ -654,7 +656,8 @@ impl App {
             record_pass: None,
             browse: os::Browse::default(),
             typing_tempo: None,
-            fine_tempo: false,
+            count_first: false,
+            snap_shown: None,
             kept_scale: 0,
             kept_repeat: KEY_REPEAT,
             part_at: 0,
@@ -1919,6 +1922,10 @@ impl App {
 
     pub fn press(&mut self, key: Key) {
         self.changed = true;
+        // A knob's big value belongs to the page and pads it was turned on: a key closes it.
+        if key != Key::Shift {
+            self.popup = None;
+        }
         match (key, self.shift) {
             (Key::Shift, _) => self.shift = !self.shift,
             (Key::Open(Screen::Pad), true) => {
@@ -1970,22 +1977,23 @@ impl App {
             (Key::Back, _) => self.back(),
             (Key::Undo, shift) => self.undo(!shift),
             (Key::Redo, _) => self.undo(false),
-            // Tapping keeps you on your page: the new tempo is said, and in the corner.
-            (Key::Tap, false) => self.tap(),
+            // TAP TEMPO opens TEMPO as it taps, so the BPM shows and SELECT can set it.
+            (Key::Tap, false) => {
+                if self.os.is_none() && self.screen != Screen::Tempo {
+                    self.screen = Screen::Tempo;
+                    self.row = 0;
+                }
+                self.tap();
+            }
             (Key::Tap, true) => self.match_tempo(),
             (Key::Bank, shift) => self.show_bank(self.bank + if shift { 7 } else { 1 }),
+            // The first press of SNAP only shows it; presses while it shows change it.
             (Key::Tc, false) => {
-                let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
-                let at = (now.unwrap_or(0) + 1) % TIMINGS.len();
-                // The last timing leaves hits as played: snap is off.
-                let words =
-                    |(name, grid): (&'static str, u32)| if grid == 0 { "off" } else { name };
-                let next = words(TIMINGS[(at + 1) % TIMINGS.len()]);
-                self.grid = TIMINGS[at].1;
-                self.say(format!(
-                    "Snap: {} (press again: {next})",
-                    words(TIMINGS[at])
-                ));
+                if self.snap_showing() {
+                    let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
+                    self.grid = TIMINGS[(now.unwrap_or(0) + 1) % TIMINGS.len()].1;
+                }
+                self.show_snap();
             }
             (Key::Tc, true) => {
                 let now = self.sequence().swing;
@@ -2262,6 +2270,8 @@ impl App {
         self.record_pass = None;
         match self.recording {
             Recording::On => self.start_pass(),
+            // Count-in on (TEMPO page): one bar of clicks, then it records.
+            Recording::Armed if self.count_first => return self.count_in(),
             // Before anything is lost, it says what a take does to the pads played.
             Recording::Armed => {
                 self.say("Pads you play replace their old hits. OVERDUB keeps them")
@@ -2295,6 +2305,9 @@ impl App {
             }
             self.send_pattern();
             self.say("Overdub: pads add to the beat. OVERDUB again: off");
+        } else if self.count_first {
+            self.recording = Recording::Armed;
+            self.count_in();
         } else {
             self.recording = Recording::Armed;
             self.send_pattern();
@@ -2346,6 +2359,8 @@ impl App {
         let wait =
             Duration::from_secs_f64((every * u64::from(beats)) as f64 / f64::from(self.rate));
         self.song = false;
+        // The count itself shows on the hint line, so nothing said earlier covers it.
+        self.message = None;
         if self.overdub {
             // An overdub has no end: the pass only marks the count-in.
             self.recording = Recording::Off;
@@ -2576,7 +2591,7 @@ impl App {
         }
         let gaps = self.taps.len() - 1;
         if gaps < 2 {
-            self.say("Keep tapping the beat");
+            self.say("Keep tapping the beat, or turn SELECT");
             return;
         }
         let beat = (now - self.taps[0]).as_secs_f64() / gaps as f64;
@@ -2588,6 +2603,44 @@ impl App {
                 bpm_words(self.sequence().tempo)
             ));
         }
+    }
+
+    /// Says what SNAP is set to, and what pressing it again or pushing SELECT does.
+    fn show_snap(&mut self) {
+        // The last timing leaves hits as played: snap is off.
+        let words = |grid: u32| {
+            TIMINGS
+                .iter()
+                .find(|(_, one)| *one == grid && grid > 0)
+                .map_or("off", |(name, _)| *name)
+        };
+        let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
+        let next = TIMINGS[(now.unwrap_or(0) + 1) % TIMINGS.len()].1;
+        let (track, pad) = (self.selection.track, self.selection.pad);
+        let has_hits = self.sequence().tracks[track]
+            .events
+            .iter()
+            .any(|event| usize::from(event.pad) == pad);
+        let fix = if self.grid > 0 && has_hits {
+            format!(". Push SELECT: snap {}'s hits", self.pad_name())
+        } else {
+            String::new()
+        };
+        self.say(format!(
+            "Snap {}. SNAP again: {}{fix}",
+            words(self.grid),
+            words(next)
+        ));
+        self.snap_shown = self.message.as_ref().map(|(_, since)| *since);
+    }
+
+    /// SNAP's value is on the screen, and nothing has been said since.
+    pub(super) fn snap_showing(&self) -> bool {
+        self.snap_shown.is_some_and(|shown| {
+            self.message
+                .as_ref()
+                .is_some_and(|(_, since)| *since == shown)
+        })
     }
 
     /// Fits the selected sound to the sequence's tempo.
@@ -3154,15 +3207,21 @@ mod light_tests {
     }
 
     #[test]
-    fn snap_says_what_the_next_press_gives() {
+    fn snap_shows_first_then_says_what_the_next_press_gives() {
         let mut app = app();
         app.grid = TIMINGS[1].1;
         app.press(Key::Tc);
-        assert_eq!(app.page().hint, "Snap: 1/16 triplet (press again: 1/32)");
+        assert_eq!(app.grid, TIMINGS[1].1, "the first press only shows it");
+        assert_eq!(app.page().hint, "Snap 1/16. SNAP again: 1/16 triplet");
         app.press(Key::Tc);
-        assert_eq!(app.page().hint, "Snap: 1/32 (press again: off)");
+        assert_eq!(app.page().hint, "Snap 1/16 triplet. SNAP again: 1/32");
         app.press(Key::Tc);
-        assert_eq!(app.page().hint, "Snap: off (press again: 1/8)");
+        app.press(Key::Tc);
+        assert_eq!(app.page().hint, "Snap off. SNAP again: 1/8");
+        // Once something else is said, the next press shows it again first.
+        app.say("Something else");
+        app.press(Key::Tc);
+        assert_eq!(app.grid, 0);
     }
 
     #[test]
@@ -3198,15 +3257,12 @@ mod light_tests {
         app.turn_select(-1);
         assert!((app.sequence().tempo - (tempo.floor() + 1.9)).abs() < 0.01);
         assert!(!app.page().hint.contains("arrows"));
-        // Pushing SELECT makes its turns tenths, and pushing again whole beats.
+        // Pushing SELECT never makes its turns tenths: it sets the count-in.
         app.shift = false;
         app.push_select();
-        assert!(app.page().hint.contains("tenths"));
+        assert!(app.page().hint.starts_with("Count-in 1 bar"));
         app.turn_select(1);
         assert!((app.sequence().tempo - (tempo.floor() + 2.0)).abs() < 0.01);
-        app.push_select();
-        app.turn_select(1);
-        assert!((app.sequence().tempo - (tempo.floor() + 3.0)).abs() < 0.01);
     }
 }
 

@@ -22,6 +22,8 @@ pub const ROWS: usize = 4;
 const ZOOM: [f32; 4] = [WIDTH - EDGE - 72.0, 18.0, 72.0, 72.0];
 /// Where the title's zone ends and the note's begins.
 const NOTE_FROM: f32 = WIDTH * 0.6;
+/// The most room the note on the right takes.
+const NOTE_ROOM: f32 = 400.0;
 /// The hint line's baseline.
 const HINT: f32 = 430.0;
 /// Where the three values start, down to the bottom.
@@ -540,7 +542,8 @@ fn paint(page: &Page) -> Canvas {
     header(&mut canvas, page, &inks, hover);
     if let Some((what, leave)) = &page.banner {
         let (_, taken) = right_block(page);
-        banner(&mut canvas, &page.title, what, leave, taken, &inks);
+        let back = shows_back(page);
+        banner(&mut canvas, &page.title, what, leave, back, taken, &inks);
     }
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
     match &page.popup {
@@ -550,6 +553,10 @@ fn paint(page: &Page) -> Canvas {
     hint_line(&mut canvas, page, &inks, hover == Some(Spot::Hint));
     let column = (WIDTH - EDGE * 2.0) / 3.0;
     for (index, dial) in page.dials.iter().enumerate() {
+        // A knob with no name does nothing on this page: no line to drag, nothing to read.
+        if dial.name.is_empty() && dial.value.is_empty() {
+            continue;
+        }
         let x = EDGE + column * index as f32;
         let room = column - 34.0;
         let over = matches!(hover, Some(Spot::Dial(at, _)) if at == index);
@@ -606,13 +613,23 @@ fn paint(page: &Page) -> Canvas {
     canvas
 }
 
+/// The size the note on the right (sequence, pad, tempo) is written at. A longer one is written
+/// smaller, so the pad and the tempo are always whole: the title's side gives way, never this.
+fn note_size(note: &str) -> f32 {
+    let mut size = 56.0 * (NOTE_ROOM / measure(&DOTS, note, 56.0)).min(1.0);
+    // The sum of the letters can land a hair over the room it was scaled to.
+    while measure(&DOTS, note, size) > NOTE_ROOM {
+        size *= 0.995;
+    }
+    size
+}
+
 /// The title in dot type with what it is about after it; the transport and tempo on the right.
 /// The note's size, and where the play counter and its mark start, from the right.
 fn right_block(page: &Page) -> (f32, f32) {
     let right = ZOOM[0] - 24.0;
-    // A longer note, with the sequence in front, is written smaller so none of it is cut.
-    let size = 56.0 * (400.0 / measure(&DOTS, &page.note, 56.0)).min(1.0);
-    let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
+    let size = note_size(&page.note);
+    let mut x = right - measure(&DOTS, &page.note, size) - 48.0;
     if let Some(position) = &page.transport.position {
         x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
     }
@@ -622,6 +639,16 @@ fn right_block(page: &Page) -> (f32, f32) {
         x - 32.0
     };
     (size, left)
+}
+
+/// Whether the "<" is on the screen, so a click on the title goes back: every page but HOME
+/// has it, and so does a banner whose words name it (a take or a waiting sound at HOME).
+pub fn shows_back(page: &Page) -> bool {
+    page.back
+        || page
+            .banner
+            .as_ref()
+            .is_some_and(|(_, leave)| leave.contains('<'))
 }
 
 fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
@@ -678,10 +705,11 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
     }
     let right = ZOOM[0] - 24.0;
     let ink = if page.note_lit { inks.accent } else { inks.ink };
-    canvas.write(&DOTS, &page.note, (right, 74.0), size, ink, 1.0, 400.0);
-    let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
+    canvas.write(&DOTS, &page.note, (right, 74.0), size, ink, 1.0, NOTE_ROOM);
+    let mut x = right - measure(&DOTS, &page.note, size) - 48.0;
     if let Some(position) = &page.transport.position {
-        canvas.write(&DOTS, position, (x, 74.0), 56.0, inks.ink, 1.0, 160.0);
+        let size = fitting(&DOTS, position, 56.0, 160.0);
+        canvas.write(&DOTS, position, (x, 74.0), size, inks.ink, 1.0, 160.0);
         x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
     }
     let (cx, cy) = (x - 14.0, 54.0);
@@ -704,7 +732,18 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
 /// to leave it under that, light on the accent colour.
 /// A pad mode, over the title zone. It starts with the page's title, so the page it covers is
 /// still named: "STEPS · MUTE".
-fn banner(canvas: &mut Canvas, title: &str, what: &str, leave: &str, taken: f32, inks: &Inks) {
+///
+/// The "<" stays at its left edge wherever the header shows it: it is the only way back the
+/// device has, and the banner's words may name it.
+fn banner(
+    canvas: &mut Canvas,
+    title: &str,
+    what: &str,
+    leave: &str,
+    back: bool,
+    taken: f32,
+    inks: &Inks,
+) {
     let on = rgb(design::color(&format!(
         "os.{}.onAccent",
         if inks.light { "light" } else { "dark" }
@@ -713,19 +752,26 @@ fn banner(canvas: &mut Canvas, title: &str, what: &str, leave: &str, taken: f32,
     let (x, wide) = (EDGE - 18.0, (NOTE_FROM - EDGE).min(taken - 12.0 - EDGE));
     canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
     let room = wide - 36.0;
+    // Beside the mode's name only: the line under it keeps the whole width for its words.
+    let mut from = EDGE;
+    if back {
+        canvas.chevron((EDGE + 12.0, 38.0), 13.0, on);
+        from += 42.0;
+    }
+    let top = room - (from - EDGE);
     let (title, what) = (title.to_uppercase(), what.to_uppercase());
     let both = format!("{title} · {what}");
     // Only when both fit: the mode itself must never be cut short.
     let what = if title.is_empty()
         || what.starts_with(&title)
-        || measure(&DOTS, &both, 44.0 * 2.0 / 3.0) > room
+        || measure(&DOTS, &both, 44.0 * 2.0 / 3.0) > top
     {
         what
     } else {
         both
     };
-    let size = fitting(&DOTS, &what, 44.0, room);
-    canvas.write(&DOTS, &what, (EDGE, 52.0), size, on, 0.0, room);
+    let size = fitting(&DOTS, &what, 44.0, top);
+    canvas.write(&DOTS, &what, (from, 52.0), size, on, 0.0, top);
     let size = fitting(&TEXT, leave, 28.0, room);
     canvas.text(leave, (EDGE, 88.0), size, on, 0.0, room);
 }
@@ -1377,6 +1423,31 @@ mod tests {
     }
 
     #[test]
+    fn the_pad_and_tempo_on_the_right_are_never_cut() {
+        let mut page = page(Body::Words {
+            big: String::new(),
+            small: String::new(),
+        });
+        page.title = "SONG".into();
+        page.subject = "plays 1 2 1 2 3 3 4 1 2 1 2 3 3 4".into();
+        let positions = [None, Some("1.1"), Some("12.4"), Some("128.4")];
+        for sequence in 1..=64 {
+            for tempo in ["90", "90.5", "123", "174.3", "300"] {
+                for position in positions {
+                    let note = format!("SEQ {sequence} · A01 · {tempo} BPM");
+                    page.note = note.clone();
+                    page.transport.position = position.map(str::to_owned);
+                    let cut = cut_words(&page);
+                    assert!(!cut.contains(&note), "{note} is cut: {cut:?}");
+                    if let Some(position) = position {
+                        assert!(!cut.iter().any(|words| words == position), "{position}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_click_lands_on_the_row_it_shows() {
         let rows = (0..10)
             .map(|row| (row.to_string(), String::new()))
@@ -1449,6 +1520,34 @@ mod tests {
             marked[index..index + 3],
             [accent.red(), accent.green(), accent.blue()]
         );
+    }
+
+    #[test]
+    fn a_banner_keeps_the_way_back_in_sight() {
+        let mut shown = page(Body::Words {
+            big: String::new(),
+            small: String::new(),
+        });
+        shown.banner = Some(("Solo".into(), "SHIFT + MUTE again: off".into()));
+        let on = rgb(design::color("os.dark.onAccent")).to_color_u8();
+        // The point of the "<", at the banner's left edge.
+        let at = ((38 * SIZE.0 + (EDGE as u32 + 6)) * 4) as usize;
+        let with = draw(&shown);
+        assert_eq!(with[at..at + 3], [on.red(), on.green(), on.blue()]);
+        // HOME has no "<", so its banner has none either, unless its words name it.
+        shown.back = false;
+        assert!(!shows_back(&shown));
+        let accent = inks(false).accent.to_color_u8();
+        assert_eq!(
+            draw(&shown)[at..at + 3],
+            [accent.red(), accent.green(), accent.blue()]
+        );
+        shown.banner = Some(("Press a pad: Kick".into(), "<: cancel".into()));
+        assert!(shows_back(&shown));
+        assert_eq!(draw(&shown), {
+            shown.back = true;
+            draw(&shown)
+        });
     }
 
     #[test]

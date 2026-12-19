@@ -618,7 +618,7 @@ impl App {
     /// The step under SELECT as a note: which, how long, how hard.
     pub(super) fn note_step_dials(&self) -> [Dial; 3] {
         let Some(step) = self.step() else {
-            return ["Note", "Length", "How hard"].map(|name| dial(name, "-", 0.0));
+            return ["Note", "Length", "Strength"].map(|name| dial(name, "-", 0.0));
         };
         let sixteenths = (step.length / (PPQ / 4)).max(1);
         let at = LENGTHS
@@ -637,7 +637,7 @@ impl App {
                 share_of(at, LENGTHS.len()),
             ),
             dial(
-                "How hard",
+                "Strength",
                 step.velocity.to_string(),
                 f64::from(step.velocity) / 127.0,
             ),
@@ -857,7 +857,7 @@ mod tests {
         app.press(Key::Open(Screen::Steps));
         app.push_select();
         let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
-        assert_eq!(names, ["Note", "Length", "How hard"]);
+        assert_eq!(names, ["Note", "Length", "Strength"]);
         app.set_dial(0, (7.0 + 24.0) / 48.0);
         app.set_dial(1, 1.0);
         let step = *app.step().unwrap();

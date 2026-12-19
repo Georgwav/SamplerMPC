@@ -1017,7 +1017,7 @@ impl App {
             Screen::Steps => match self.step() {
                 Some(step) => [
                     dial(
-                        "How hard",
+                        "Strength",
                         step.velocity.to_string(),
                         f64::from(step.velocity) / 127.0,
                     ),
@@ -1027,12 +1027,12 @@ impl App {
                         f64::from(step.chance) / 100.0,
                     ),
                     dial(
-                        "Repeats",
+                        "Roll",
                         format!("{}x", step.ratchet),
                         share_of(usize::from(step.ratchet) - 1, 8),
                     ),
                 ],
-                None => ["How hard", "Chance", "Repeats"].map(|name| dial(name, "-", 0.0)),
+                None => ["Strength", "Chance", "Roll"].map(|name| dial(name, "-", 0.0)),
             },
             Screen::Mix => [
                 dial("Pad level", percent(pad.level), pad.level.into()),
@@ -1435,7 +1435,7 @@ impl App {
             "Group" => 8.0,
             "Warp" | "Click" | "What" | "Files" => 1.0,
             "Times" => 7.0,
-            "Repeats" if self.screen == Screen::Steps => 7.0,
+            "Roll" => 7.0,
             "In song" => 16.0,
             "Tempo" => 200.0,
             "Swing" => 25.0,
@@ -1453,7 +1453,7 @@ impl App {
             | "Sound gain" => 0.5,
             "Tempo" => 0.4,
             "Pad level" => 0.9,
-            "How hard" => 100.0 / 127.0,
+            "Strength" => 100.0 / 127.0,
             "Chance" | "End" => 1.0,
             "Bars" => share_of(1, BAR_CHOICES),
             "Fade in" | "Fade out" => 0.06,

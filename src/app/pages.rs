@@ -1170,19 +1170,16 @@ impl App {
                 ]
             }
             // On SOUNDS the knobs change how the sound SELECT is on is heard, and it goes onto
-            // a pad that way. The pad selected is not touched, so they are named for the
-            // preview, not for the pad as on the main page. The third knob has no job here: no
+            // a pad that way. The pad selected is not touched, so they are named for what is
+            // heard, not for the pad as on the main page (short: a longer name is cut beside
+            // "0.25x"). The third knob has no job here: no
             // name, and no dial drawn.
             Screen::Sounds => {
                 let (semitones, speed) = self.pending.hear;
                 [
+                    dial("Hear speed", times_words(speed), (speed.log2() + 2.0) / 4.0),
                     dial(
-                        "Preview speed",
-                        times_words(speed),
-                        (speed.log2() + 2.0) / 4.0,
-                    ),
-                    dial(
-                        "Preview pitch",
+                        "Hear pitch",
                         format!("{semitones:+}"),
                         (f64::from(semitones) + 24.0) / 48.0,
                     ),
@@ -1651,7 +1648,7 @@ impl App {
             // sound is trimmed by ear, not in jumps.
             "Start" | "End" if self.screen == Screen::Chop => 200.0,
             name if let Some(steps) = self.dial_steps(name) => steps,
-            "Pitch" | "Preview pitch" => 48.0,
+            "Pitch" | "Hear pitch" => 48.0,
             "Parts" => PARTS.len() as f64 - 1.0,
             "Time" => 2.0,
             "Bars" => (BAR_CHOICES - 1) as f64,
@@ -1676,8 +1673,8 @@ impl App {
     pub fn reset_dial(&mut self, index: usize) {
         let share = match self.dials()[index].name {
             "Start" if self.screen == Screen::Sample => 1.0 / 3.0,
-            "Sound speed" | "Pitch" | "Preview speed" | "Preview pitch" | "Pan" | "Filter"
-            | "Tilt" | "Fine" | "Gain" | "Sound gain" => 0.5,
+            "Sound speed" | "Pitch" | "Hear speed" | "Hear pitch" | "Pan" | "Filter" | "Tilt"
+            | "Fine" | "Gain" | "Sound gain" => 0.5,
             "Tempo" => 0.4,
             "Pad level" => 0.9,
             "Strength" => 100.0 / 127.0,

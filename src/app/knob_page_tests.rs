@@ -20,15 +20,15 @@ fn names(app: &mut App) -> [&'static str; 3] {
 }
 
 #[test]
-fn sounds_names_its_knobs_for_the_preview_and_rests_the_third() {
+fn sounds_names_its_knobs_for_what_is_heard_and_rests_the_third() {
     let mut app = app();
     app.press(Key::Open(Screen::Sounds));
     app.turn_select(1);
-    assert_eq!(names(&mut app), ["Preview speed", "Preview pitch", ""]);
+    assert_eq!(names(&mut app), ["Hear speed", "Hear pitch", ""]);
     assert_eq!(app.page().dials[2].value, "", "no dial is drawn for it");
     app.set_dial(0, 0.8);
     let popup = app.page().popup.expect("the turned knob shows big");
-    assert_eq!(popup.name, "Preview speed");
+    assert_eq!(popup.name, "Hear speed");
     // The third knob has no job here: it says nothing, and changes nothing.
     let pad = app.pad().cloned();
     app.set_dial(2, 0.4);

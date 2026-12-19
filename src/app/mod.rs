@@ -56,6 +56,7 @@ const MOST_UNDO: usize = 200;
 /// Edits made by a press, not a turn: never joined with the one before.
 const STEPWISE: &[&str] = &[
     "add",
+    "add sounds",
     "chop",
     "clear row",
     "copy",
@@ -462,6 +463,10 @@ pub struct App {
     /// Files of a drop of many: how many are in, how many could not be read, how many in all.
     adding: (usize, usize),
     adding_failed: usize,
+    /// The files of a drop of many that are in, kept until the last so they come in together.
+    arrived: Vec<worker::Added>,
+    /// The folder dropped, when it was one: the name a kit from it is called by.
+    kit_name: Option<String>,
     row: usize,
     shift: bool,
     /// Held on the keyboard, so it stays on until it is let go.
@@ -712,6 +717,8 @@ impl App {
             save_failed: false,
             adding: (0, 0),
             adding_failed: 0,
+            arrived: Vec::new(),
+            kit_name: None,
             row: 0,
             shift: false,
             shift_held: false,
@@ -844,6 +851,11 @@ impl App {
 
     pub fn sequence(&self) -> &Sequence {
         &self.project.sequences[self.selection.sequence]
+    }
+
+    /// The bank the pads show, 0 for A.
+    pub fn bank(&self) -> usize {
+        self.bank
     }
 
     fn pads(&self) -> &[Pad] {
@@ -1085,6 +1097,15 @@ impl App {
 
     /// UNDO, or REDO when not `back`: it says what it took back, and where.
     pub fn undo(&mut self, back: bool) {
+        // While something waits for a pad, UNDO first stops the wait and takes nothing back.
+        // A sound just brought in is what came last: UNDO takes it back, as it always did.
+        if back
+            && let Some(placing) = &self.placing
+            && self.fresh_for(placing).is_none()
+        {
+            self.cancel_placing();
+            return;
+        }
         let old_pads = self.pads().to_vec();
         let old_sequences = self.project.sequences.clone();
         line_up(&self.past, &mut self.past_what);
@@ -1183,6 +1204,13 @@ impl App {
             .flatten()
             .unwrap_or_else(|| undo_words(what).into());
         self.say(format!("{done}: {words}{place}"));
+        // A sound undone while it waited for its pad waits no more.
+        if let Some(placing::Placing::Sound(id)) = self.placing
+            && !self.project.sounds.contains_key(&id)
+        {
+            self.placing = None;
+            self.pending.fresh = None;
+        }
     }
 
     /// UNDO's words for one step put on or taken off: whose, which, and how it is now.
@@ -1473,6 +1501,7 @@ impl App {
             }
             self.sync();
         }
+        self.follow_audition();
         self.follow_split();
         self.follow_take();
         self.follow_moves();
@@ -1584,9 +1613,8 @@ impl App {
                     let name = self
                         .pads()
                         .get(index)
-                        .and_then(|one| one.layers.first())
-                        .and_then(|layer| self.project.sounds.get(&layer.sound))
-                        .map_or_else(|| format!("Pad {}", index + 1), |sound| sound.name.clone());
+                        .and_then(|one| self.project.pad_name(one))
+                        .unwrap_or_else(|| format!("Pad {}", index + 1));
                     self.say(format!("{name}'s old hits make way. UNDO brings them back"));
                 }
                 let track = &mut self.project.sequences[self.selection.sequence].tracks
@@ -1726,8 +1754,8 @@ impl App {
         self.add_files(vec![path]);
     }
 
-    /// Brings in files and whole folders. One file goes straight onto a pad; many only into
-    /// Sounds, so a sample pack never fills the pads.
+    /// Brings in files and whole folders. One file waits for its pad; up to sixteen go on empty
+    /// pads as a kit; more only into Sounds, so a sample pack never fills the pads.
     pub fn add_files(&mut self, paths: Vec<PathBuf>) {
         let name = |path: &PathBuf| {
             path.file_name()
@@ -1760,6 +1788,15 @@ impl App {
         if to == Goes::Pad {
             self.say(format!("Adding {}", name(&found[0])));
         } else {
+            if self.adding.1 == 0 {
+                self.kit_name = match paths.as_slice() {
+                    [folder] if folder.is_dir() => Some(name(folder)),
+                    _ => None,
+                };
+            } else {
+                // A second drop while the first comes in: they come in together, unnamed.
+                self.kit_name = None;
+            }
             self.adding.1 += found.len();
             self.say(format!("Adding {} sounds", self.adding.1 - self.adding.0));
         }
@@ -1831,16 +1868,12 @@ impl App {
         let index = self.bank * PADS_PER_BANK + pad;
         self.changed = true;
         match self.pad_role() {
-            PadRole::Place => {
-                if let Some(placing) = self.placing.take() {
-                    self.put(placing, index);
-                    self.back_from_placing();
-                }
-            }
-            // SOUNDS: the pad pressed takes the sound turned to, in place of what was there.
-            // The pad that plays only that sound already just plays.
+            PadRole::Place => self.place_on(index),
+            // SOUNDS: the pad pressed takes the sound turned to, in place of what was there, and
+            // plays it. The pad that plays only that sound already just plays.
             PadRole::Put(id) if !self.plays_only(index, id) => {
                 self.put(placing::Placing::Sound(id), index);
+                self.hear_placed(index);
             }
             PadRole::Bring(at) => self.bring_in_to(at, index),
             PadRole::Part => self.hear_part_pad(pad),
@@ -2285,23 +2318,96 @@ impl App {
             ));
         } else {
             self.select(bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK);
-            let from = bank * PADS_PER_BANK;
-            let used = (self.pads().iter().skip(from).take(PADS_PER_BANK))
-                .filter(|pad| !pad.layers.is_empty())
-                .count();
-            let letter = char::from(b'A' + bank as u8);
-            let what = match used {
-                0 => format!("Bank {letter}: empty"),
-                1 => format!("Bank {letter}: 1 sound"),
-                _ => format!("Bank {letter}: {used} sounds"),
-            };
-            // On STEPS the steps change pad with the bank: it says whose they are now.
             if self.screen == Screen::Steps {
-                self.say(format!("{what}. Steps now for {}", self.pad_name()));
+                // On STEPS the steps change pad with the bank: it says whose they are now.
+                self.say(format!(
+                    "{}. Steps now for {}",
+                    self.bank_words(bank),
+                    self.pad_name()
+                ));
             } else {
-                self.say(what);
+                self.say(self.bank_words(bank));
             }
         }
+    }
+
+    /// The bank BANK goes to, or SHIFT + BANK when `back`: the banks with sounds, and one empty
+    /// bank after the last of them so there is always room for more, around and around. While a
+    /// sound waits for its pad, any bank.
+    pub(super) fn next_bank(&self, back: bool) -> usize {
+        let step = if back { 7 } else { 1 };
+        if self.placing.is_some() {
+            return (self.bank + step) % 8;
+        }
+        let pads = self.pads();
+        let used = |bank: usize| {
+            (pads.iter().skip(bank * PADS_PER_BANK).take(PADS_PER_BANK))
+                .any(|pad| !pad.layers.is_empty())
+        };
+        let room = (0..8)
+            .rev()
+            .find(|&bank| used(bank))
+            .map_or(0, |last| (last + 1).min(7));
+        let shown = |bank: usize| used(bank) || bank == room;
+        (1..=8)
+            .map(|turn| (self.bank + step * turn) % 8)
+            .find(|&bank| shown(bank))
+            .unwrap_or(self.bank)
+    }
+
+    /// What a bank holds, short, for the hint line: "Bank B: Soul Loop 90bpm 1-8, Kick on 9", or
+    /// "Bank D is empty".
+    fn bank_words(&self, bank: usize) -> String {
+        let letter = char::from(b'A' + bank as u8);
+        let from = bank * PADS_PER_BANK;
+        let pads = self.pads();
+        // Pads in a row with the same sound, as one: chop slices read as one sound.
+        let mut runs: Vec<(SoundId, usize, usize)> = Vec::new();
+        for (at, pad) in pads.iter().enumerate().skip(from).take(PADS_PER_BANK) {
+            let Some(layer) = pad.layers.first() else {
+                continue;
+            };
+            let number = at - from + 1;
+            match runs.last_mut() {
+                Some((sound, _, last)) if *sound == layer.sound && *last + 1 == number => {
+                    *last = number;
+                }
+                _ => runs.push((layer.sound, number, number)),
+            }
+        }
+        if runs.is_empty() {
+            return format!("Bank {letter} is empty");
+        }
+        let named: Vec<String> = runs
+            .iter()
+            .map(|&(sound, first, last)| {
+                let name = self
+                    .project
+                    .sounds
+                    .get(&sound)
+                    .map_or("Sound", |sound| sound.name.as_str());
+                if first == last {
+                    format!("{name} on {first}")
+                } else {
+                    format!("{name} {first}-{last}")
+                }
+            })
+            .collect();
+        let used: usize = runs.iter().map(|(_, first, last)| last - first + 1).sum();
+        let sounds = if used == 1 {
+            "1 sound".to_owned()
+        } else {
+            format!("{used} sounds")
+        };
+        // As many names as the hint line holds whole.
+        (1..=named.len())
+            .rev()
+            .map(|shown| {
+                let more = if shown < named.len() { " …" } else { "" };
+                format!("Bank {letter}: {}{more}", named[..shown].join(", "))
+            })
+            .find(|words| crate::screen::fits_said(words))
+            .unwrap_or_else(|| format!("Bank {letter}: {sounds}"))
     }
 
     /// Sixteenths in one bar: the pads show one bar at a time.
@@ -2491,6 +2597,11 @@ impl App {
             self.clear_asked = None;
             self.copy_offer = None;
         }
+        // A page key moves on: what was said before it is old news, so the page shows its own
+        // hint, unless the key itself has something to say.
+        if matches!(key, Key::Open(_)) && !self.shift {
+            self.message = None;
+        }
         // A pad copy belongs to the page it was asked on: a page key lets it go, and a step
         // held on STEPS is not held on the next page.
         let left_copy = self.copy && matches!(key, Key::Open(_));
@@ -2514,6 +2625,13 @@ impl App {
                 placing::Takes::Erase
             });
             left_pick = self.message.as_ref().map(|(words, _)| words.clone());
+        }
+        if let Key::Open(screen) = key
+            && !self.shift
+            && self.placing.is_some()
+            && self.page_key_while_placing(screen)
+        {
+            return;
         }
         match (key, self.shift) {
             (Key::Shift, _) => self.shift = !self.shift,
@@ -2579,7 +2697,10 @@ impl App {
                     self.mode_off(placing::Takes::Fx);
                 }
                 // A new page starts with its own hint: what was said on the last one is done.
-                self.message = None;
+                // Without SHIFT that happened before a sound waiting for a pad had its say.
+                if shift {
+                    self.message = None;
+                }
                 let screen = match screen {
                     Screen::Mix if shift => Screen::Master,
                     screen => screen,
@@ -2625,7 +2746,7 @@ impl App {
                 self.tap();
             }
             (Key::Tap, true) => self.match_tempo(),
-            (Key::Bank, shift) => self.show_bank(self.bank + if shift { 7 } else { 1 }),
+            (Key::Bank, shift) => self.show_bank(self.next_bank(shift)),
             // The first press of SNAP only shows it; presses while it shows change it.
             (Key::Tc, false) => {
                 let shown = self.snap_showing();
@@ -3868,10 +3989,13 @@ impl App {
         let selected = index == self.selection.pad;
         // While a key changes what a press on a pad does, the pads show it in that key's colour.
         match role {
-            // The empty pads blink: a press puts it there. Pads in use stay faintly lit.
+            // Only the empty pads light, blinking: a press puts it there. On a bank with none,
+            // the pads in use glow faintly: a press replaces what is there.
             PadRole::Place => {
                 return if empty {
                     (3, if blink() { 0.9 } else { 0.2 })
+                } else if self.empty_on_bank() {
+                    (found.color, 0.0)
                 } else {
                     (found.color, 0.1)
                 };
@@ -4033,6 +4157,7 @@ fn line_up(stack: &[Project], what: &mut Vec<&'static str>) {
 fn undo_words(what: &'static str) -> &'static str {
     match what {
         "add" => "sound added",
+        "add sounds" => "sounds added",
         "remove" => "sound removed",
         "put" => "sound put on a pad",
         "sequence" => "new sequence",
@@ -4051,6 +4176,7 @@ fn undo_words(what: &'static str) -> &'static str {
         "song" => "song order",
         "song repeats" => "song repeats",
         "moves" => "knob moves",
+        "loop tempo" => "the beat's tempo, set by the loop",
         "meter" => "beats per bar",
         other => other,
     }
@@ -4070,6 +4196,7 @@ fn fresh(folder: &Path) -> Project {
         .into_owned();
     let mut project = Project::new(name);
     let _ = std::fs::create_dir_all(folder.join("audio"));
+    let mut ids = Vec::new();
     for (index, made) in kit::starter().into_iter().enumerate() {
         let file = format!("audio/{}.wav", made.name);
         if files::write(&folder.join(&file), &made.audio, kit::RATE).is_err() {
@@ -4084,6 +4211,7 @@ fn fresh(folder: &Path) -> Project {
             key: None,
             origin: Origin::Kit,
         });
+        ids.push(id);
         let layer = library::first_layer(id, &project.sounds[&id]);
         let selection = Selection {
             pad: index,
@@ -4094,6 +4222,9 @@ fn fresh(folder: &Path) -> Project {
             pad.choke = made.choke;
             pad.color = made.color;
         }
+    }
+    if let (Some(&first), Some(&last)) = (ids.first(), ids.last()) {
+        project.came_together(first, last);
     }
     let _ = store::save(folder, &project);
     project
@@ -4534,7 +4665,7 @@ mod light_tests {
             panic!("an empty bank says so");
         };
         assert_eq!(big, "Bank B is empty");
-        assert!(small.contains("on to C") && small.contains("back to A"));
+        assert_eq!(small, "BANK goes back to A", "only bank A has sounds");
         app.press(Key::Fx);
         assert_eq!(app.page().title, "FX PADS");
     }

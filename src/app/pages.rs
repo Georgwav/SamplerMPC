@@ -43,6 +43,8 @@ pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
 
 /// The rows at the top of BEAT, always in the same place: save, a new beat, export.
 const BEAT_HEAD: usize = 3;
+/// SONG's rows between the sequences and the parts: a new sequence and a copy.
+const SONG_MAKE: usize = 2;
 /// The row of BEAT that opens EXPORT, where BACK from EXPORT lands.
 pub(super) const BEAT_EXPORT_ROW: usize = 2;
 
@@ -2007,7 +2009,7 @@ impl App {
 
     /// The row of the SONG page a part is on, under the rows that add a sequence.
     fn part_row(&self, at: usize) -> usize {
-        self.project.sequences.len() + at
+        self.project.sequences.len() + SONG_MAKE + at
     }
 
     /// The row of the SONG page that adds a sequence: one each, on top, always in place.
@@ -2021,12 +2023,12 @@ impl App {
         let parts = self.project.song.len();
         match self.row {
             row if row < sequences => SongRow::Sequence(row),
-            row if row < sequences + parts => SongRow::Part(row - sequences),
-            row => match row - sequences - parts {
-                0 => SongRow::New,
-                1 => SongRow::Copy,
-                _ => SongRow::Beat,
-            },
+            row if row == sequences => SongRow::New,
+            row if row == sequences + 1 => SongRow::Copy,
+            row if row < sequences + SONG_MAKE + parts => {
+                SongRow::Part(row - sequences - SONG_MAKE)
+            }
+            _ => SongRow::Beat,
         }
     }
 
@@ -2060,8 +2062,8 @@ impl App {
     }
 
     /// The SONG page's rows, and its hint for the row SELECT is on. A row for each sequence
-    /// that adds it at the end, on top where they never move; the song's parts in the order
-    /// they play; then making a sequence, and the beat.
+    /// that adds it at the end, on top; then making a sequence; then the song's parts in
+    /// the order they play, so adding one never moves a row above; the beat is last.
     fn song_page(&self) -> (Vec<(String, String)>, String) {
         let shown = self.sequence().name.clone();
         let mut rows: Vec<(String, String)> = (self.project.sequences.iter())
@@ -2077,6 +2079,8 @@ impl App {
         let playing = (self.song && self.playing())
             .then(|| crate::project::pattern::song_part(&self.project, self.rate, self.position()))
             .flatten();
+        rows.push(("Make a new, empty sequence".into(), String::new()));
+        rows.push((format!("Make a copy of {shown}"), String::new()));
         rows.extend(self.project.song.iter().enumerate().map(|(at, step)| {
             let name = self
                 .sequence_place(step.sequence)
@@ -2092,8 +2096,6 @@ impl App {
                 },
             )
         }));
-        rows.push(("Make a new, empty sequence".into(), String::new()));
-        rows.push((format!("Make a copy of {shown}"), String::new()));
         rows.push(("Beat".into(), "save, new, open, export".into()));
         let next = format!("Sequence {}", self.project.sequences.len() + 1);
         let hint = match self.song_row() {

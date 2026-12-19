@@ -3188,6 +3188,7 @@ impl App {
                 | PadRole::Clear
                 | PadRole::EraseStep
                 | PadRole::Erase
+                | PadRole::Fx
         );
         if self.take.is_some() {
             // A take is a mode too: BACK ends it, what was heard then waits for its pad.
@@ -3957,6 +3958,16 @@ mod light_tests {
         assert_ne!(app.folder, was, "a new beat, in its own folder");
         assert_eq!(app.screen, Screen::Home);
         let _ = std::fs::remove_dir_all(&app.folder);
+    }
+
+    #[test]
+    fn back_leaves_fx_pads_like_every_other_pad_mode() {
+        let mut app = app();
+        app.press(Key::Fx);
+        assert!(app.xy);
+        app.press(Key::Back);
+        assert!(!app.xy);
+        assert_eq!(app.page().hint, "The pads play again");
     }
 
     #[test]

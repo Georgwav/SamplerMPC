@@ -248,6 +248,7 @@ impl App {
         let hear = self.pending.hear;
         let shaped = self.screen == Screen::Sounds && hear != (0, 1.0);
         let selection = self.selection;
+        self.ready_now = Some(selection.pad);
         if let Some(pad) = selection.pad_mut(&mut self.project)
             && let Some(layer) = pad.layers.first_mut().filter(|one| one.sound == id)
         {
@@ -1203,6 +1204,38 @@ fn part_color(part: Part) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A file dropped from the computer plays on the very next tap of the pad it was put on:
+    /// its clip is made as it lands, not left to the worker.
+    #[test]
+    fn a_dropped_file_plays_on_the_next_tap() {
+        let home = std::env::temp_dir().join(format!("sampler-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: super::super::worker::Wake = Arc::new(|| {});
+        let mut app = App::new(&home, None, 48_000, &wake);
+        let frames = (0..24_000).map(|n| [(n as f32 * 0.05).sin(); 2]).collect();
+        let audio = Arc::new(crate::media::files::Audio {
+            frames,
+            rate: 48_000,
+        });
+        let added = Added {
+            to: Goes::Pad,
+            origin: Origin::File,
+            name: "Hey".into(),
+            file: "hey.wav".into(),
+            audio,
+        };
+        app.added(Goes::Pad, Ok(added));
+        let pad = 20;
+        assert!(app.kit.0[pad].is_none());
+        app.press_pad(pad, 100);
+        assert!(app.pads()[pad].layers.len() == 1, "the press put it there");
+        assert!(app.kit.0[pad].is_some(), "the next tap plays it");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// Brought-in drums are coloured as the kit is, by what their names say.
     #[test]
     fn brought_in_drums_get_the_kits_colours() {

@@ -77,6 +77,9 @@ const STEPWISE: &[&str] = &[
 const REPLACE_WARNING: &str = "Pads you play replace their old hits. OVERDUB keeps them";
 const MESSAGE: Duration = Duration::from_secs(4);
 /// How long the sequence's number stays lit after NEXT SEQ.
+/// Longest sound, in seconds, whose clip is made at once when it is put on a pad: a few
+/// thousandths of a second for a hit, so the very next tap plays it.
+const READY_NOW: usize = 8;
 const FLASH: Duration = Duration::from_millis(900);
 /// How long a knob you let go of stays yours before recorded moves take it back.
 const HOLD: Duration = Duration::from_millis(400);
@@ -396,6 +399,8 @@ pub struct App {
     pub export_choice: os::ExportChoice,
     clips: HashMap<String, Arc<Clip>>,
     asked: HashSet<String>,
+    /// The pad a sound was just put on: its clip is made at once, so the next tap plays it.
+    ready_now: Option<usize>,
     /// What each layer plays until its new version is ready.
     last: HashMap<(usize, usize), Arc<Clip>>,
     outline: Option<Outline>,
@@ -656,6 +661,7 @@ impl App {
             project_sheet: None,
             clips: HashMap::new(),
             asked: HashSet::new(),
+            ready_now: None,
             last: HashMap::new(),
             outline: None,
             preview_ticket: 0,
@@ -1169,7 +1175,16 @@ impl App {
                 if let Some(clip) = self.clips.get(&key) {
                     self.last.insert((index, number), Arc::clone(clip));
                 } else if let Some(audio) = self.audio.get(&layer.sound) {
-                    if self.asked.insert(key.clone()) {
+                    if self.ready_now == Some(index)
+                        && audio.frames.len() <= audio.rate as usize * READY_NOW
+                        && self.asked.insert(key.clone())
+                    {
+                        let clip = self
+                            .worker
+                            .clip_now(&key, audio, layer, &inserts, self.rate);
+                        self.clips.insert(key.clone(), Arc::clone(&clip));
+                        self.last.insert((index, number), clip);
+                    } else if self.asked.insert(key.clone()) {
                         jobs.push(Job::Clip {
                             key: key.clone(),
                             audio: Arc::clone(audio),
@@ -1232,6 +1247,7 @@ impl App {
         }));
         self.clips.retain(|key, _| wanted.contains(key));
         self.asked.retain(|key| wanted.contains(key));
+        self.ready_now = None;
         self.worker.want(wanted);
         jobs.into_iter().for_each(|job| self.worker.send(job));
         self.kit = Arc::new(Kit(kit));

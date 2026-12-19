@@ -124,6 +124,7 @@ impl App {
                 let was = was.and_then(|layer| self.project.sounds.get(&layer.sound));
                 let was = was.map(|sound| sound.name.clone());
                 self.select(at);
+                self.ready_now = Some(at);
                 // On a pad in use only the sound changes: its level, pan, effects and mode
                 // stay, as the touch screen's Replace does.
                 self.edit_pad("put", |old| {

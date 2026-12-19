@@ -209,7 +209,11 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
     let facing = clamp(dot(normal, view), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
     let mirror = studio(in.world, reflect(-view, normal), 0.004) * fresnel * SCREEN_GLASS;
-    return vec4f(screen.rgb * 1.15 * (1.0 - fresnel) + mirror, 0.0);
+    let panel = screen.rgb * 1.15 * (1.0 - fresnel);
+    // Lit pixels shine through the glass a little, as a backlit panel does.
+    let lit = max(panel.r, max(panel.g, panel.b));
+    let light = panel + mirror;
+    return vec4f(light, clamp(lit * SCREEN_GLOW / max(max(light.r, max(light.g, light.b)), 1e-4), 0.0, 1.0));
   }
   if (material.kind == 2.0) {
     if (cut < 0.02) { discard; }

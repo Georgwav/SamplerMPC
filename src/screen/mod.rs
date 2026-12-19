@@ -34,6 +34,8 @@ pub struct Page {
     /// Smaller, after the title: what the page is about, such as the sound.
     pub subject: String,
     pub note: String,
+    /// The note lights up a moment: NEXT SEQ just changed the sequence it names.
+    pub note_lit: bool,
     /// Playing, recording, and where in the sequence, before the note.
     pub transport: Transport,
     pub body: Body,
@@ -60,6 +62,8 @@ pub struct Page {
     /// A mode that changes what the pads do is on: what it is, and how to leave it. Shown in the
     /// accent colour over the title, so nobody plays on in it without knowing.
     pub banner: Option<(String, String)>,
+    /// The value SELECT turns, when it is one of the three knobs' values: framed.
+    pub focus: Option<usize>,
 }
 
 /// What the sequence is doing, shown next to the tempo.
@@ -113,9 +117,11 @@ pub enum Body {
         rows: Vec<(String, String)>,
         at: usize,
     },
-    /// Loudness of each step, 0 for none.
+    /// One bar: loudness of each step, 0 for none, and how many other sounds hit there.
+    /// Laid out like the pads: step 1 bottom left, step 16 top right.
     Steps {
         steps: Vec<f32>,
+        others: Vec<u8>,
         at: usize,
         now: Option<usize>,
     },
@@ -128,6 +134,12 @@ pub enum Body {
         cells: Vec<(String, String)>,
         at: usize,
     },
+    /// The bank's sixteen pads as they sit on the device, pad 1 bottom left: each one's
+    /// number and what is on it, the selected one filled.
+    Pads {
+        names: Vec<String>,
+        at: Option<usize>,
+    },
     /// The live effects on everything, drawn over their knobs: filter, echo, crunch, 0 to 1.
     Effects {
         filter: f32,
@@ -138,6 +150,23 @@ pub enum Body {
         label: String,
         share: f32,
     },
+    /// Words over how loud the input is: SAMPLE before and while it listens. `level` is 0 to
+    /// 1; `mark` is the line a take waits to cross, as a share of the meter.
+    Meter {
+        big: String,
+        small: String,
+        level: f32,
+        mark: Option<f32>,
+    },
+}
+
+/// The quietest the input meter shows, in decibels: it runs from here to 0 dB.
+const METER_FLOOR: f32 = -60.0;
+
+/// A level from 0 to 1 as a share of the meter.
+fn meter_share(level: f32) -> f32 {
+    let db = 20.0 * level.max(1e-6).log10();
+    (1.0 - db / METER_FLOOR).clamp(0.0, 1.0)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +235,8 @@ fn font(bytes: &'static [u8], settings: &[(&[u8; 4], f32)]) -> FontVec {
 
 struct Canvas {
     pixels: Pixmap,
+    /// Words that had to be cut short to fit, as they were meant to read.
+    cut: Vec<String>,
 }
 
 /// Lays premultiplied `ink` over one pixel, `cover` of it.
@@ -423,6 +454,7 @@ impl Canvas {
         };
         let mut words = words.to_owned();
         if wide(&words) > room {
+            self.cut.push(words.clone());
             while !words.is_empty() && wide(&words) + wide("...") > room {
                 words.pop();
             }
@@ -463,6 +495,21 @@ impl Canvas {
     }
 }
 
+/// A hint is read whole on the hint line, not cut short.
+pub fn fits_hint(words: &str) -> bool {
+    measure(&TEXT, words, 36.0) <= WIDTH - EDGE * 2.0
+}
+
+/// The size a line is drawn at to fit its room: as big as `size`, down to two thirds of it.
+fn fitting(font: &FontVec, words: &str, size: f32, room: f32) -> f32 {
+    let wide = measure(font, words, size);
+    if wide <= room {
+        size
+    } else {
+        (size * room / wide).max(size * 2.0 / 3.0)
+    }
+}
+
 /// How wide a line of text is at a size, in the same units.
 fn measure(font: &FontVec, words: &str, size: f32) -> f32 {
     let scaled = font.as_scaled(PxScale::from(size));
@@ -474,15 +521,26 @@ fn measure(font: &FontVec, words: &str, size: f32) -> f32 {
 
 /// The page as straight RGBA, ready for the device.
 pub fn draw(page: &Page) -> Vec<u8> {
+    paint(page).pixels.take()
+}
+
+/// Every line the page cuts short with dots to fit, as it was meant to read.
+pub fn cut_words(page: &Page) -> Vec<String> {
+    paint(page).cut
+}
+
+fn paint(page: &Page) -> Canvas {
     let inks = inks(page.light);
     let mut canvas = Canvas {
         pixels: Pixmap::new(WIDTH as u32, HEIGHT as u32).expect("the screen has a size"),
+        cut: Vec::new(),
     };
     canvas.pixels.fill(inks.back);
     let hover = page.pointer.and_then(|(x, y)| spot(page, x, y));
     header(&mut canvas, page, &inks, hover);
     if let Some((what, leave)) = &page.banner {
-        banner(&mut canvas, what, leave, &inks);
+        let (_, taken) = right_block(page);
+        banner(&mut canvas, &page.title, what, leave, taken, &inks);
     }
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
     match &page.popup {
@@ -520,26 +578,54 @@ pub fn draw(page: &Page) -> Vec<u8> {
             dial_color(index, inks.light),
             None,
         );
+        if page.focus == Some(index) {
+            canvas.rounded(
+                [x - 14.0, 500.0, room + 28.0, 84.0],
+                16.0,
+                dial_color(index, inks.light),
+                Some(3.0),
+            );
+        }
         // The knobs mean something else on most pages, so their names read first.
         let name = if page.shift { inks.accent } else { inks.ink };
         // A long name takes what a short value leaves, never less than half.
         let name_room = (room - measure(&DOTS, &dial.value, 56.0) - 20.0).max(room * 0.5);
         canvas.text(dial.name, (x, 552.0), 42.0, name, 0.0, name_room);
+        // A value a little too long for what the name leaves is drawn smaller, not cut.
+        let value_room = room - measure(&TEXT, dial.name, 42.0).min(name_room) - 20.0;
         canvas.write(
             &DOTS,
             &dial.value,
             (x + room, 554.0),
-            56.0,
+            fitting(&DOTS, &dial.value, 56.0, value_room),
             inks.ink,
             1.0,
-            room - measure(&TEXT, dial.name, 42.0).min(name_room) - 20.0,
+            value_room,
         );
     }
-    canvas.pixels.take()
+    canvas
 }
 
 /// The title in dot type with what it is about after it; the transport and tempo on the right.
+/// The note's size, and where the play counter and its mark start, from the right.
+fn right_block(page: &Page) -> (f32, f32) {
+    let right = ZOOM[0] - 24.0;
+    // A longer note, with the sequence in front, is written smaller so none of it is cut.
+    let size = 56.0 * (400.0 / measure(&DOTS, &page.note, 56.0)).min(1.0);
+    let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
+    if let Some(position) = &page.transport.position {
+        x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
+    }
+    let left = if page.transport.state == Run::Stopped {
+        x + 24.0
+    } else {
+        x - 32.0
+    };
+    (size, left)
+}
+
 fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
+    let (size, taken) = right_block(page);
     let mut x = EDGE;
     if page.back {
         if hover == Some(Spot::Title) {
@@ -553,7 +639,8 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         canvas.chevron((EDGE + 14.0, 52.0), 16.0, inks.ink);
         x += 50.0;
     }
-    let room = NOTE_FROM - 24.0 - x;
+    // Never into the note and play counter on the right, however far left they reach.
+    let room = (NOTE_FROM - 24.0).min(taken - 36.0) - x;
     canvas.write(&DOTS, &page.title, (x, 74.0), 64.0, inks.ink, 0.0, room);
     let wide = measure(&DOTS, &page.title, 64.0).min(room);
     let left = room - wide - 24.0;
@@ -563,7 +650,8 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         canvas.text(&page.subject, (after, 72.0), 40.0, inks.dim, 0.0, left);
         after += measure(&TEXT, &page.subject, 40.0).min(left) + 28.0;
     }
-    let saved_room = x + room - after - 30.0;
+    // Never under the play counter, which can reach left of the note's zone.
+    let saved_room = (x + room).min(taken - 24.0) - after - 30.0;
     if !page.saved.is_empty() && saved_room >= measure(&TEXT, page.saved, 28.0) {
         let mark = if page.saved == "Saved" {
             inks.dim
@@ -589,8 +677,9 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         );
     }
     let right = ZOOM[0] - 24.0;
-    canvas.write(&DOTS, &page.note, (right, 74.0), 56.0, inks.ink, 1.0, 400.0);
-    let mut x = right - measure(&DOTS, &page.note, 56.0).min(400.0) - 48.0;
+    let ink = if page.note_lit { inks.accent } else { inks.ink };
+    canvas.write(&DOTS, &page.note, (right, 74.0), size, ink, 1.0, 400.0);
+    let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
     if let Some(position) = &page.transport.position {
         canvas.write(&DOTS, position, (x, 74.0), 56.0, inks.ink, 1.0, 160.0);
         x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
@@ -613,24 +702,32 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
 
 /// A mode that changes what the pads do, over the title's zone: what it is in dot type, and how
 /// to leave it under that, light on the accent colour.
-fn banner(canvas: &mut Canvas, what: &str, leave: &str, inks: &Inks) {
+/// A pad mode, over the title zone. It starts with the page's title, so the page it covers is
+/// still named: "STEPS · MUTE".
+fn banner(canvas: &mut Canvas, title: &str, what: &str, leave: &str, taken: f32, inks: &Inks) {
     let on = rgb(design::color(&format!(
         "os.{}.onAccent",
         if inks.light { "light" } else { "dark" }
     )));
-    let (x, wide) = (EDGE - 18.0, NOTE_FROM - EDGE);
+    // It stops short of the play counter, so a mode never hides where the beat is.
+    let (x, wide) = (EDGE - 18.0, (NOTE_FROM - EDGE).min(taken - 12.0 - EDGE));
     canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
     let room = wide - 36.0;
-    canvas.write(
-        &DOTS,
-        &what.to_uppercase(),
-        (EDGE, 52.0),
-        44.0,
-        on,
-        0.0,
-        room,
-    );
-    canvas.text(leave, (EDGE, 88.0), 28.0, on, 0.0, room);
+    let (title, what) = (title.to_uppercase(), what.to_uppercase());
+    let both = format!("{title} · {what}");
+    // Only when both fit: the mode itself must never be cut short.
+    let what = if title.is_empty()
+        || what.starts_with(&title)
+        || measure(&DOTS, &both, 44.0 * 2.0 / 3.0) > room
+    {
+        what
+    } else {
+        both
+    };
+    let size = fitting(&DOTS, &what, 44.0, room);
+    canvas.write(&DOTS, &what, (EDGE, 52.0), size, on, 0.0, room);
+    let size = fitting(&TEXT, leave, 28.0, room);
+    canvas.text(leave, (EDGE, 88.0), size, on, 0.0, room);
 }
 
 /// The page's rows on the left when it has several, then the next step to take.
@@ -699,22 +796,17 @@ fn popup(canvas: &mut Canvas, popup: &Popup, inks: &Inks) {
     canvas.rounded(frame, 22.0, color, Some(4.0));
     let inside = wide - 40.0;
     let x = EDGE + 20.0;
-    canvas.text(
-        &popup.name,
-        (x, TOP + 62.0),
-        44.0,
-        inks.dim,
-        0.0,
-        inside * 0.4,
-    );
+    canvas.text(&popup.name, (x, TOP + 62.0), 44.0, inks.dim, 0.0, inside);
+    // A long value is drawn smaller rather than cut short.
+    let size = fitting(&DOTS, &popup.value, 150.0, inside);
     canvas.write(
         &DOTS,
         &popup.value,
         (x + inside, TOP + 170.0),
-        150.0,
+        size,
         inks.ink,
         1.0,
-        inside * 0.75,
+        inside,
     );
     let bar = TOP + 212.0;
     canvas.rounded([x, bar, inside, 16.0], 8.0, inks.line, None);
@@ -807,36 +899,61 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
                 canvas.rounded([WIDTH - 14.0, y, 6.0, size], 3.0, inks.dim, None);
             }
         }
-        Body::Steps { steps, at, now } => {
+        Body::Steps {
+            steps,
+            others,
+            at,
+            now,
+        } => {
             for (index, level) in steps.iter().enumerate() {
                 let cell = step(index);
                 let [x, y, w, h] = cell;
                 let beat = index % 4 == 0;
                 canvas.rounded(
                     cell,
-                    14.0,
+                    12.0,
                     if over(index) || beat {
                         inks.dim
                     } else {
                         inks.line
                     },
-                    Some(if over(index) { 6.0 } else { 3.0 }),
+                    Some(if over(index) { 5.0 } else { 3.0 }),
                 );
-                // The step's number in the corner, as printed on its pad; the hit stays below it.
+                // The step's number at the left, as printed on its pad; the hit fills the rest.
                 let number = if *at == index { inks.ink } else { inks.dim };
                 let label = (index + 1).to_string();
-                canvas.text(&label, (x + 14.0, y + 32.0), 26.0, number, 0.0, w - 28.0);
+                canvas.text(
+                    &label,
+                    (x + 16.0, y + h * 0.5 + 9.0),
+                    26.0,
+                    number,
+                    0.0,
+                    40.0,
+                );
+                let room = [x + 60.0, y + 8.0, w - 104.0, h - 16.0];
                 if *level > 0.0 {
-                    let tall = (h - 44.0) * (0.25 + 0.75 * level);
-                    let fill = [x + 7.0, y + h - 7.0 - tall, w - 14.0, tall];
-                    canvas.rounded(fill, 9.0, inks.ink, None);
+                    let wide = room[2] * (0.25 + 0.75 * level);
+                    canvas.rounded([room[0], room[1], wide, room[3]], 8.0, inks.ink, None);
+                }
+                // The other sounds that hit here, as small dots at the right, so the whole
+                // beat shows: up to six, three high.
+                let count = others.get(index).copied().unwrap_or(0).min(6);
+                for dot in 0..count {
+                    let (across, down) = (f32::from(dot / 3), f32::from(dot % 3));
+                    let dot = [
+                        x + w - 22.0 - across * 13.0,
+                        y + 10.0 + down * 13.0,
+                        9.0,
+                        9.0,
+                    ];
+                    canvas.rounded(dot, 4.5, inks.dim, None);
                 }
                 if *now == Some(index) {
-                    canvas.rounded([x, y - 16.0, w, 7.0], 3.5, inks.accent, None);
+                    canvas.rounded([x + 2.0, y + 6.0, 7.0, h - 12.0], 3.5, inks.accent, None);
                 }
                 if *at == index {
-                    let ring = [x - 5.0, y - 5.0, w + 10.0, h + 10.0];
-                    canvas.rounded(ring, 18.0, inks.accent, Some(5.0));
+                    let ring = [x - 4.0, y - 4.0, w + 8.0, h + 8.0];
+                    canvas.rounded(ring, 15.0, inks.accent, Some(4.0));
                 }
             }
         }
@@ -904,11 +1021,64 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
                 canvas.text(note, (x + 22.0, y + h - 22.0), 28.0, dim, 0.0, w - 44.0);
             }
         }
+        Body::Pads { names, at } => {
+            for (index, name) in names.iter().enumerate() {
+                let [x, y, w, h] = pad_cell(index);
+                let chosen = *at == Some(index);
+                let empty = name.is_empty();
+                if chosen {
+                    canvas.rounded([x, y, w, h], 14.0, inks.ink, None);
+                } else {
+                    let line = if over(index) { 5.0 } else { 3.0 };
+                    canvas.rounded([x, y, w, h], 14.0, inks.line, Some(line));
+                }
+                let (ink, dim) = if chosen {
+                    (inks.back, inks.back)
+                } else {
+                    (inks.ink, inks.dim)
+                };
+                let base = y + h * 0.5 + 12.0;
+                canvas.text(
+                    &(index + 1).to_string(),
+                    (x + 18.0, base),
+                    28.0,
+                    dim,
+                    0.0,
+                    44.0,
+                );
+                let (name, ink) = if empty {
+                    ("empty", dim)
+                } else {
+                    (name.as_str(), ink)
+                };
+                canvas.text(name, (x + 66.0, base), 34.0, ink, 0.0, w - 80.0);
+            }
+        }
         Body::Effects {
             filter,
             echo,
             crunch,
         } => effects(canvas, [*filter, *echo, *crunch], inks),
+        Body::Meter {
+            big,
+            small,
+            level,
+            mark,
+        } => {
+            canvas.text(big, (EDGE, middle - 30.0), 76.0, inks.ink, 0.0, wide);
+            canvas.text(small, (EDGE, middle + 28.0), 40.0, inks.dim, 0.0, wide);
+            let top = middle + 66.0;
+            canvas.rounded([EDGE, top, wide, 22.0], 11.0, inks.line, None);
+            let share = meter_share(*level);
+            if share > 0.0 {
+                // Near the top it turns to the accent: louder would clip.
+                let color = if share > 0.95 { inks.accent } else { inks.ink };
+                canvas.rounded([EDGE, top, wide * share.max(0.02), 22.0], 11.0, color, None);
+            }
+            if let Some(mark) = mark {
+                canvas.rect(EDGE + wide * mark - 2.0, top - 8.0, 4.0, 38.0, inks.accent);
+            }
+        }
         Body::Progress { label, share } => {
             canvas.text(label, (EDGE, middle - 24.0), 56.0, inks.ink, 0.0, wide);
             canvas.rounded([EDGE, middle + 20.0, wide, 22.0], 11.0, inks.line, None);
@@ -999,6 +1169,16 @@ fn cell(index: usize, count: usize) -> [f32; 4] {
     [EDGE + wide * col, TOP + tall * row, wide - gap, tall - gap]
 }
 
+/// Where pad `index` of a bank sits in the map of the pads: four across, pad 1 bottom left
+/// and pad 13 top left, as on the device.
+fn pad_cell(index: usize) -> [f32; 4] {
+    let gap = 12.0;
+    let wide = (WIDTH - EDGE * 2.0 + gap) / 4.0;
+    let tall = (BOTTOM - TOP + gap) / 4.0;
+    let (col, row) = ((index % 4) as f32, (3 - index / 4 % 4) as f32);
+    [EDGE + wide * col, TOP + tall * row, wide - gap, tall - gap]
+}
+
 /// Where along a value's bar a point across the screen (0 to 1) falls.
 pub fn dial_share(index: usize, x: f32) -> f32 {
     let column = (WIDTH - EDGE * 2.0) / 3.0;
@@ -1015,15 +1195,16 @@ fn row(line: usize) -> [f32; 4] {
     [EDGE, TOP + tall * line as f32, WIDTH - EDGE * 2.0, tall]
 }
 
+/// A step's box: four across, four up, in the places of the pads (step 1 bottom left).
 fn step(index: usize) -> [f32; 4] {
-    let wide = (WIDTH - EDGE * 2.0) / 8.0;
-    let tall = (BOTTOM - TOP) / 2.0;
-    let (across, down) = ((index % 8) as f32, (index / 8) as f32);
+    let wide = (WIDTH - EDGE * 2.0) / 4.0;
+    let tall = (BOTTOM - TOP) / 4.0;
+    let (across, up) = ((index % 4) as f32, (index / 4) as f32);
     [
         EDGE + wide * across + 8.0,
-        TOP + tall * down + 10.0,
+        BOTTOM - tall * (up + 1.0) + 5.0,
         wide - 16.0,
-        tall - 26.0,
+        tall - 10.0,
     ]
 }
 
@@ -1075,8 +1256,9 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
             (index < rows.len()).then_some(Spot::Item(index))
         }
         Body::Steps { steps, .. } => {
-            let across = ((x - EDGE) / ((WIDTH - EDGE * 2.0) / 8.0)).clamp(0.0, 7.0) as usize;
-            let index = across + if y > (TOP + BOTTOM) / 2.0 { 8 } else { 0 };
+            let across = ((x - EDGE) / ((WIDTH - EDGE * 2.0) / 4.0)).clamp(0.0, 3.0) as usize;
+            let up = ((BOTTOM - y) / ((BOTTOM - TOP) / 4.0)).clamp(0.0, 3.0) as usize;
+            let index = across + up * 4;
             (index < steps.len()).then_some(Spot::Item(index))
         }
         Body::Strips { .. } => Some(Spot::Item(
@@ -1091,7 +1273,15 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
                 x >= cx - 8.0 && x <= cx + w + 8.0 && y >= cy - 8.0 && y <= cy + h + 8.0
             })
             .map(Spot::Item),
-        Body::Words { .. } | Body::Progress { .. } | Body::Effects { .. } => Some(Spot::Hint),
+        Body::Pads { names, .. } => (0..names.len())
+            .find(|index| {
+                let [cx, cy, w, h] = pad_cell(*index);
+                x >= cx - 6.0 && x <= cx + w + 6.0 && y >= cy - 6.0 && y <= cy + h + 6.0
+            })
+            .map(Spot::Item),
+        Body::Words { .. } | Body::Progress { .. } | Body::Effects { .. } | Body::Meter { .. } => {
+            Some(Spot::Hint)
+        }
     }
 }
 
@@ -1162,6 +1352,7 @@ mod tests {
             title: "Test".into(),
             subject: "Kick".into(),
             note: "120".into(),
+            note_lit: false,
             transport: Transport {
                 state: Run::Playing,
                 position: Some("2.3".into()),
@@ -1179,6 +1370,7 @@ mod tests {
             zoomed: false,
             pointer: Some((0.5, 0.5)),
             banner: None,
+            focus: None,
         }
     }
 
@@ -1269,6 +1461,18 @@ mod tests {
     }
 
     #[test]
+    fn the_pad_map_sits_as_the_pads_do() {
+        let page = page(Body::Pads {
+            names: vec![String::new(); 16],
+            at: None,
+        });
+        // Pad 1 bottom left, pad 13 top left, pad 16 top right.
+        for (pad, x, y) in [(0, 0.1, 0.55), (12, 0.1, 0.22), (15, 0.9, 0.22)] {
+            assert_eq!(spot(&page, x, y), Some(Spot::Item(pad)));
+        }
+    }
+
+    #[test]
     fn every_body_draws() {
         let strip = Strip {
             level: 0.5,
@@ -1291,6 +1495,7 @@ mod tests {
             },
             Body::Steps {
                 steps: vec![0.0, 1.0, 0.5],
+                others: vec![2, 0, 1],
                 at: 1,
                 now: Some(2),
             },
@@ -1306,10 +1511,28 @@ mod tests {
                 cells: vec![("Play".into(), "Mode, Group".into()); 6],
                 at: 2,
             },
+            Body::Pads {
+                names: (0..16)
+                    .map(|pad| {
+                        if pad % 2 == 0 {
+                            "Kick".into()
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .collect(),
+                at: Some(4),
+            },
             Body::Effects {
                 filter: 0.3,
                 echo: 0.5,
                 crunch: 0.8,
+            },
+            Body::Meter {
+                big: "Listening".into(),
+                small: "Starts with the first sound".into(),
+                level: 0.3,
+                mark: Some(0.4),
             },
         ] {
             let pixels = draw(&page(body));

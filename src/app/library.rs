@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
 
+use super::placing::Placing;
 use super::worker::{Added, Goes, Job, Worker};
 use super::{App, Recording, Screen, fresh};
 use crate::audio::engine::{Command, Frame};
@@ -45,6 +47,51 @@ pub(super) struct Take {
     limit: Option<usize>,
     /// How loud the input is now, 0 to 1: the loudest of what just came in, falling slowly.
     pub level: f32,
+}
+
+/// What sampling and the SOUNDS and CHOP pages wait on. None of it is part of the project.
+pub(super) struct Pending {
+    /// A sound just recorded, saved or brought in, waiting for the pad it should go on.
+    pub fresh: Option<Fresh>,
+    /// ERASE + push on a sound that is on pads asked first: this one, and when.
+    pub removing: Option<(SoundId, Instant)>,
+    /// The Parts knob turned while there are cuts by hand: the way asked for, and when.
+    pub chop_way: Option<(usize, Instant)>,
+    /// How SOUNDS plays what SELECT is on: semitones and speed. It goes with it onto a pad.
+    pub hear: (i8, f64),
+    /// The input, heard while SAMPLE shows and nothing records, so its meter moves.
+    monitor: Option<Monitor>,
+}
+
+impl Default for Pending {
+    fn default() -> Self {
+        Self {
+            fresh: None,
+            removing: None,
+            chop_way: None,
+            hear: (0, 1.0),
+            monitor: None,
+        }
+    }
+}
+
+/// A sound waiting for its pad.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Fresh {
+    pub id: SoundId,
+    /// A take: BACK throws it away, file and all.
+    pub take: bool,
+    /// Saved as it sounds: it plays as it is, not normalised again.
+    pub as_is: bool,
+    /// The undo steps there were once it was added: putting it on a pad joins that step.
+    undo: usize,
+}
+
+struct Monitor {
+    /// None when the input could not be opened.
+    input: Option<Input>,
+    from: Option<String>,
+    level: f32,
 }
 
 impl Take {
@@ -91,15 +138,184 @@ impl App {
                 self.keep_sound(&added);
                 self.added_one_of_many();
             }
-            Goes::Pad => {
+            Goes::Pad | Goes::Take | Goes::Edit => {
                 let id = self.keep_sound(&added);
-                if self.place(id) {
-                    self.screen = Screen::Home;
-                    self.say(format!("{} is on pad {}", added.name, self.pad_name()));
-                }
+                self.wait_for_pad(id, to);
+            }
+            Goes::At(pad) => {
+                let id = self.keep_sound(&added);
+                self.put(Placing::Sound(id), pad);
             }
             Goes::Replace(id) => self.replaced(id, &added),
         }
+    }
+
+    /// A new sound waits for a press on the pad it should go on, the empty pads blinking.
+    /// Nothing lands anywhere by itself, and the page you are on stays.
+    fn wait_for_pad(&mut self, id: SoundId, to: Goes) {
+        let take = to == Goes::Take;
+        self.pending.fresh = Some(Fresh {
+            id,
+            take,
+            as_is: to == Goes::Edit,
+            undo: self.past.len(),
+        });
+        self.start_placing(Placing::Sound(id));
+        let name = self.project.sounds[&id].name.clone();
+        self.say(if take {
+            format!("{name}: press a pad to keep it. BACK throws it away")
+        } else {
+            format!("{name} is in SOUNDS. Press a pad for it")
+        });
+    }
+
+    /// The fresh sound waiting for a pad, if `placing` is it.
+    pub(super) fn fresh_for(&self, placing: &Placing) -> Option<Fresh> {
+        let fresh = self.pending.fresh?;
+        matches!(placing, Placing::Sound(id) if *id == fresh.id).then_some(fresh)
+    }
+
+    /// The banner's second line while a sound waits for its pad.
+    pub(super) fn placing_leave(&self) -> &'static str {
+        match self.placing.as_ref().and_then(|one| self.fresh_for(one)) {
+            Some(fresh) if fresh.take => "Blinking pads are empty. BACK: throw the take away",
+            Some(_) => "Blinking pads are empty. BACK: it stays in SOUNDS",
+            None if matches!(self.placing, Some(Placing::Sound(_))) => {
+                "Blinking pads are empty; on a used pad it takes the sound's place. BACK: cancel"
+            }
+            None => "Blinking pads are empty. BACK: cancel",
+        }
+    }
+
+    /// BACK while a new sound waits for its pad: a take is thrown away, anything else stays
+    /// in SOUNDS. True if it was one.
+    pub(super) fn leave_fresh(&mut self) -> bool {
+        let Some(fresh) = self.placing.as_ref().and_then(|one| self.fresh_for(one)) else {
+            return false;
+        };
+        self.placing = None;
+        self.pending.fresh = None;
+        self.changed = true;
+        let name = self
+            .project
+            .sounds
+            .get(&fresh.id)
+            .map_or_else(String::new, |sound| sound.name.clone());
+        if !fresh.take {
+            self.say(format!("{name} stays in SOUNDS, on no pad"));
+            return true;
+        }
+        let file = self
+            .project
+            .sounds
+            .get(&fresh.id)
+            .map(|one| one.file.clone());
+        let mut without = self.project.clone();
+        without.sounds.remove(&fresh.id);
+        self.audio.remove(&fresh.id);
+        self.analysing.remove(&fresh.id);
+        // Only the id counter moved on since: nothing else changed.
+        let clean = self.past.len() == fresh.undo
+            && self.past.last().is_some_and(|last| {
+                let mut probe = without.clone();
+                probe.next_id = last.next_id;
+                *last == probe
+            });
+        if clean {
+            // Nothing else changed since: as if it was never kept, file and all.
+            self.project = without;
+            self.past.pop();
+            if let Some(file) = file {
+                let _ = std::fs::remove_file(self.folder.join(file));
+            }
+        } else {
+            // Undo still knows it, so its file stays.
+            self.edit("throw away", |project, _| {
+                project.sounds.remove(&fresh.id);
+            });
+        }
+        self.touched();
+        self.sync();
+        self.clamp_row();
+        self.say(format!("{name} is thrown away"));
+        true
+    }
+
+    /// Once a sound is on pad: a fresh one joins the undo step that added it and plays as it
+    /// was saved, and one heard on SOUNDS keeps the pitch and speed it was heard at.
+    pub(super) fn settle_put(&mut self, id: SoundId) {
+        let fresh = self.pending.fresh.filter(|fresh| fresh.id == id);
+        let hear = self.pending.hear;
+        let shaped = self.screen == Screen::Sounds && hear != (0, 1.0);
+        let selection = self.selection;
+        if let Some(pad) = selection.pad_mut(&mut self.project)
+            && let Some(layer) = pad.layers.first_mut().filter(|one| one.sound == id)
+        {
+            if fresh.is_some_and(|fresh| fresh.as_is) {
+                layer.normalize = false;
+            }
+            if shaped {
+                (layer.semitones, layer.speed) = hear;
+            }
+        }
+        if let Some(fresh) = fresh {
+            self.pending.fresh = None;
+            // One undo takes the new sound back off the pad and out of SOUNDS together.
+            if self.past.len() == fresh.undo + 1 {
+                self.past.remove(fresh.undo);
+            }
+        }
+        self.sync();
+    }
+
+    /// The take waiting for a pad goes on the next empty one: REC or a push again on SAMPLE.
+    pub(super) fn keep_take_on_next_pad(&mut self) -> bool {
+        let Some(fresh) = self.placing.as_ref().and_then(|one| self.fresh_for(one)) else {
+            return false;
+        };
+        self.placing = None;
+        if self.place(fresh.id) {
+            self.settle_put(fresh.id);
+            self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
+        } else {
+            self.placing = Some(Placing::Sound(fresh.id));
+        }
+        true
+    }
+
+    /// The pads a sound is on, by name, in the program that plays.
+    pub(super) fn pads_of(&self, id: SoundId) -> Vec<String> {
+        self.pads()
+            .iter()
+            .enumerate()
+            .filter(|(_, pad)| pad.layers.iter().any(|layer| layer.sound == id))
+            .map(|(pad, _)| {
+                let bank = char::from(b'A' + (pad / PADS_PER_BANK) as u8);
+                format!("{bank}{:02}", pad % PADS_PER_BANK + 1)
+            })
+            .collect()
+    }
+
+    /// ERASE + push, or Remove on the touch screen: a sound on no pad goes at once; one on pads
+    /// is asked about first, naming them, and goes on the second push.
+    pub(super) fn ask_remove_sound(&mut self, id: SoundId) {
+        let pads = self.pads_of(id);
+        if pads.is_empty() || self.removing_asked() == Some(id) {
+            self.pending.removing = None;
+            return self.remove_sound(id);
+        }
+        self.pending.removing = Some((id, Instant::now()));
+        let name = self.project.sounds.get(&id).map_or("It", |one| &one.name);
+        self.say(format!(
+            "{name} is on {}. Push again to take it off them too. BACK keeps it",
+            pads.join(", ")
+        ));
+    }
+
+    /// The sound Remove or ERASE + push asked about, while the question stands.
+    pub(super) fn removing_asked(&self) -> Option<SoundId> {
+        let (id, at) = self.pending.removing?;
+        (at.elapsed() < std::time::Duration::from_secs(10)).then_some(id)
     }
 
     /// Takes a sound out of the project and off every pad. Its file stays, so undo brings it back.
@@ -107,6 +323,7 @@ impl App {
         let Some(name) = self.project.sounds.get(&id).map(|sound| sound.name.clone()) else {
             return;
         };
+        let pads = self.pads_of(id);
         self.edit("remove", |project, _| {
             project.sounds.remove(&id);
             for program in project.programs.values_mut() {
@@ -117,7 +334,15 @@ impl App {
         });
         self.selection.layer = 0;
         self.missing.remove(&id);
-        self.say(format!("{name} is removed. Undo brings it back"));
+        self.pending.removing = None;
+        self.say(if pads.is_empty() {
+            format!("{name} is removed. UNDO brings it back")
+        } else {
+            format!(
+                "{name} is removed, and taken off {}. UNDO brings it back",
+                pads.join(", ")
+            )
+        });
     }
 
     /// Names the project anew, and its folder with it.
@@ -322,6 +547,10 @@ impl App {
         };
         let mut id = SoundId(0);
         self.edit("add", |project, _| id = project.add_sound(sound));
+        // SOUNDS lists the newest first: SELECT stays on the row it was on.
+        if self.screen == Screen::Sounds && self.row > 0 {
+            self.row += 1;
+        }
         self.audio.insert(id, Arc::clone(&added.audio));
         self.analysing.insert(id);
         self.worker.send(Job::Analyse {
@@ -343,9 +572,9 @@ impl App {
         self.touched();
     }
 
+    /// The selected pad's name, as A05: the same on every screen.
     pub(super) fn pad_name(&self) -> String {
-        let bank = char::from(b'A' + (self.selection.pad / PADS_PER_BANK) as u8);
-        format!("{bank}{}", self.selection.pad % PADS_PER_BANK + 1)
+        Self::label_of(self.selection.pad)
     }
 
     /// The pad `place` would choose for a sound: the one it is on (true), or the next empty one.
@@ -373,6 +602,9 @@ impl App {
 
     /// Selects the pad a sound is on, or puts it on the next empty one. Never replaces a sound.
     pub(super) fn place(&mut self, id: SoundId) -> bool {
+        if !self.project.sounds.contains_key(&id) {
+            return false;
+        }
         let Some((pad, on)) = self.place_pad(id) else {
             self.say("All 128 pads are full");
             return false;
@@ -601,6 +833,16 @@ impl App {
             self.end_take();
             return;
         }
+        // REC or a push again while the last take waits for its pad: it goes on the next empty one.
+        if self.keep_take_on_next_pad() {
+            return;
+        }
+        // Plugged in since: read the inputs again. The meter lets go of the input first.
+        self.pending.monitor = None;
+        if !self.sample_self {
+            self.inputs = None;
+            self.input_names();
+        }
         let input = if self.sample_self {
             None
         } else {
@@ -630,14 +872,126 @@ impl App {
         self.changed = true;
     }
 
+    /// Whether SAMPLE shows, on either screen, so its meter should move.
+    fn sample_shown(&self) -> bool {
+        self.screen == Screen::Sample || self.os == Some(crate::screen::os::Tab::Sample)
+    }
+
+    /// Before a take, the meter on SAMPLE moves with the input, so REC GAIN and Start can be
+    /// set first. The input is let go of as soon as SAMPLE is left.
+    fn follow_monitor(&mut self) {
+        if !self.sample_shown() || self.sample_self {
+            self.pending.monitor = None;
+            return;
+        }
+        let from = self.input_name.clone();
+        if self
+            .pending
+            .monitor
+            .as_ref()
+            .is_none_or(|one| one.from != from)
+        {
+            self.pending.monitor = Some(Monitor {
+                input: Input::open(from.as_deref()).ok(),
+                from,
+                level: 0.0,
+            });
+        }
+        let gain = self.gain_factor();
+        let Some(monitor) = &mut self.pending.monitor else {
+            return;
+        };
+        let Some(input) = &mut monitor.input else {
+            return;
+        };
+        let heard = input.take();
+        if heard.is_empty() {
+            return;
+        }
+        let loudest = heard.iter().fold(0.0f32, |peak, frame| {
+            peak.max(frame[0].abs()).max(frame[1].abs())
+        }) * gain;
+        let level = loudest.max(monitor.level * 0.8);
+        self.changed |= (level - monitor.level).abs() > 0.002;
+        monitor.level = level;
+    }
+
+    /// The SAMPLE page's meter keeps the screen moving.
+    pub(super) fn monitoring(&self) -> bool {
+        self.pending
+            .monitor
+            .as_ref()
+            .is_some_and(|one| one.input.is_some())
+    }
+
+    /// How loud the input is, 0 to 1: of the take, or before one of the meter. Recording the
+    /// device itself, what it plays.
+    pub(crate) fn input_level(&self) -> f32 {
+        match (&self.take, &self.pending.monitor) {
+            (Some(take), _) => take.level,
+            _ if self.sample_self => {
+                let [left, right] = self.peaks();
+                left.max(right)
+            }
+            (None, Some(monitor)) => monitor.level,
+            (None, None) => 0.0,
+        }
+    }
+
+    /// REC GAIN on the back as a factor: from -24 to +24 dB.
+    fn gain_factor(&self) -> f32 {
+        10f32.powf(self.gain_db() / 20.0)
+    }
+
+    /// REC GAIN in decibels.
+    pub(crate) fn gain_db(&self) -> f32 {
+        (self.gain - 0.5) * 48.0
+    }
+
+    /// REC GAIN turned: its value shows for a moment, like VOLUME.
+    pub fn set_gain(&mut self, gain: f32) {
+        self.gain = gain.clamp(0.0, 1.0);
+        self.popup = Some((super::pages::GAIN, Instant::now()));
+        self.changed = true;
+    }
+
+    /// While a take runs the banner names it on every page, with how to end it.
+    pub(super) fn take_banner(&self) -> Option<(String, String)> {
+        let take = self.take.as_ref()?;
+        Some(if take.started {
+            (
+                format!("Sampling: {:.1} s", take.seconds()),
+                "STOP, BACK or REC on SAMPLE: stop, then press a pad for it".to_owned(),
+            )
+        } else {
+            (
+                "Sampling: listening".to_owned(),
+                "It starts with the first sound. BACK or STOP: cancel".to_owned(),
+            )
+        })
+    }
+
+    /// The light of a take: blinking while it listens, on while it records.
+    pub(super) fn take_light(&self) -> Option<f32> {
+        let take = self.take.as_ref()?;
+        Some(if take.started || super::blink() {
+            1.0
+        } else {
+            0.0
+        })
+    }
+
     pub(super) fn follow_take(&mut self) {
         /// Seconds.
         const LONGEST_TAKE: f64 = 30.0 * 60.0;
+        if self.take.is_none() {
+            return self.follow_monitor();
+        }
+        let gain = self.gain_factor();
         let Some(take) = &mut self.take else { return };
         let mut new = match &mut take.input {
             Some(input) => {
                 // REC GAIN on the back: from -24 to +24 dB.
-                let gain = 10f32.powf((self.gain - 0.5) * 48.0 / 20.0);
                 let mut heard = input.take();
                 for frame in &mut heard {
                     frame[0] *= gain;
@@ -691,6 +1045,7 @@ impl App {
             folder: self.folder.clone(),
             name: "Take".into(),
             origin: Origin::Take,
+            to: Goes::Take,
         });
     }
 
@@ -699,8 +1054,10 @@ impl App {
     pub(super) fn open_project(&mut self, folder: PathBuf, project: Project) {
         self.save();
         self.send(Command::Silence);
+        self.end_pad_modes();
         self.splitting = None;
         self.take = None;
+        self.pending = Pending::default();
         // A new worker, so nothing meant for the old project arrives in this one.
         self.worker = Worker::new(&self.wake);
         (self.project, self.folder) = (project, folder);

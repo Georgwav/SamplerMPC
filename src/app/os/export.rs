@@ -144,11 +144,10 @@ impl App {
         Some(running.load(Ordering::Relaxed) as f32 / 1000.0)
     }
 
-    /// Where the last export went, in words: "exports/<folder>".
+    /// The folder the last export went to, as people read it: "~/Music/SamplerMPC/exports/Beat".
     pub(in crate::app) fn export_done(&self) -> Option<String> {
         let (path, _) = self.export_choice.done.as_ref()?;
-        let folder = path.parent()?.file_name()?.to_string_lossy();
-        Some(format!("exports/{folder}"))
+        Some(crate::platform::short(path.parent()?))
     }
 
     /// Whether there is a song to export, and how long what would be written lasts.
@@ -163,6 +162,8 @@ impl App {
     pub(in crate::app) fn open_device_export(&mut self) {
         self.screen = Screen::Export;
         self.export_choice.done = None;
+        // The page's own hint says what a push does; an older message would hide it.
+        self.message = None;
         self.changed = true;
     }
 
@@ -293,18 +294,18 @@ mod tests {
     }
 
     #[test]
-    fn the_device_exports_from_the_last_row_of_song() {
+    fn the_device_exports_from_save() {
         let mut app = app();
         // One hit on the first step, put in on the device.
         app.press(Key::Open(Screen::Steps));
         app.push_select();
+        app.press(Key::Shift);
         app.press(Key::Open(Screen::Song));
-        app.turn_select(10);
-        app.turn_select(-1);
+        app.turn_select(2);
         let crate::screen::Body::List { rows, at } = app.page().body else {
-            panic!("Song is a list");
+            panic!("BEAT is a list");
         };
-        assert_eq!((rows[at].0.as_str(), at), ("Export", rows.len() - 2));
+        assert_eq!(rows[at].0, "Export");
         app.push_select();
         assert_eq!(app.screen, Screen::Export);
         let names: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
@@ -322,10 +323,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let done = app.export_done().expect("it says where it went");
-        assert!(done.starts_with("exports/"));
+        assert!(done.contains("exports"), "{done}");
         assert_eq!(app.page().title, "EXPORT");
-        // BACK returns to the song, not all the way home.
+        // BACK returns to BEAT, not all the way home.
         app.press(Key::Back);
-        assert_eq!(app.screen, Screen::Song);
+        assert_eq!(app.screen, Screen::Beats);
     }
 }

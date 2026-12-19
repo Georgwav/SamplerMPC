@@ -35,7 +35,12 @@ pub(super) fn song_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     } else {
         ("Play song", Spot::Play)
     };
-    ui.button(play, words, song.playing, spot);
+    // Nothing to play until the song has a part.
+    if song.playing || !song.parts.is_empty() {
+        ui.button(play, words, song.playing, spot);
+    } else {
+        ui.off_key(play, words);
+    }
     ui.text(
         &song.length,
         x + 166.0,
@@ -52,11 +57,13 @@ pub(super) fn song_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         (h * 0.26).clamp(90.0, 150.0),
     ];
     parts(ui, song, row);
-    let mut top = row[1] + row[3] + 14.0;
+    let top = row[1] + row[3] + 14.0;
+    // The chosen part's keys. Their room is kept when none is chosen, so the keys that add
+    // a sequence never move under a second tap.
     if let Some(at) = song.at.filter(|at| *at < song.parts.len()) {
         part_keys(ui, song, at, [x, top, w]);
     }
-    top += 18.0 + KEY_H.medium + 22.0;
+    let top = top + 18.0 + KEY_H.medium + 22.0;
     add_keys(ui, song, [x, top, w, y + h - top]);
 }
 
@@ -65,11 +72,25 @@ pub(super) fn song_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 fn parts(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
     ui.outline([x, y, w, h], RADIUS.medium, ui.inks.line, 1.5);
     if song.parts.is_empty() {
-        ui.label(
-            "The song is empty: add a sequence from below",
-            [x, y, w, h],
-            14.0,
+        // Said the way every empty page says it: what is missing, then how to fill it.
+        let middle = y + h / 2.0;
+        ui.text(
+            "No parts yet",
+            x + w / 2.0,
+            middle - 2.0,
+            20.0,
+            ui.inks.ink,
+            0.5,
+            w,
+        );
+        ui.text(
+            "Tap a sequence below to add it to the end",
+            x + w / 2.0,
+            middle + 20.0,
+            13.0,
             ui.inks.dim,
+            0.5,
+            w,
         );
         return;
     }
@@ -237,5 +258,16 @@ fn add_keys(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
             wide - 36.0,
         );
         ui.hit(rect, Spot::SongAdd(index));
+    }
+    // After them, a new empty sequence to fill and add.
+    let next = song.sequences.len();
+    let rect = [
+        x + (next % across) as f32 * (wide + GAP),
+        y + 18.0 + (next / across) as f32 * (tall + GAP),
+        wide,
+        tall,
+    ];
+    if rect[1] + tall <= y + h {
+        ui.button(rect, "+ New sequence", false, Spot::NewSequence);
     }
 }

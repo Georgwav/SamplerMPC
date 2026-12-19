@@ -40,6 +40,15 @@ const PUSH: (Feel, f64, f64) = (
     0.0018,
     0.5,
 );
+/// How far a pad tips toward the edge it is hit on, at full depth (radians): silicone gives
+/// more under the finger than across the pad.
+const LEAN: f32 = 0.045;
+/// How deep the softest and the hardest hit go, as shares of a pad's full travel.
+const SOFT_HIT: f64 = 0.55;
+const HARD_HIT: f64 = 1.1;
+/// How hard a full-strength hit knocks the device in the hand, as spin (rad/s) per metre the
+/// pad is from its middle: about half a degree for a corner pad.
+const KNOCK: f32 = 3.0;
 /// How much brighter a knob's ring or the fader's dots glow while held.
 const HELD_GLOW: f32 = 1.6;
 const TURN: Feel = Feel {
@@ -145,6 +154,9 @@ pub struct Stage {
     parts: Vec<Part>,
     targets: Vec<Target>,
     presses: HashMap<usize, Press>,
+    /// Where each pad was last hit, from its middle (-0.5 to 0.5 across and down), and the
+    /// middle it tips round, in its own frame.
+    leans: HashMap<usize, (Vec2, Vec3)>,
     turns: [Spring; 6],
     /// How far round each setting knob is, 0 off to 1 on.
     twists: [Spring; SETTINGS.len()],
@@ -219,48 +231,58 @@ pub fn help(control: Control) -> &'static str {
             Key::Open(Screen::Pad) => "PAD: how this pad plays. SHIFT: loop it",
             Key::Open(Screen::Steps) => "STEPS: the pads become steps of the bar",
             Key::Open(Screen::Mix) => {
-                "MIX: each pad's level (as PAD LEVEL), pan and echo. SHIFT: master"
+                "MIX: each pad's level (as PAD LEVEL), pan and echo. SHIFT: MASTER FX"
             }
             Key::Open(Screen::Song) => {
-                "SONG: the sequences, in the order they play. SHIFT: save now"
+                "SONG: the sequences, in the order they play. SHIFT: save, new beat, open, export"
             }
             Key::Open(_) => "Opens a screen",
-            Key::Undo => "UNDO: takes the last change back",
+            Key::Undo => "UNDO: takes the last change back, and says what it was",
             Key::Redo => "REDO: brings back what UNDO took",
             Key::Tap => {
-                "TAP TEMPO: press it in time to set the tempo. SHIFT: match the sound's tempo"
+                "TAP TEMPO: opens TEMPO; tap in time or turn SELECT. SHIFT: fit the sound to it"
             }
             Key::Bank => "BANK: the next 16 pads, A to H. SHIFT: the ones before",
             Key::Repeat => {
                 "REPEAT: hold a pad and it repeats; the knobs pick how fast. SHIFT: it keeps going"
             }
             Key::Levels => {
-                "16 LEVELS: spreads this sound over all 16 pads, softer to harder (or pitch, \
-                 filter, length). Press again: off"
+                "SOFT TO HARD: spreads this sound over all 16 pads in 16 levels, softer to \
+                 harder. SHIFT: pitch, filter or length instead. Press again: off"
             }
             Key::Notes => {
                 "NOTES: the pads play this sound up and down a scale; knobs pick scale, key, \
                  octave. Press again: off. SHIFT: chords"
             }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
-            Key::Erase => "ERASE: press a pad to erase its hits. SHIFT: clear the pad itself",
-            Key::Record => "RECORD: records one pass of the sequence, from the first pad you play",
+            Key::Erase => {
+                "ERASE: hold a pad while it plays, its hits go as they pass; stopped, a press wipes them. Held down, it ends when you let go. SHIFT: clear the pad itself"
+            }
+            Key::Record => {
+                "RECORD: records one pass, from the first pad you play. SHIFT + RECORD: count-in on or off"
+            }
             Key::Overdub => {
                 "OVERDUB: adds to what is there, every time round, until you press it again"
             }
             Key::Stop => "STOP: stops. Press twice to silence everything",
             Key::Play => "PLAY: plays the sequence. SHIFT: hear the selected sound",
-            Key::Shift => "SHIFT: press it, then a key, for that key's orange name",
+            Key::Shift => {
+                "SHIFT: hold it to see what is on each pad; press it, then a key, for the small name under that key's own"
+            }
             Key::Back => "Back",
             Key::Fx => "FX PADS: the pads sweep the filter and echo while you hold them",
             Key::Auto => "KNOB REC: records your knob moves too. SHIFT: clear them",
             Key::Full => "ALWAYS HARD: every hit at full strength, however you hit",
-            Key::Tc => "SNAP: what recorded hits snap to. SHIFT: the beat's swing",
-            Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new one, copied from this",
-            Key::Copy => {
-                "COPY: press a pad to copy the selected pad to it. SHIFT: double the sequence"
+            Key::Tc => {
+                "SNAP: shows what recorded hits snap to; again changes it. SHIFT: the beat's swing"
             }
-            Key::Click => "METRONOME: a click while you record. SHIFT: tempo, swing and bars",
+            Key::Seq => "NEXT SEQ: the next sequence. SHIFT: a new one, empty or a copy",
+            Key::Copy => {
+                "COPY: copies the selected pad to the next pad you press; on STEPS, the bar to the next. SHIFT: double the beat"
+            }
+            Key::Click => {
+                "METRONOME: a click while you record. SHIFT: tempo, swing, bars and count-in"
+            }
         },
         Control::Pad(_) => {
             if cfg!(target_os = "macos") {
@@ -272,6 +294,7 @@ pub fn help(control: Control) -> &'static str {
         Control::Knob(VOLUME) => "MAIN VOLUME: how loud everything is. PAD LEVEL sets one pad",
         Control::Knob(SELECT) => "SELECT: turn to move, push to choose",
         Control::Knob(GAIN) => "REC GAIN: how loud the input records",
+        Control::Knob(2) => "SPACE: reverb on the main page. Other pages name what it changes",
         Control::Knob(_) => "Drag up or down. The screen names what it changes",
         Control::Fader => {
             "PAD LEVEL: how loud the selected pad is, in the mix. MAIN VOLUME sets all"
@@ -368,6 +391,22 @@ impl Stage {
                 Some((target.part, Press::new(feel, depth, kick, TAP)))
             })
             .collect();
+        let leans = {
+            let mut resting: Vec<Mat4> = Vec::with_capacity(parts.len());
+            for part in &parts {
+                let above = part.parent.map_or(Mat4::IDENTITY, |parent| resting[parent]);
+                resting.push(above * part.rest);
+            }
+            targets
+                .iter()
+                .filter(|target| matches!(target.control, Control::Pad(_)))
+                .map(|target| {
+                    let middle = (target.min + target.max) / 2.0;
+                    let centre = resting[target.part].inverse().transform_point3(middle);
+                    (target.part, (Vec2::ZERO, centre))
+                })
+                .collect()
+        };
         let lights = parts
             .iter()
             .enumerate()
@@ -406,6 +445,7 @@ impl Stage {
             parts,
             targets,
             presses,
+            leans,
             turns: [Spring::default(); 6],
             twists: [Spring::default(); SETTINGS.len()],
             bright: true,
@@ -614,6 +654,33 @@ impl Stage {
         }
     }
 
+    /// A pad struck at `at` (0 to 1 across and down) with `strength` (0 soft to 1 hard): it goes
+    /// down as far as it was hit and tips toward where the finger landed.
+    pub fn hit(&mut self, control: Control, at: Vec2, strength: f32, now: f64) {
+        let strength = strength.clamp(0.0, 1.0);
+        let share = SOFT_HIT + (HARD_HIT - SOFT_HIT) * f64::from(strength);
+        let mut knock = None;
+        for target in self
+            .targets
+            .iter()
+            .filter(|target| target.control == control)
+        {
+            if let Some(press) = self.presses.get_mut(&target.part) {
+                press.press_by(now, share);
+            }
+            if let Some((lean, _)) = self.leans.get_mut(&target.part) {
+                *lean = (at - Vec2::splat(0.5)).clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
+            }
+            knock.get_or_insert((target.min + target.max) / 2.0);
+        }
+        // Held in the hand, a hit tips the whole device a little round where it landed.
+        if let Some(landed) = knock {
+            let from_middle = (landed - (self.min + self.max) / 2.0).with_y(0.0);
+            let spin = from_middle.cross(Vec3::NEG_Y) * KNOCK * strength;
+            self.hand.nudge(self.hand.orientation * spin);
+        }
+    }
+
     fn light(&mut self, name: &str, color: Vec3, level: f32) {
         if let Some(light) = self.lights.get_mut(name) {
             light.color = color;
@@ -743,6 +810,14 @@ impl Stage {
                         * Mat4::from_rotation_z(PI / 2.0 - points)
                         * Mat4::from_translation(-centre)
                         * part.rest
+                } else if let Some((lean, centre)) = self.leans.get(&index) {
+                    // Down, and tipped toward where it was hit as far as it has gone down.
+                    let tip = LEAN * press.down() as f32 * 2.0;
+                    world
+                        * Mat4::from_translation(Vec3::Y * travel + *centre)
+                        * Mat4::from_rotation_x(lean.y * tip)
+                        * Mat4::from_rotation_z(-lean.x * tip)
+                        * Mat4::from_translation(-*centre)
                 } else {
                     world * Mat4::from_translation(Vec3::Y * travel)
                 };
@@ -1015,5 +1090,41 @@ mod tests {
             .take_while(|f| stage.step(f64::from(*f) / 60.0, 1.0 / 60.0))
             .count();
         assert!((3..60).contains(&frames), "{frames}");
+    }
+
+    #[test]
+    fn a_pad_tips_toward_where_it_is_hit_and_goes_as_deep_as_it_is_hit() {
+        let stage = Stage::new(&Model::load().unwrap());
+        let pad = stage
+            .parts
+            .iter()
+            .position(|part| part.name == "pad-5")
+            .unwrap();
+        let (min, max) = (stage.parts[pad].min, stage.parts[pad].max);
+        let middle = (min + max) / 2.0;
+        let (left, right) = (
+            Vec3::new(min.x, max.y, middle.z),
+            Vec3::new(max.x, max.y, middle.z),
+        );
+        // Where the top of the pad is at its left and right edges, at its deepest.
+        let deepest = |at: Vec2, strength: f32| {
+            let mut stage = Stage::new(&Model::load().unwrap());
+            stage.hit(Control::Pad(5), at, strength, 0.0);
+            let rest = stage.states()[pad].world.inverse();
+            (1..30)
+                .map(|frame| {
+                    stage.step(f64::from(frame) / 240.0, 1.0 / 240.0);
+                    let now = stage.states()[pad].world * rest;
+                    (now.transform_point3(left).y, now.transform_point3(right).y)
+                })
+                .fold((0.0f32, 0.0f32), |low, (l, r)| {
+                    (low.0.min(l - left.y), low.1.min(r - right.y))
+                })
+        };
+        let (left_drop, right_drop) = deepest(Vec2::new(0.95, 0.5), 1.0);
+        assert!(right_drop < left_drop - 0.0003, "{left_drop} {right_drop}");
+        let (soft, _) = deepest(Vec2::splat(0.5), 0.0);
+        let (hard, _) = deepest(Vec2::splat(0.5), 1.0);
+        assert!(hard < soft - 0.0008, "{soft} {hard}");
     }
 }

@@ -1,10 +1,18 @@
-//! Setting the tempo by number: typing a BPM, and stepping it by whole or tenth beats.
+//! Setting the tempo by number: typing a BPM, and stepping it by whole or tenths of a BPM.
 
-use super::App;
+use std::time::{Duration, Instant};
+
+use super::{App, Screen};
 
 /// The slowest and fastest tempo a sequence can have.
 pub const SLOWEST: f64 = 40.0;
 pub const FASTEST: f64 = 240.0;
+
+/// A held tempo minus or plus: the wait before it repeats, how often it then steps,
+/// and how many single steps before it moves five at a time.
+const HOLD_WAIT: Duration = Duration::from_millis(400);
+const HOLD_EVERY: Duration = Duration::from_millis(90);
+const HOLD_SLOW_STEPS: u32 = 10;
 
 /// A key pressed while a BPM is being typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,27 +33,83 @@ pub fn bpm_words(tempo: f64) -> String {
     }
 }
 
-/// Keeps a tempo in range, to a tenth of a beat.
+/// Keeps a tempo in range, to 0.1 BPM.
 fn tidy(tempo: f64) -> f64 {
     (tempo.clamp(SLOWEST, FASTEST) * 10.0).round() / 10.0
 }
 
 impl App {
-    /// Sets the tempo, kept in range and to a tenth of a beat.
+    /// Sets the tempo, kept in range and to 0.1 BPM.
     pub fn set_tempo(&mut self, tempo: f64) {
         if self.following_clock() {
             self.say("SYNC follows the MIDI clock, so its tempo is used");
             return;
         }
         let tempo = tidy(tempo);
-        if tempo != self.sequence().tempo {
+        let was = self.sequence().tempo;
+        if tempo != was {
             self.edit_sequence("tempo", |one| one.tempo = tempo);
+            self.stretch_pass(was / tempo);
         }
         self.changed = true;
     }
 
+    /// The tempo changed while a take runs: what is left of it is as many beats as before,
+    /// so it still ends where the sequence comes round.
+    fn stretch_pass(&mut self, by: f64) {
+        let Some((start, end)) = self.record_pass else {
+            return;
+        };
+        let now = Instant::now();
+        if now < start || end <= start {
+            return;
+        }
+        let whole = (end - start).as_secs_f64();
+        let done = (now - start).as_secs_f64();
+        let stretched = whole * by;
+        let start = now
+            .checked_sub(Duration::from_secs_f64(done * by))
+            .unwrap_or(start);
+        self.record_pass = Some((start, start + Duration::from_secs_f64(stretched)));
+    }
+
+    /// Pushing SELECT on the Tempo page: RECORD from stop clicks one bar first, or not.
+    pub fn toggle_count_in(&mut self) {
+        self.count_first = !self.count_first;
+        self.say(if self.count_first {
+            "Count-in 1 bar: RECORD clicks a bar, then records"
+        } else {
+            "Count-in off: RECORD waits for your first pad"
+        });
+    }
+
+    /// SELECT turns Swing on the TEMPO page, after SHIFT + SNAP, rather than the tempo.
+    pub fn swing_selected(&self) -> bool {
+        self.swing_focus && self.screen == Screen::Tempo
+    }
+
+    /// Puts SELECT back on the tempo, on the TEMPO page.
+    pub(super) fn select_tempo(&mut self) {
+        self.screen = Screen::Tempo;
+        self.swing_focus = false;
+        self.say("SELECT turns the tempo again");
+    }
+
+    /// Steps the beat's swing by whole percents, from straight (50%) to 75%.
+    pub fn step_swing(&mut self, by: i32) {
+        let now = (self.sequence().swing * 100.0).round();
+        let swing = (now + f64::from(by)).clamp(50.0, 75.0) / 100.0;
+        self.edit_sequence("swing", |one| one.swing = swing);
+        self.changed = true;
+    }
+
+    /// SELECT steps 0.1 BPM on the Tempo page while SHIFT is held.
+    pub fn fine_tempo(&self) -> bool {
+        self.shift
+    }
+
     /// Steps the tempo up or down. Whole steps land on whole beats, so 120.4 goes to 121 or 120;
-    /// fine steps move by a tenth.
+    /// fine steps move by 0.1 BPM.
     pub fn step_tempo(&mut self, by: i32, fine: bool) {
         let now = self.sequence().tempo;
         let tempo = if fine {
@@ -56,6 +120,47 @@ impl App {
             (now - 0.05).ceil() + f64::from(by)
         };
         self.set_tempo(tempo);
+    }
+
+    /// The touch screen's tempo minus or plus goes down: one step now, and more while held.
+    pub fn hold_tempo(&mut self, by: i32) {
+        self.step_tempo(by, self.shift);
+        self.tempo_held = Some((by, Instant::now(), 0));
+    }
+
+    /// When the held minus or plus steps next: after a wait, then quickly.
+    pub(super) fn next_tempo_step(&self) -> Option<Instant> {
+        let (_, since, steps) = self.tempo_held?;
+        Some(since + HOLD_WAIT + HOLD_EVERY * steps)
+    }
+
+    /// Held minus or plus: a BPM a step, and five once it has gone on a while.
+    pub(super) fn follow_tempo_hold(&mut self) {
+        if self.os.is_none() {
+            self.tempo_held = None;
+        }
+        while let Some(due) = self.next_tempo_step()
+            && Instant::now() >= due
+            && let Some((by, since, steps)) = self.tempo_held
+        {
+            let fast = if steps >= HOLD_SLOW_STEPS { 5 } else { 1 };
+            self.step_tempo(by * fast, self.shift);
+            self.tempo_held = Some((by, since, steps + 1));
+        }
+    }
+
+    /// Typing a BPM, a key under it moves the tempo: from what is typed, if it is a tempo,
+    /// else from the tempo now. Typing goes on, so another key or digits can follow.
+    pub fn nudge_typed_tempo(&mut self, by: i32) {
+        self.leave_typing_tempo();
+        self.step_tempo(by, false);
+        self.start_typing_tempo();
+    }
+
+    /// Typing a BPM, a key under it with a common tempo sets it and stops typing.
+    pub fn preset_tempo(&mut self, tempo: u16) {
+        self.typing_tempo = None;
+        self.set_tempo(f64::from(tempo));
     }
 
     /// What has been typed so far, while a BPM is being typed.
@@ -251,12 +356,22 @@ mod tests {
     }
 
     #[test]
-    fn select_on_the_tempo_page_and_a_click_on_the_bpm_start_typing() {
+    fn a_push_on_the_tempo_page_sets_the_count_in_and_a_click_on_the_bpm_starts_typing() {
         let mut app = app();
         app.screen = super::super::Screen::Tempo;
+        // The device has no digits: SHIFT + push sets the count-in, never tenths or typing.
+        app.shift = true;
         app.push_select();
-        assert_eq!(app.typed_tempo(), Some(""));
-        app.type_tempo(TypeKey::Cancel);
+        app.shift = false;
+        assert_eq!(app.typed_tempo(), None);
+        assert!(app.count_first && !app.fine_tempo());
+        // A plain push is done: back HOME.
+        app.push_select();
+        assert_eq!(app.screen, super::super::Screen::Home);
+        app.screen = super::super::Screen::Tempo;
+        app.shift = true;
+        assert!(app.fine_tempo(), "SHIFT + turn steps 0.1 BPM");
+        app.shift = false;
 
         app.open_os();
         let view = app.os_view();
@@ -269,6 +384,37 @@ mod tests {
         app.os_press(bpm, (x + w / 2.0, y + h / 2.0));
         app.os_release(bpm);
         assert_eq!(app.typed_tempo(), Some(""));
+    }
+
+    #[test]
+    fn the_click_sounds_while_overdubbing_too() {
+        let mut app = app();
+        assert!(app.click && !app.clicking());
+        app.overdub = true;
+        assert!(app.clicking(), "an overdub that runs clicks");
+        app.recording = super::super::Recording::Armed;
+        assert!(!app.clicking(), "an armed one waits");
+        app.click = false;
+        app.recording = super::super::Recording::On;
+        assert!(!app.clicking());
+    }
+
+    #[test]
+    fn a_new_tempo_mid_take_keeps_the_take_one_pass_long() {
+        let mut app = app();
+        app.set_tempo(120.0);
+        let now = Instant::now();
+        let whole = app.sequence().seconds();
+        let start = now - Duration::from_secs_f64(whole / 2.0);
+        app.record_pass = Some((start, start + Duration::from_secs_f64(whole)));
+        app.set_tempo(60.0);
+        let (start, end) = app.record_pass.unwrap();
+        let left = (end - Instant::now()).as_secs_f64();
+        assert!(
+            (left - whole).abs() < 0.05,
+            "half of a pass twice as long: {left}"
+        );
+        assert!(((end - start).as_secs_f64() - app.sequence().seconds()).abs() < 0.05);
     }
 
     #[test]

@@ -45,8 +45,9 @@ impl App {
         } else {
             let time = whole.round() as u32;
             format!(
-                "{} parts, {bars} bars, {}:{:02}",
-                parts.len(),
+                "{}, {}, {}:{:02}",
+                plural(parts.len(), "part"),
+                plural(bars as usize, "bar"),
                 time / 60,
                 time % 60
             )
@@ -79,7 +80,7 @@ impl App {
     }
 
     /// Which part of the song is playing, and how far through it.
-    fn song_now(&self) -> Option<(usize, f32)> {
+    pub(in crate::app) fn song_now(&self) -> Option<(usize, f32)> {
         let lengths: Vec<u64> = self
             .project
             .song
@@ -128,47 +129,107 @@ impl App {
             }
             Spot::SongMove(by) if count > 0 => {
                 let to = (at as i32 + by).clamp(0, count as i32 - 1) as usize;
-                self.edit("song", |project, _| project.song.swap(at, to));
-                self.song_at = to;
-                self.send_pattern();
+                self.song_move(at, to);
             }
             Spot::SongRepeats(by) if count > 0 => {
-                self.edit("song repeats", |project, _| {
-                    let step = &mut project.song[at];
-                    step.repeats = (step.repeats as i32 + by).clamp(1, 64) as u32;
-                });
-                self.send_pattern();
+                let repeats = self.project.song[at].repeats as i32 + by;
+                self.song_repeats(at, repeats, "song repeats");
             }
-            Spot::SongRemove if count > 0 => {
-                self.edit("song", |project, _| {
-                    project.song.remove(at);
-                });
-                self.song_at = at.saturating_sub(1);
-                if self.project.song.is_empty() && self.song {
-                    self.stop();
-                }
-                self.send_pattern();
-            }
+            Spot::SongRemove if count > 0 => self.song_remove(at),
             Spot::SongAdd(index) => {
-                let Some(id) = self.project.sequences.get(index).map(|one| one.id) else {
-                    return true;
-                };
-                let place = if count == 0 { 0 } else { at + 1 };
-                self.edit("song", |project, _| {
-                    project.song.insert(
-                        place,
-                        SongStep {
-                            sequence: id,
-                            repeats: 1,
-                        },
-                    );
-                });
-                self.song_at = place;
-                self.send_pattern();
+                if self.song_add(index).is_some() {
+                    self.say(format!("Song: {}", self.song_numbers()));
+                }
             }
             _ => return false,
         }
         true
+    }
+
+    // ---------- the song's parts, the same from the Song tab and the SONG page ----------
+
+    /// Moves the part at `at` to `to`, the others making room.
+    pub(in crate::app) fn song_move(&mut self, at: usize, to: usize) {
+        let count = self.project.song.len();
+        if at >= count || to >= count || at == to {
+            return;
+        }
+        self.edit("song", |project, _| {
+            let step = project.song.remove(at);
+            project.song.insert(to, step);
+        });
+        self.song_at = to;
+        self.send_pattern();
+    }
+
+    /// How many times the part at `at` plays, 1 to 64.
+    pub(in crate::app) fn song_repeats(&mut self, at: usize, repeats: i32, what: &'static str) {
+        if at >= self.project.song.len() {
+            return;
+        }
+        let repeats = repeats.clamp(1, 64) as u32;
+        self.edit(what, |project, _| project.song[at].repeats = repeats);
+        self.song_at = at;
+        self.send_pattern();
+    }
+
+    /// Takes the part at `at` out of the song; its sequence stays.
+    pub(in crate::app) fn song_remove(&mut self, at: usize) {
+        if at >= self.project.song.len() {
+            return;
+        }
+        self.edit("song", |project, _| {
+            project.song.remove(at);
+        });
+        self.song_at = at.saturating_sub(1);
+        if self.project.song.is_empty() && self.song {
+            self.stop();
+        }
+        self.send_pattern();
+    }
+
+    /// Adds sequence `index` to the song, once, after the part last chosen. Where it went.
+    pub(in crate::app) fn song_add(&mut self, index: usize) -> Option<usize> {
+        let id = self.project.sequences.get(index)?.id;
+        let count = self.project.song.len();
+        let place = if count == 0 {
+            0
+        } else {
+            self.song_at.min(count - 1) + 1
+        };
+        self.edit("song", |project, _| {
+            project.song.insert(
+                place,
+                SongStep {
+                    sequence: id,
+                    repeats: 1,
+                },
+            );
+        });
+        self.song_at = place;
+        self.send_pattern();
+        Some(place)
+    }
+
+    /// Which sequence the part at `at` plays.
+    pub(in crate::app) fn song_part_sequence(&mut self, at: usize, index: usize) {
+        let Some(id) = self.project.sequences.get(index).map(|one| one.id) else {
+            return;
+        };
+        if at >= self.project.song.len() {
+            return;
+        }
+        self.edit("part sequence", |project, _| project.song[at].sequence = id);
+        self.song_at = at;
+        self.send_pattern();
+    }
+}
+
+/// "1 part", "2 parts".
+fn plural(count: usize, one: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {one}s"),
     }
 }
 
@@ -218,12 +279,63 @@ mod tests {
         let view = app.os_song();
         assert_eq!(view.at, Some(1));
         assert!(
-            view.length.starts_with("2 parts, 4 bars"),
+            view.length.starts_with("2 parts, 2 bars"),
             "{}",
             view.length
         );
         app.undo(true);
         assert_eq!(order(&app).len(), 3);
+    }
+
+    #[test]
+    fn the_song_tab_makes_a_new_sequence_next_to_the_others() {
+        let mut app = app();
+        press(&mut app, Spot::NewSequence);
+        assert_eq!(app.project.sequences.len(), 2);
+        assert_eq!(app.selection.sequence, 1, "the new one is shown");
+        assert!(
+            app.sequence()
+                .tracks
+                .iter()
+                .all(|track| track.events.is_empty())
+        );
+        // It is there to add at once, and one UNDO takes it away.
+        press(&mut app, Spot::SongAdd(1));
+        assert_eq!(order(&app), [(1, 1)]);
+        app.undo(true);
+        app.undo(true);
+        assert_eq!(app.project.sequences.len(), 1);
+    }
+
+    #[test]
+    fn the_add_keys_stay_put_so_a_second_tap_adds_again() {
+        let mut app = app();
+        app.new_sequence(false);
+        let before = find_on(&mut app, Tab::Song, |spot| *spot == Spot::SongAdd(1));
+        press(&mut app, Spot::SongAdd(1));
+        let after = find_on(&mut app, Tab::Song, |spot| *spot == Spot::SongAdd(1));
+        assert_eq!(before.rect, after.rect);
+        app.os_press(after, middle(after));
+        assert_eq!(order(&app), [(1, 1), (1, 1)]);
+        assert_eq!(app.os_view().hint, "Song: 2 2");
+    }
+
+    #[test]
+    fn one_part_of_one_bar_is_said_without_an_s() {
+        let mut app = app();
+        press(&mut app, Spot::SongAdd(0));
+        let length = app.os_song().length;
+        assert!(length.starts_with("1 part, 1 bar, "), "{length}");
+    }
+
+    #[test]
+    fn a_new_sequence_on_the_song_tab_says_how_to_add_it() {
+        let mut app = app();
+        press(&mut app, Spot::NewSequence);
+        assert_eq!(
+            app.os_view().hint,
+            "Sequence 2 is made. Tap + Sequence 2 to add it to the song"
+        );
     }
 
     #[test]
@@ -236,5 +348,22 @@ mod tests {
         let spots: Vec<_> = hits.into_iter().map(|hit| hit.spot).collect();
         assert!(!spots.contains(&Spot::SongMove(-1)) && !spots.contains(&Spot::SongMove(1)));
         assert!(!spots.contains(&Spot::SongRepeats(-1)) && spots.contains(&Spot::SongRepeats(1)));
+    }
+
+    #[test]
+    fn quick_presses_on_the_song_are_each_one_undo() {
+        let mut app = app();
+        press(&mut app, Spot::SongAdd(0));
+        press(&mut app, Spot::SongAdd(0));
+        press(&mut app, Spot::SongRepeats(1));
+        press(&mut app, Spot::SongRepeats(1));
+        assert_eq!(order(&app), [(0, 1), (0, 3)]);
+        app.undo(true);
+        assert_eq!(order(&app), [(0, 1), (0, 2)]);
+        assert_eq!(app.os_view().hint, "Undone: song repeats");
+        app.undo(true);
+        app.undo(true);
+        assert_eq!(order(&app).len(), 1);
+        assert_eq!(app.os_view().hint, "Undone: song order");
     }
 }

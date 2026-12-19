@@ -29,6 +29,32 @@ pub struct Out {
     pub clipped: bool,
 }
 
+/// The effects a pad's Effects cell offers, in the Program tab's order, after None.
+pub const EFFECT_NAMES: [&str; 8] = [
+    "None",
+    "Filter",
+    "Tilt",
+    "Crunch",
+    "Punch",
+    "Echo",
+    "Chorus",
+    "Space (reverb)",
+];
+
+/// The list a strip's Effects cell opens over the strips: every effect, a light on those the
+/// pad has, and how much of the one picked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EffectPicker {
+    /// Which strip of the bank it belongs to.
+    pub strip: usize,
+    /// The pad's label and sound, as "A03 Snare".
+    pub pad: String,
+    /// Which of `EFFECT_NAMES` are on: None when the pad has no effect.
+    pub on: [bool; 8],
+    /// How much of the effect picked, and whether its middle is "nothing"; none without one.
+    pub amount: Option<(Knob, bool)>,
+}
+
 /// Width of the Master strip at the end of the pads'.
 const OUT_W: f32 = 60.0;
 
@@ -60,12 +86,16 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let strip_w = (strips_w - NAMES - (count - 1.0) * 5.0) / count;
     let soloing = view.strips.iter().any(|strip| strip.solo);
     // Names of the rows, once, at the left, level with what they name.
-    let (pan_y, send_y, fx_y, fader_y) = (top + 46.0, top + 72.0, top + 98.0, top + 130.0);
+    // Pan and To echo each have their value written under them, as the MIX page shows it.
+    let pan_y = top + 44.0;
+    let send_y = pan_y + ROW_H + 4.0;
+    let fx_y = send_y + ROW_H + 4.0;
+    let fader_y = fx_y + 32.0;
     let keys_y = y + h - 50.0;
     let fader_h = keys_y - fader_y - 30.0;
     ui.caption("PAD", x, top + 22.0, NAMES);
-    ui.caption("PAN", x, pan_y + 14.0, NAMES);
-    ui.caption("ECHO", x, send_y + 14.0, NAMES);
+    ui.caption("PAN", x, pan_y + 20.0, NAMES);
+    ui.caption("TO ECHO", x, send_y + 20.0, NAMES);
     ui.caption("EFFECTS", x, fx_y + 15.0, NAMES);
     ui.caption("LEVEL", x, fader_y + 12.0, NAMES);
     for (index, strip) in view.strips.iter().enumerate() {
@@ -75,23 +105,23 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         header(
             ui,
             strip,
-            index,
+            (view.bank, index),
             view.pad == Some(index),
             [sx, top, strip_w, KEY_H.medium],
         );
         let pan = (strip.pan + 1.0) / 2.0;
         bar(
             ui,
-            [sx + 2.0, pan_y, strip_w - 4.0, 20.0],
-            pan,
+            [sx + 2.0, pan_y, strip_w - 4.0, ROW_H],
+            (pan, &pan_words(strip.pan)),
             1,
             true,
             Spot::Pan(index),
         );
         bar(
             ui,
-            [sx + 2.0, send_y, strip_w - 4.0, 20.0],
-            strip.send,
+            [sx + 2.0, send_y, strip_w - 4.0, ROW_H],
+            (strip.send, &send_words(strip.send)),
             2,
             false,
             Spot::Send(index),
@@ -173,7 +203,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         ty += step;
     }
     ty += 10.0;
-    ui.caption("WHOLE MIX", rx, ty + 12.0, side);
+    ui.caption("MASTER FX (SHIFT + MIX)", rx, ty + 12.0, side);
     ty += 22.0;
     for (index, knob) in view.master.iter().enumerate() {
         // A knob that plays back recorded moves says so, with a key to clear them.
@@ -214,10 +244,81 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             Spot::EchoTime(index as u8),
         );
     }
+    if let Some(picker) = &view.fx_picker {
+        // Under its strip's Effects cell, kept inside the pads' strips.
+        let card_w = 320.0f32.min(strips_w - NAMES);
+        let under = x + NAMES + picker.strip as f32 * (strip_w + 5.0);
+        let from = under.clamp(x + NAMES, x + left - OUT_W - 14.0 - card_w);
+        effect_picker(
+            ui,
+            picker,
+            [from, fx_y + KEY_H.small + 6.0, card_w, keys_y - fx_y - 40.0],
+        );
+    }
+}
+
+/// The effect picker: every effect to tap, then a slider for how much of the one picked.
+fn effect_picker(ui: &mut Ui, picker: &EffectPicker, [x, y, w, room]: [f32; 4]) {
+    let rows = EFFECT_NAMES.len().div_ceil(2) as f32;
+    let tall = (44.0 + rows * (KEY_H.medium + 6.0) + 56.0).min(room);
+    let card = [x, y, w, tall];
+    ui.fill(card, RADIUS.medium, ui.inks.back);
+    ui.outline(card, RADIUS.medium, ui.inks.accent, 2.0);
+    ui.hit(card, Spot::EffectCard);
+    let inner = w - 24.0;
+    let done = [x + w - 12.0 - 64.0, y + 10.0, 64.0, KEY_H.small];
+    ui.caption(
+        &format!("EFFECT ON {}", picker.pad.to_uppercase()),
+        x + 12.0,
+        y + 26.0,
+        inner - done[2] - 8.0,
+    );
+    ui.key(done, "Done", true, Spot::EffectDone);
+    let half = (inner - 6.0) / 2.0;
+    let top = y + 44.0;
+    for (index, name) in EFFECT_NAMES.iter().enumerate() {
+        let rect = [
+            x + 12.0 + (index % 2) as f32 * (half + 6.0),
+            top + (index / 2) as f32 * (KEY_H.medium + 6.0),
+            half,
+            KEY_H.medium,
+        ];
+        ui.toggle(rect, name, picker.on[index], Spot::EffectPick(index));
+    }
+    let slider = [
+        x + 12.0,
+        top + rows * (KEY_H.medium + 6.0) + 2.0,
+        inner,
+        44.0,
+    ];
+    match &picker.amount {
+        Some((amount, middle)) => ui.slider_line(
+            slider,
+            (&amount.name, &amount.value),
+            amount.share,
+            0,
+            (*middle, true),
+            Spot::EffectAmount,
+        ),
+        None => ui.slider_line(
+            slider,
+            ("Amount", "-"),
+            0.0,
+            0,
+            (false, false),
+            Spot::EffectAmount,
+        ),
+    }
 }
 
 /// A strip's name: its pad's number and the sound on it. Click to pick the pad.
-fn header(ui: &mut Ui, strip: &MixStrip, index: usize, chosen: bool, rect: [f32; 4]) {
+fn header(
+    ui: &mut Ui,
+    strip: &MixStrip,
+    (bank, index): (usize, usize),
+    chosen: bool,
+    rect: [f32; 4],
+) {
     let [sx, top, strip_w, _] = rect;
     if chosen {
         ui.fill(rect, RADIUS.small, ui.inks.ink);
@@ -233,7 +334,7 @@ fn header(ui: &mut Ui, strip: &MixStrip, index: usize, chosen: bool, rect: [f32;
     };
     let middle = sx + strip_w / 2.0;
     ui.text(
-        &(index + 1).to_string(),
+        &crate::app::App::label_of(bank * crate::project::model::PADS_PER_BANK + index),
         middle,
         top + 15.0,
         13.0,
@@ -298,7 +399,7 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
     );
 }
 
-/// What effects a pad has: the one's name, or how many. Click to change them on the Program tab.
+/// What effects a pad has: the one's name, or how many. A tap opens the list of them.
 fn effects(ui: &mut Ui, strip: &MixStrip, rect: [f32; 4], spot: Spot) {
     if !strip.used {
         return;
@@ -311,6 +412,8 @@ fn effects(ui: &mut Ui, strip: &MixStrip, rect: [f32; 4], spot: Spot) {
     if ui.over(rect) {
         ui.fill(rect, RADIUS.small, ui.inks.line);
     }
+    // Outlined like the keys under it: a tap opens the effect picker.
+    ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
     let ink = if strip.effects.is_empty() {
         ui.inks.dim
     } else {
@@ -333,14 +436,14 @@ fn meter(ui: &mut Ui, [x, y, w, h]: [f32; 4], share: f32) {
     }
 }
 
-/// The Master strip: the device's output level, a meter per side, and a light that comes on
+/// The Main volume strip: the device's output level, a meter per side, and a light that comes on
 /// when the sound hits the top.
 fn out_strip(ui: &mut Ui, out: &Out, rect: [f32; 4], fader_from: f32) {
     let [sx, top, strip_w, tall] = rect;
     ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
     let middle = sx + strip_w / 2.0;
     ui.text(
-        "Master",
+        "Main volume",
         middle,
         top + 15.0,
         12.0,
@@ -348,15 +451,11 @@ fn out_strip(ui: &mut Ui, out: &Out, rect: [f32; 4], fader_from: f32) {
         0.5,
         strip_w - 4.0,
     );
-    // Lit in the accent while the sound is too loud.
-    // Says what it warns of even while it is off.
-    let light = [sx + 5.0, top + 22.0, strip_w - 10.0, 14.0];
+    // Lit in the accent only while the sound hits the top; otherwise there is nothing to warn of.
     if out.clipped {
+        let light = [sx + 5.0, top + 22.0, strip_w - 10.0, 14.0];
         ui.fill(light, 7.0, ui.inks.accent);
         ui.label("Too loud", light, 9.0, ui.inks.on_accent);
-    } else {
-        ui.outline(light, 7.0, ui.inks.line, 1.0);
-        ui.label("Too loud", light, 9.0, ui.inks.dim);
     }
     let fader_y = top + fader_from;
     let fader_h = top + tall - 30.0 - fader_y;
@@ -405,10 +504,44 @@ fn out_strip(ui: &mut Ui, out: &Out, rect: [f32; 4], fader_from: f32) {
     );
 }
 
+/// How tall the Pan and To echo rows are to touch: a fingertip, with the words inside.
+const ROW_H: f32 = 44.0;
+/// The bar and handle in the top of such a row; its words go under, in the same row.
+const BAR_H: f32 = 28.0;
+
+/// A pad's pan in words, as the MIX page writes it.
+fn pan_words(pan: f32) -> String {
+    match pan {
+        _ if pan.abs() < 0.01 => "Mid".into(),
+        _ if pan < 0.0 => format!("L {:.0}", -pan * 100.0),
+        _ => format!("R {:.0}", pan * 100.0),
+    }
+}
+
+/// How much of a pad goes to the echo, in words.
+fn send_words(send: f32) -> String {
+    if send < 0.005 {
+        "Off".into()
+    } else {
+        format!("{:.0}%", send * 100.0)
+    }
+}
+
 /// A narrow value set by dragging across it, drawn like the larger ones: a line, its colour, a round handle.
-/// From the middle when it is a balance, with a mark there.
-fn bar(ui: &mut Ui, rect: [f32; 4], share: f32, color: usize, balance: bool, spot: Spot) {
-    ui.track(rect, share, color, (balance, true), spot);
+/// From the middle when it is a balance, with a mark there. Its value is written small underneath.
+fn bar(
+    ui: &mut Ui,
+    rect: [f32; 4],
+    (share, words): (f32, &str),
+    color: usize,
+    balance: bool,
+    spot: Spot,
+) {
+    let [x, y, w, h] = rect;
+    ui.track([x, y, w, BAR_H], share, color, (balance, true), spot);
+    ui.text(words, x + w / 2.0, y + h - 4.0, 10.0, ui.inks.dim, 0.5, w);
+    // The whole row takes the finger, words and all.
+    ui.hit(rect, spot);
 }
 
 /// A key small enough for a mixer strip: outlined, filled in while on.
@@ -425,4 +558,45 @@ fn small_key(ui: &mut Ui, rect: [f32; 4], words: &str, on: bool, spot: Spot) {
     };
     ui.label(words, rect, 11.5, ink);
     ui.hit(rect, spot);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::view;
+    use super::*;
+
+    /// The pixels of the Mixer drawn with the output this loud.
+    fn mixer(clipped: bool) -> Vec<u8> {
+        let mut shown = view(Tab::Mixer);
+        shown.strips = vec![MixStrip::default(); 16];
+        shown.out = Out {
+            level: 1.0,
+            clipped,
+            ..Out::default()
+        };
+        draw(&shown, (1440, 900), 1.0).0
+    }
+
+    #[test]
+    fn too_loud_shows_only_while_the_sound_hits_the_top() {
+        let (calm, loud) = (mixer(false), mixer(true));
+        // Where the warning is drawn when loud, the calm Mixer is one plain colour: nothing there.
+        let warning: Vec<&[u8]> = calm
+            .chunks(4)
+            .zip(loud.chunks(4))
+            .filter(|(calm, loud)| calm != loud)
+            .map(|(calm, _)| calm)
+            .collect();
+        assert!(!warning.is_empty());
+        assert!(warning.iter().all(|pixel| *pixel == warning[0]));
+    }
+
+    #[test]
+    fn pan_and_echo_say_their_values_in_words() {
+        assert_eq!(pan_words(0.0), "Mid");
+        assert_eq!(pan_words(-0.2), "L 20");
+        assert_eq!(pan_words(1.0), "R 100");
+        assert_eq!(send_words(0.0), "Off");
+        assert_eq!(send_words(0.35), "35%");
+    }
 }

@@ -6,7 +6,7 @@ use super::*;
 use crate::app::Field;
 use crate::audio::engine::{Clip, Command, Frame};
 use crate::media::files::Audio;
-use crate::project::model::{MAX_LAYERS, Origin, SoundId};
+use crate::project::model::{MAX_LAYERS, Origin, Pad, SoundId};
 use crate::screen::os::{Browser, SoundRow};
 
 /// The folders of the Sounds tab, and which sounds each holds.
@@ -33,6 +33,20 @@ pub(super) fn pad_label(pad: usize) -> String {
         char::from(b'A' + (pad / PADS_PER_BANK) as u8),
         pad % PADS_PER_BANK + 1
     )
+}
+
+/// The pads a sound is on, for its tag in the list: "A01 A06", the first three and how many
+/// more. None when it is on no pad.
+fn pads_of_sound(pads: &[Pad], id: SoundId) -> Option<String> {
+    let on: Vec<String> = (pads.iter().enumerate())
+        .filter(|(_, pad)| pad.layers.iter().any(|layer| layer.sound == id))
+        .map(|(at, _)| pad_label(at))
+        .collect();
+    let mut words = on.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
+    if on.len() > 3 {
+        words += &format!(" +{}", on.len() - 3);
+    }
+    (!on.is_empty()).then_some(words)
 }
 
 /// What the Sounds tab has open.
@@ -111,8 +125,38 @@ impl App {
     }
 
     /// Plays audio as it is, from the start, for at most `HEAR_SECONDS`. Gives back how long.
-    pub(super) fn audition(&mut self, audio: &Audio) -> f32 {
+    pub(super) fn audition(&mut self, audio: &Arc<Audio>) -> f32 {
         let frames = &audio.frames[..audio.frames.len().min(audio.rate as usize * HEAR_SECONDS)];
+        // On the device's SOUNDS the knobs set how it is heard, and it goes on a pad that way.
+        let (semitones, speed) = self.pending.hear;
+        if self.screen == crate::app::Screen::Sounds && (semitones, speed) != (0, 1.0) {
+            let sound = crate::project::model::Sound {
+                name: String::new(),
+                file: String::new(),
+                frames: frames.len() as u64,
+                rate: audio.rate,
+                bpm: None,
+                key: None,
+                origin: Origin::File,
+            };
+            let layer = crate::project::model::Layer {
+                speed,
+                semitones,
+                normalize: false,
+                ..crate::project::model::Layer::whole(SoundId(0), &sound)
+            };
+            // Stretching takes a while: it is made away from the screen, which stays quick.
+            self.send(Command::Preview(Arc::new(Clip::new(Vec::new()))));
+            self.preview_ticket += 1;
+            self.worker.send(crate::app::worker::Job::Preview {
+                ticket: self.preview_ticket,
+                audio: Arc::clone(audio),
+                frames: frames.len(),
+                layer,
+                rate: self.rate,
+            });
+            return frames.len() as f32 / audio.rate as f32 / speed as f32;
+        }
         let Some(&last) = frames.last() else {
             return 0.0;
         };
@@ -127,7 +171,7 @@ impl App {
                 [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
             })
             .collect();
-        self.send(Command::Preview(Arc::new(Clip::new(clip))));
+        self.hear(Arc::new(Clip::new(clip)));
         frames.len() as f32 / audio.rate as f32
     }
 
@@ -138,7 +182,7 @@ impl App {
     /// Stops a sound being heard.
     fn stop_hearing(&mut self) {
         self.browse.heard = None;
-        self.send(Command::Preview(Arc::new(Clip::new(Vec::new()))));
+        self.hear(Arc::new(Clip::new(Vec::new())));
     }
 
     /// How far through the sound being heard it is, while it is.
@@ -165,11 +209,7 @@ impl App {
         let ids = self.browse_ids();
         self.browse.from = self.browse.from.min(ids.len().saturating_sub(1));
         let pads = self.pads().to_vec();
-        let pad_of = |id: SoundId| {
-            pads.iter()
-                .position(|pad| pad.layers.iter().any(|layer| layer.sound == id))
-                .map(pad_label)
-        };
+        let pad_of = |id: SoundId| pads_of_sound(&pads, id);
         let rows = ids
             .iter()
             .map(|id| {
@@ -219,6 +259,7 @@ impl App {
             from: self.browse.from,
             chosen: chosen.and_then(|id| ids.iter().position(|one| *one == id)),
             pad: pad_label(self.selection.pad),
+            pad_sound: self.sound_on(self.selection.pad),
             pad_full: self.pad().is_some_and(|pad| pad.layers.len() >= MAX_LAYERS),
             pad_is_chosen: self
                 .pad()
@@ -231,6 +272,9 @@ impl App {
         let Some(id) = chosen.filter(|id| self.project.sounds.contains_key(id)) else {
             return browser;
         };
+        if self.removing_asked() == Some(id) {
+            browser.removing = Some(self.pads_of(id).join(", "));
+        }
         self.read_sound(id);
         browser.peaks = self.outline_of(id, 0, u64::MAX);
         if let Some((pad, on)) = self.place_pad(id) {
@@ -331,7 +375,7 @@ impl App {
             },
             Spot::Remove if first => {
                 if let Some(id) = self.browse_chosen() {
-                    self.remove_sound(id);
+                    self.ask_remove_sound(id);
                 }
             }
             Spot::Split if first => {
@@ -379,6 +423,40 @@ mod tests {
     use super::super::tests::{app, find_on, middle};
     use super::*;
     use crate::app::TextKey;
+    use crate::app::placing::Placing;
+
+    #[test]
+    fn a_tuned_sound_is_heard_without_holding_up_the_screen() {
+        let mut app = app();
+        app.screen = crate::app::Screen::Sounds;
+        app.pending.hear = (7, 1.5);
+        let wave = |at: usize| [(at as f32 * 0.03).sin() * 0.5; 2];
+        let audio = Arc::new(Audio {
+            frames: (0..44_100 * 20).map(wave).collect(),
+            rate: 44_100,
+        });
+        let start = std::time::Instant::now();
+        let plays = app.audition(&audio);
+        // Stretching 20 seconds takes far longer than this: it happens on the worker.
+        assert!(start.elapsed() < std::time::Duration::from_millis(150));
+        assert!((plays - 20.0 / 1.5).abs() < 0.01);
+        app.audition(&audio);
+        let newest = app.preview_ticket;
+        let mut made = Vec::new();
+        let latest = |made: &Vec<(u64, usize)>| made.last().map(|one| one.0) == Some(newest);
+        while start.elapsed() < std::time::Duration::from_secs(60) && !latest(&made) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            while let Some(done) = app.worker.next() {
+                if let crate::app::worker::Done::Preview(ticket, clip) = done {
+                    made.push((ticket, clip.0.len()));
+                }
+            }
+        }
+        // The newer one is made, about as long as it plays; the app plays only that one.
+        assert!(latest(&made), "{made:?}");
+        let seconds = made[made.len() - 1].1 as f32 / app.rate as f32;
+        assert!((seconds - plays).abs() < 0.1, "{seconds} {plays}");
+    }
 
     #[test]
     fn sounds_sorts_into_folders_and_a_click_chooses() {
@@ -416,6 +494,41 @@ mod tests {
         let layers = &app.pad().unwrap().layers;
         assert_eq!((layers.len(), layers[0].sound), (1, id));
         assert!(app.os_browser().pad_is_chosen);
+    }
+
+    #[test]
+    fn every_sound_row_names_every_pad_it_is_on() {
+        let mut app = app();
+        let pads = app.pads().to_vec();
+        let id = pads[5].layers[0].sound;
+        let kick = pads[0].layers[0].sound;
+        let row = |app: &mut App, id: SoundId| {
+            let name = app.project.sounds[&id].name.clone();
+            let browser = app.os_browser();
+            browser
+                .rows
+                .into_iter()
+                .find(|row| row.name == name)
+                .unwrap()
+        };
+        assert_eq!(row(&mut app, id).pad.as_deref(), Some("A06"));
+        // Pad 6's sound put on pad 1 too: its row names both, the one it pushed off none.
+        app.put(Placing::Sound(id), 0);
+        assert_eq!(row(&mut app, id).pad.as_deref(), Some("A01 A06"));
+        assert_eq!(row(&mut app, kick).pad, None);
+        // Past three pads it counts the rest.
+        for pad in [1, 2, 3] {
+            app.put(Placing::Sound(id), pad);
+        }
+        assert_eq!(row(&mut app, id).pad.as_deref(), Some("A01 A02 A03 +2"));
+        // The tab says which pad its keys act on, and what is there.
+        app.select(0);
+        let browser = app.os_browser();
+        assert_eq!(browser.pad, "A01");
+        assert_eq!(
+            browser.pad_sound,
+            Some(app.project.sounds[&id].name.clone())
+        );
     }
 
     #[test]
@@ -485,6 +598,11 @@ mod tests {
                 .count()
         };
         let before = on_pads(&app);
+        // On pads, it asks first and names them.
+        press(&mut app, Spot::Remove);
+        assert!(app.project.sounds.contains_key(&id));
+        let asks = app.os_browser().removing.unwrap();
+        assert!(asks.starts_with('A'), "{asks}");
         press(&mut app, Spot::Remove);
         assert!(!app.project.sounds.contains_key(&id));
         assert_eq!(on_pads(&app), 0);

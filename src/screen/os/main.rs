@@ -176,6 +176,15 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         0.0,
         w - 44.0,
     );
+    if chosen.used {
+        // Its sound is changed in Sounds, which opens on this pad.
+        ui.key(
+            [x + w - 128.0, y - 2.0, 128.0, KEY_H.small],
+            "Change sound",
+            true,
+            Spot::ChangeSound,
+        );
+    }
     if !chosen.used {
         // An empty pad offers the one thing to do with it.
         let keys = ui.empty_state(
@@ -246,12 +255,18 @@ fn pad_column(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     }
     ui.caption("HEARD", x, top + 10.0, w);
     top += 18.0;
-    let words = if chosen.mute {
-        "Muted: click to hear it"
-    } else {
-        "Mute this pad"
-    };
-    ui.button([x, top, w, KEY_H.medium], words, chosen.mute, Spot::Mute);
+    let words = if chosen.mute { "Muted" } else { "Mute" };
+    let half = (w - 8.0) / 2.0;
+    ui.button([x, top, half, KEY_H.medium], words, chosen.mute, Spot::Mute);
+    // SHIFT + ERASE on the device, CLEAR PAD: the sound comes off, its hits stay.
+    if chosen.used {
+        ui.button(
+            [x + half + 8.0, top, half, KEY_H.medium],
+            "Clear pad",
+            false,
+            Spot::ClearPad,
+        );
+    }
 }
 
 /// The sixteen pads of a bank, with the bank keys above.
@@ -329,7 +344,9 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         if own && view.pad == Some(index) {
             ui.outline(rect, RADIUS.medium, ui.inks.ink, 2.5);
         }
-        let label = format!("{}{:02}", char::from(b'A' + view.bank as u8), index + 1);
+        // The pad's name as the device's screen gives it, A13; the device prints 13 on it.
+        let label =
+            crate::app::App::label_of(view.bank * crate::project::model::PADS_PER_BANK + index);
         let small = (size * 0.13).clamp(10.0, 13.0);
         if own {
             ui.text(
@@ -343,7 +360,8 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             );
         }
         // Waiting for the pad a sound goes on: the empty ones say so, in the accent colour.
-        let asks = view.placing && !pad.used;
+        // While COPY, MUTE, SOLO or ERASE has the pads, the ones a press acts on say what it does.
+        let asks = (view.placing && !pad.used) || pad.does.is_some();
         if asks {
             ui.fill(rect, RADIUS.medium, mix(base, ui.inks.accent, 0.18));
             ui.outline(rect, RADIUS.medium, ui.inks.accent, 2.5);
@@ -354,6 +372,7 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             ui.inks.dim
         };
         let name = match (pad.used, pad.mute, &pad.plays) {
+            _ if let Some(does) = &pad.does => does.as_str(),
             (false, _, _) if asks => "Put it here",
             (false, _, _) => "Empty",
             (true, true, _) => "Muted",
@@ -370,8 +389,11 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             0.0,
             pw - 20.0 - (size * 0.2).clamp(18.0, 24.0),
         );
-        // The computer key that plays it, as a small key in the corner.
-        if let Some((_, key)) = crate::keys::PADS.get(index) {
+        // The computer key that plays it, as a small key in the corner, only under the pointer:
+        // a "1" always there would read as the pad's number.
+        if ui.over(rect)
+            && let Some((_, key)) = crate::keys::PADS.get(index)
+        {
             let cap = (size * 0.2).clamp(18.0, 24.0);
             let rect = [px + pw - cap - 8.0, py + ph - cap - 8.0, cap, cap];
             ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);
@@ -473,6 +495,8 @@ mod tests {
             Spot::NewSequence,
             Spot::TrackMute(0),
             Spot::Mute,
+            Spot::ClearPad,
+            Spot::ChangeSound,
             Spot::Mode(2),
             Spot::Meter,
             Spot::Bars(1),

@@ -448,6 +448,11 @@ GLYPHS = {
     "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
     "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
     "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+    "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01111"),
+    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
+    "W": ("10001", "10001", "10001", "10101", "10101", "10101", "01010"),
+    "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
 }
 
 
@@ -484,40 +489,54 @@ def corner_feet():
             foot(sx * (W / 2 - FEET["inset"]), sy * (H / 2 - FEET["inset"]))
 
 
-# A sample's waveform drawn across the cover in drilled dots, filled with the device's red: the same dot
-# matrix as the beat on the sides and the screen's type, so the underside reads as part of one design.
-WAVE = UNDER["wave"]
-wall = WAVE["wall"]
+# A halftone of drilled dots, the sides' dots again, growing from nothing round a clean soft square in the
+# middle (the keys' shape) to full size at the rim; the name in the screen's dot type on the clean square.
+HALF = UNDER["halftone"]
+wall = HALF["wall"]
 
 
-def waveform(columns):
-    """A chopped break's loudness per column, 0 to 1: sharp hits that ring out, quieter hits between."""
-    wave_rng = random.Random(WAVE["seed"])
-    out, ring = [], 0.0
-    for c in range(columns):
-        step = c % 12
-        hit = 1.0 if step == 0 else 0.7 if step == 6 else 0.4 if step in (3, 9) else 0.0
-        ring = max(hit, ring * 0.8)
-        out.append(max(0.08, min(1.0, ring * (0.8 + 0.35 * wave_rng.random()))))
-    return out
+def soft_square(x, y):
+    """How far out a point is, 0 in the middle to 1 at the cover's edge, along rounded-square rings."""
+    n = HALF["squareness"]
+    return (abs(x / (W / 2)) ** n + abs((y - CMID) / (H / 2)) ** n) ** (1 / n)
 
 
-pitch, half_rows = WAVE["pitch"], WAVE["rows"] // 2
-levels = waveform(WAVE["columns"])
-span = (len(levels) - 1) * pitch
-for c, loud in enumerate(levels):
-    x = -span / 2 + c * pitch
-    reach = max(0, round(loud * half_rows))
-    for r in range(-reach, reach + 1):
-        # Dots shrink towards the tips of each hit, as a halftone fades.
-        fade = 1.0 - 0.45 * (abs(r) / max(1, half_rows))
-        under_cuts.append(cylinder("wave_dot", x, CMID + WAVE["lift"] + r * pitch, WAVE["radius"] * fade, COVER_LOW - 1, COVER_LOW + WAVE["depth"], BASE, edge=0, verts=16))
-# A screw in each solid corner, inside the foot.
+pitch = HALF["pitch"]
+inner, outer = HALF["clear"], HALF["full"]
+foot_zone = FEET["inset"] + FEET["size"] / 2 + HALF["footClear"]
+cols, rows = int((CX1 - CX0) / pitch), int((CY1 - CY0) / pitch)
+fx0, fy0 = (CX0 + CX1) / 2 - (cols - 1) * pitch / 2, CMID - (rows - 1) * pitch / 2
+for c in range(cols):
+    for r in range(rows):
+        x, y = fx0 + c * pitch, fy0 + r * pitch
+        if x < CX0 + wall or x > CX1 - wall or y < CY0 + wall + 0.4 or y > CY1 - wall:
+            continue
+        if abs(x) > W / 2 - foot_zone and abs(y) > H / 2 - foot_zone:
+            continue  # the feet and their screws keep the corners
+        grow = min(1.0, max(0.0, (soft_square(x, y) - inner) / (outer - inner)))
+        if grow < HALF["smallest"]:
+            continue
+        under_cuts.append(cylinder("half_dot", x, y, HALF["radius"] * grow, COVER_LOW - 1, COVER_LOW + HALF["depth"], POCKET, edge=0, verts=16))
+
+# The name in 5 by 7 dots, filled light like the print on the walls; the model under it.
+dot_p, dot_r = HALF["namePitch"], HALF["nameDot"]
+word = "GEORGWAV"
+wx = -(len(word) * 6 - 1) * dot_p / 2
+for i, ch in enumerate(word):
+    for ry, row in enumerate(GLYPHS[ch]):
+        for rx, bit in enumerate(row):
+            if bit == "1":
+                under_cuts.append(cylinder("name_dot", wx + (i * 6 + rx) * dot_p, CMID - 0.2 + (ry - 3) * dot_p, dot_r, COVER_LOW - 1, COVER_LOW + 0.04, PRINT_ON_METAL, edge=0, verts=16))
+model_cut = under_text("SAMPLER MPC", 0, CMID - 0.2 + 3 * dot_p + 0.75, 0.32, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
+model_cut.data.materials.clear()
+model_cut.data.materials.append(PRINT_ON_METAL)
+under_cuts.append(model_cut)
+# A screw in each corner, inside the foot.
 for sx in (-1, 1):
     for sy in (-1, 1):
         screw(sx * (W / 2 - FEET["inset"] - 1.55), sy * (H / 2 - FEET["inset"] - 1.55))
 # The name, small, along the front edge.
-name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, WAVE["nameSize"], COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
+name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, 0.3, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
 # Its cut is filled light, so it reads on the dark metal.
 name_cut.data.materials.clear()
 name_cut.data.materials.append(PRINT_ON_METAL)
@@ -695,7 +714,7 @@ def face_cut(target, group, shape, fill, x, top, depth):
 
 def ridge_knob(name):
     """A short accent cylinder with a soft bar across the middle of its face, built around the origin."""
-    body = cylinder(name, 0, 0, KNOB_R, -0.2, KNOB_OUT, ACCENT_KNOB, edge=SETTING["edge"], segments=6, verts=96)
+    body = cylinder(name, 0, 0, KNOB_R, -SETTING["recess"] + 0.02, KNOB_OUT, ACCENT_KNOB, edge=SETTING["edge"], segments=6, verts=96)
     half, bar = KNOB_R * 0.94, SETTING["ridge"]
     ridge = prism(f"{name}-ridge", -half, -bar / 2, half, bar / 2, KNOB_OUT - 0.05, KNOB_OUT + SETTING["ridgeHeight"], ACCENT_KNOB, corner=bar / 2 * 0.98, edge=bar * 0.45, edge_segments=6)
     return body, ridge
@@ -704,10 +723,10 @@ def ridge_knob(name):
 for i, (ident, spec) in enumerate(SETTINGS.items()):
     name = f"setting-{ident}"
     x = LEFT + (SETTING["firstColumn"] + SETTING["spacing"] * i + 1.5) * G + SETTING["knobShift"]
-    # A shallow round seat for the knob, its floor dark.
-    seat = SETTING["seat"]
-    subtract(frame, on_wall(cylinder(f"seat-{ident}", 0, 0, KNOB_R + seat, -0.1, 1, ALU, edge=0, verts=96), x), overlapping=True)
-    remember("frame", on_wall(cylinder(f"seat_floor-{ident}", 0, 0, KNOB_R + seat, -0.12, -0.09, POCKET, edge=0, verts=96), x))
+    # A round well for the knob, deep enough that only its face stands out of the wall; its floor dark.
+    seat, recess = SETTING["seat"], SETTING["recess"]
+    subtract(frame, on_wall(cylinder(f"seat-{ident}", 0, 0, KNOB_R + seat, -recess, 1, ALU, edge=0, verts=96), x), overlapping=True)
+    remember("frame", on_wall(cylinder(f"seat_floor-{ident}", 0, 0, KNOB_R + seat, -recess - 0.02, -recess + 0.01, POCKET, edge=0, verts=96), x))
     for part in ridge_knob(name):
         remember(name, on_wall(part, x))
     # Dots on an arc from the lowest left to the lowest right, lit up to where the bar points.
@@ -1105,13 +1124,14 @@ def annulus(name, cx, cy, r_in, r_out, z0, z1, material, verts=128):
     return o
 
 
-def knob(ident, c, r, size, words, small=False, push=False):
+def knob(ident, c, r, size, words, small=False, push=False, second=None):
     """A solid knob in a well, a light pipe ring round it, a notch to show where it points."""
     plate, info = cap(c, r, size, size, name=f"plate-{ident}")
     x0, y0, x1, y1, cx, cy = info
     side = x1 - x0
     well_r = side * (0.27 if small else 0.36)
-    kcy = cy + (0.12 if words else 0)
+    # Room under the knob for its name, and for what SHIFT does under that.
+    kcy = cy + (0.12 if words else 0) + (SECOND_SIZE * LINE_GAP * 0.8 if second else 0)
     subtract(plate, cylinder("well", cx, kcy, well_r, CAP_Z - 0.32, CAP_Z + 1, CAP, edge=0))
     body_r = well_r * (0.74 if small else 0.78)
     remember(f"ring-{ident}", annulus(f"ring-{ident}", cx, kcy, body_r + 0.05, well_r - 0.01, CAP_Z - 0.3, CAP_Z - 0.06, RING))
@@ -1144,7 +1164,11 @@ def knob(ident, c, r, size, words, small=False, push=False):
         reach = well_r + 0.15
         engrave(plate, f"plate-{ident}", lambda z0, z1: cylinder("default", cx + math.sin(a) * reach, kcy + math.cos(a) * reach, 0.07, z0, z1, PRINT, edge=0, verts=32), PRINT)
     if words:
-        engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(words, cx, y0 + 0.36, NAME_SIZE, z0, z1), PRINT)
+        # With a SHIFT function, it sits under the name in SHIFT's orange, as on every key.
+        name_y = y0 + 0.36 + (SECOND_SIZE * LINE_GAP if second else 0)
+        engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(words, cx, name_y, NAME_SIZE, z0, z1), PRINT)
+        if second:
+            engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(second, cx, y0 + 0.36, SECOND_SIZE, z0, z1), PRINT_SHIFT)
 
 
 # ---------- layout (grid columns 0-21, rows 0-21) ----------
@@ -1182,9 +1206,9 @@ for row, dy in enumerate((0.17, -0.17)):
         remember(name, seg)
 engrave(meter_cap, "meter", lambda z0, z1: solid_text("OUT", mx0 + 0.3, my0 + 0.22, PLATE_SIZE, z0, z1, align="LEFT"), PRINT)
 
-knob("speed", 5, 6, 4, "SOUND SPEED")
-knob("pitch", 9, 6, 4, "PITCH")
-knob("space", 13, 6, 4, "SPACE")
+knob("speed", 5, 6, 4, "SOUND SPEED", second="TEMPO")
+knob("pitch", 9, 6, 4, "PITCH", second="SWING")
+knob("space", 13, 6, 4, "SPACE", second="BARS")
 
 # The screens, all in one block; each key lights while its screen shows. Then the song's sequences.
 key("sounds", 0, 6, 2.5, 2, "SOUNDS", light=True)
@@ -1215,21 +1239,23 @@ key("erase", 2.5, 18, 2.5, 2, "ERASE", light=True, second="CLEAR PAD")
 # SHIFT's name is printed in the same orange as every SHIFT function, so the two read as one.
 key("shift", 0, 20, 5, 2, "SHIFT", light=True, ink=PRINT_SHIFT)
 
-# Right block, a row per job. The top three rows all change what the pads do (while held, how hard,
-# what they play); the fourth is about recording: knob moves and timing.
-key("fx", 17, 2, 2.5, 2, "FX PADS", light=True)
-key("repeat", 19.5, 2, 2.5, 2, "REPEAT", light=True, second="LATCH")
-key("full", 17, 4, 2.5, 2, "ALWAYS HARD", light=True)
-key("levels", 19.5, 4, 2.5, 2, "SOFT TO HARD", light=True)
+# Right block, a row per job, read top down. First what the pads play (notes of one sound, or one
+# sound soft to hard); then how they play (repeating, moving the effects); then which pads and how
+# hard; last, the tempo, right above SELECT, which sets it.
+key("notes", 17, 2, 2.5, 2, "NOTES", light=True, second="CHORDS")
+key("levels", 19.5, 2, 2.5, 2, "SOFT TO HARD", light=True, second="LEVELS KIND")
+key("repeat", 17, 4, 2.5, 2, "REPEAT", light=True, second="LATCH")
+key("fx", 19.5, 4, 2.5, 2, "FX PADS", light=True)
 key("bank", 17, 6, 2.5, 2, "BANK", light=True, second="PREV")
-key("notes", 19.5, 6, 2.5, 2, "NOTES", light=True, second="CHORDS")
-key("auto", 17, 8, 2.5, 2, "KNOB REC", light=True, second="CLEAR")
-key("tc", 19.5, 8, 2.5, 2, "SNAP", light=True, second="SWING")
+key("full", 19.5, 6, 2.5, 2, "ALWAYS HARD", light=True)
+# Tempo sits right above SELECT: TAP TEMPO opens the TEMPO page, and SELECT sets it there.
+key("tap", 17, 8, 2.5, 2, "TAP TEMPO", second="MATCH")
+key("click", 19.5, 8, 2.5, 2, "METRONOME", second="TEMPO", light=True)
 knob("select", 17, 10, 5, "SELECT · PUSH", small=True, push=True)
-# Tempo sits right above the transport: tap it in, hear it while you record.
-key("tap", 17, 15, 2.5, 2, "TAP TEMPO", second="MATCH")
-key("click", 19.5, 15, 2.5, 2, "METRONOME", second="TEMPO", light=True)
-key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True)
+# How recording works sits right above RECORD: knob moves, and the timing hits snap to.
+key("auto", 17, 15, 2.5, 2, "KNOB REC", light=True, second="CLEAR")
+key("tc", 19.5, 15, 2.5, 2, "SNAP", light=True, second="SWING")
+key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True, second="COUNT-IN")
 key("overdub", 19.5, 17, 2.5, 2.5, "OVERDUB", light=True, glyph=dub_glyph)
 key("stop", 17, 19.5, 2.5, 2.5, "STOP", glyph=stop_glyph)
 key("play", 19.5, 19.5, 2.5, 2.5, "PLAY", light=True, glyph=play_glyph, second="PREVIEW")

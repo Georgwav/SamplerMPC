@@ -1,8 +1,8 @@
 //! The Program tab: every value of the selected pad, on cards, and what clicking and dragging them does.
 
 use super::*;
-use crate::app::pages::{PAD_PAGES, choice, share_of, split, split_evenly};
-use crate::app::{CHORDS, LevelsOf, REPEATS, ROOTS, SCALES, TIMINGS};
+use crate::app::pages::{PAD_PAGES, choice, share_of, split, split_evenly, times_words};
+use crate::app::{CHORDS, LevelsOf, REPEATS, ROOTS, SCALES};
 use crate::audio::engine::{Arp, Command};
 use crate::project::model::{EffectKind, MAX_INSERTS, PADS};
 use crate::screen::Dial;
@@ -22,6 +22,11 @@ const GROUPS: [&str; 9] = ["Off", "1", "2", "3", "4", "5", "6", "7", "8"];
 const STARTS: [&str; 2] = ["At once", "On the beat"];
 /// What a pad still sounding does when it is hit again.
 const AGAIN: [&str; 2] = ["Cuts it", "Rings on"];
+
+/// The Drive card: Crunch and Punch. Its third knob on the PAD page, Fine, is on the Pitch card.
+const DRIVE: usize = 3;
+/// The Pitch card, after the pad's own: the SOUND SPEED and PITCH knobs, then Fine.
+const PITCH_CARD: usize = PAD_PAGES.len();
 
 fn choose(name: &str, names: &[&str], at: usize) -> Control {
     let at = at.min(names.len() - 1);
@@ -46,6 +51,25 @@ fn effect_at(row: usize, index: usize) -> Option<EffectKind> {
         (4, 1) => Some(EffectKind::Chorus),
         (4, 2) => Some(EffectKind::Space),
         _ => None,
+    }
+}
+
+/// How many of a Tone, Drive or Air card's effects are on: "Off", "2 on", and whether the pad
+/// is full, so the ones resting are explained.
+fn effects_note(pad: &crate::project::model::Pad, row: usize) -> String {
+    let on = (0..3)
+        .filter_map(|index| effect_at(row, index))
+        .filter(|kind| pad.inserts.iter().any(|one| one.kind == *kind && one.on))
+        .count();
+    let note = if on == 0 {
+        "Off".to_owned()
+    } else {
+        format!("{on} on")
+    };
+    if pad.inserts.len() >= MAX_INSERTS {
+        format!("{note} \u{b7} pad full")
+    } else {
+        note
     }
 }
 
@@ -102,7 +126,7 @@ impl App {
                     })
                     .collect(),
                 note: if (2..=4).contains(&row) && live {
-                    format!("{} of {MAX_INSERTS} effects", pad.inserts.len())
+                    effects_note(&pad, row)
                 } else {
                     String::new()
                 },
@@ -123,10 +147,43 @@ impl App {
                 live,
             });
         }
+        // Fine is on the Pitch card, with the other ways to tune a pad.
+        let fine = cards.get_mut(DRIVE).and_then(|drive| drive.controls.pop());
+        let (semitones, speed) = layer.map_or((0, 1.0), |layer| (layer.semitones, layer.speed));
+        let tuned = |value: String| if live { value } else { "-".into() };
+        cards.push(Card {
+            note: String::new(),
+            ranges: Vec::new(),
+            range_at: 0,
+            name: "Pitch".into(),
+            shared: false,
+            // Named as the knobs under the device's screen are.
+            controls: [
+                Control {
+                    name: "Sound speed".into(),
+                    value: tuned(times_words(speed)),
+                    share: ((speed.log2() + 2.0) / 4.0) as f32,
+                    options: Vec::new(),
+                    middle: true,
+                    live,
+                },
+                Control {
+                    name: "Pitch".into(),
+                    value: tuned(format!("{semitones:+}")),
+                    share: (f32::from(semitones) + 24.0) / 48.0,
+                    options: Vec::new(),
+                    middle: true,
+                    live,
+                },
+            ]
+            .into_iter()
+            .chain(fine)
+            .collect(),
+        });
         if let Some(layers) = cards.get_mut(5) {
             let mut how = choose(
                 "Hits",
-                &["All play", "Soft to hard"],
+                &["All play", "By strength"],
                 usize::from(split(&pad)),
             );
             how.live = live && pad.layers.len() > 1;
@@ -160,10 +217,17 @@ impl App {
                 choose("Scale", &scales, self.scale.map_or(0, |scale| scale + 1)),
                 choose("Key", &ROOTS, self.root),
                 choose("Chords", &CHORD_NAMES, self.chords),
-                choose("Arpeggio", &arps, arp),
+                {
+                    // Held notes only take turns while REPEAT is on: the value says so.
+                    let mut arpeggio = choose("Arpeggio", &arps, arp);
+                    if self.repeat.is_none() {
+                        arpeggio.value = format!("{} (on REPEAT)", arpeggio.value);
+                    }
+                    arpeggio
+                },
                 choose("Octave", &OCTAVES, (self.octave + 2).clamp(0, 4) as usize),
                 choose(
-                    "16 Levels",
+                    "Soft to hard",
                     &LevelsOf::ALL.map(LevelsOf::name),
                     LevelsOf::ALL
                         .iter()
@@ -175,14 +239,6 @@ impl App {
         let repeats: Vec<&str> = std::iter::once("Off")
             .chain(REPEATS.iter().map(|(name, _)| *name))
             .collect();
-        let snaps: Vec<&str> = TIMINGS
-            .iter()
-            .map(|(name, _)| if *name == "as played" { "Off" } else { *name })
-            .collect();
-        let snap = TIMINGS
-            .iter()
-            .position(|(_, grid)| *grid == self.grid)
-            .unwrap_or(0);
         cards.push(Card {
             note: String::new(),
             ranges: Vec::new(),
@@ -190,9 +246,9 @@ impl App {
             name: "Timing".into(),
             shared: true,
             controls: vec![
+                // Snap and the metronome are not here: they are the whole beat's, on the
+                // Grid tab and the top bar, as SNAP and METRONOME are keys of their own.
                 choose("Repeat", &repeats, self.repeat.map_or(0, |at| at + 1)),
-                choose("Snap", &snaps, snap),
-                choose("Metronome", &["Off", "On"], usize::from(self.click)),
                 choose(
                     "Let go",
                     &["Repeat stops", "Keeps going"],
@@ -204,7 +260,7 @@ impl App {
     }
 
     pub(in crate::app) fn set_card(&mut self, card: usize, index: usize, share: f64) {
-        if card < PAD_PAGES.len() {
+        if card <= PITCH_CARD {
             if self.selection.layer_of(&self.project).is_none() {
                 self.say("Put a sound on this pad first, in Sounds");
                 return;
@@ -227,6 +283,17 @@ impl App {
                 });
                 return;
             }
+            if card == PITCH_CARD {
+                match index {
+                    0 => self.set_speed(share),
+                    1 => {
+                        let semitones = (share * 48.0 - 24.0).round() as i8;
+                        self.edit_layer("pitch", |layer| layer.semitones = semitones);
+                    }
+                    _ => self.set_pad_dial_at(DRIVE, 2, share),
+                }
+                return;
+            }
             if (card, index) == (0, 3) {
                 let snap = share > 0.5;
                 self.edit_pad("start", |pad| pad.snap = snap);
@@ -240,45 +307,52 @@ impl App {
             self.set_pad_dial_at(card, index, share);
             return;
         }
-        let notes = card == PAD_PAGES.len();
+        let notes = card == PITCH_CARD + 1;
         match (notes, index) {
             (true, 0) => {
                 let at = choice(share, SCALES.len() + 1);
+                if let Some(scale) = at.checked_sub(1) {
+                    self.kept_scale = scale;
+                    self.notes_on();
+                }
                 self.scale = at.checked_sub(1);
-                self.levels = false;
             }
             (true, 1) => {
                 self.root = choice(share, ROOTS.len());
-                self.scale = self.scale.or(Some(0));
-                self.levels = false;
+                self.notes_on();
             }
             (true, 2) => {
                 self.chords = choice(share, CHORDS.len());
                 if self.chords > 0 {
-                    self.scale = self.scale.or(Some(0));
-                    self.levels = false;
+                    self.notes_on();
                 }
             }
-            (true, 3) => self.arp = ARPS[choice(share, ARPS.len())].0,
+            (true, 3) => {
+                self.arp = ARPS[choice(share, ARPS.len())].0;
+                if self.repeat.is_none() {
+                    self.say("Turn Repeat up, or press REPEAT, to hear it");
+                }
+            }
             (true, 4) => {
                 self.octave = choice(share, OCTAVES.len()) as i8 - 2;
-                self.scale = self.scale.or(Some(0));
-                self.levels = false;
+                self.notes_on();
             }
             // Choosing what the levels change turns them on, so it is heard at once.
             (true, _) => {
                 self.levels_of = LevelsOf::ALL[choice(share, LevelsOf::ALL.len())];
-                self.levels = true;
-                self.scale = None;
-                self.full = false;
+                let off = self.levels_on();
+                if !off.is_empty() {
+                    self.say(format!("Soft to hard is on{off}"));
+                }
             }
             (false, 0) => {
                 self.repeat = choice(share, REPEATS.len() + 1).checked_sub(1);
-                self.send_pattern();
-            }
-            (false, 1) => self.grid = TIMINGS[choice(share, TIMINGS.len())].1,
-            (false, 2) => {
-                self.click = share > 0.5;
+                // Rate Off is REPEAT off: what the latch kept going stops too.
+                // The REPEAT key comes back on at the rate last chosen, wherever it was.
+                match self.repeat {
+                    None => self.set_latch(false),
+                    Some(rate) => self.kept_repeat = rate,
+                }
                 self.send_pattern();
             }
             (false, _) => self.set_latch(share > 0.5),
@@ -321,8 +395,8 @@ mod tests {
     fn program_shows_every_pad_page_then_notes_and_timing() {
         let mut app = app();
         let cards = app.os_cards();
-        assert_eq!(cards.len(), PAD_PAGES.len() + 2);
-        assert_eq!(cards[PAD_PAGES.len()].controls.len(), 6);
+        assert_eq!(cards.len(), PAD_PAGES.len() + 3);
+        assert_eq!(cards[PITCH_CARD + 1].controls.len(), 6);
         // Play also says when a pad starts and what a second hit does; the rest are
         // the device's three knobs.
         assert_eq!(cards[0].controls.len(), 5);
@@ -331,18 +405,18 @@ mod tests {
             cards[1..]
                 .iter()
                 .filter(|card| {
-                    !["Notes", "Timing", "Layers", "Shape"].contains(&card.name.as_str())
+                    !["Notes", "Timing", "Layers", "Shape", "Drive"].contains(&card.name.as_str())
                 })
                 .all(|card| card.controls.len() == 3)
         );
-        assert!(cards[..PAD_PAGES.len()].iter().all(|card| !card.shared));
-        assert!(cards[PAD_PAGES.len()..].iter().all(|card| card.shared));
-        assert_eq!(cards[PAD_PAGES.len()].name, "Notes");
+        assert!(cards[..=PITCH_CARD].iter().all(|card| !card.shared));
+        assert!(cards[PITCH_CARD + 1..].iter().all(|card| card.shared));
+        assert_eq!(cards[PITCH_CARD + 1].name, "Notes");
         // Arpeggio steps on to the next way.
         let arp = find_on(&mut app, Tab::Program, |spot| {
             *spot
                 == Spot::Choose {
-                    card: PAD_PAGES.len(),
+                    card: PITCH_CARD + 1,
                     index: 3,
                     pick: 1,
                 }
@@ -352,20 +426,102 @@ mod tests {
     }
 
     #[test]
+    fn pitch_has_its_own_card_named_as_the_knobs() {
+        let mut app = app();
+        // The default kit's first pad has a sound.
+        app.select(0);
+        let cards = app.os_cards();
+        let names = |card: usize| -> Vec<String> {
+            cards[card]
+                .controls
+                .iter()
+                .map(|control| control.name.clone())
+                .collect()
+        };
+        assert_eq!(names(DRIVE), ["Crunch", "Punch"]);
+        assert_eq!(cards[PITCH_CARD].name, "Pitch");
+        assert_eq!(names(PITCH_CARD), ["Sound speed", "Pitch", "Fine"]);
+        assert_eq!(cards[PITCH_CARD].controls[0].value, "1x");
+        let pitch = find_on(&mut app, Tab::Program, |spot| {
+            *spot
+                == Spot::Knob {
+                    card: PITCH_CARD,
+                    index: 1,
+                }
+        });
+        let [x, _, w, _] = pitch.rect;
+        app.os_press(pitch, (x + w * 0.75, super::super::tests::middle(pitch).1));
+        let layer = app.selection.layer_of(&app.project).unwrap();
+        // Three quarters across is an octave up, the same as on the PITCH knob.
+        assert_eq!((layer.semitones, layer.cents), (12, 0));
+        assert_eq!(app.os_cards()[PITCH_CARD].controls[1].value, "+12");
+        // Fine sets the cents, and Sound speed the speed, as the SOUND SPEED knob does.
+        app.set_card(PITCH_CARD, 2, 0.75);
+        app.set_card(PITCH_CARD, 0, 0.75);
+        let layer = app.selection.layer_of(&app.project).unwrap();
+        assert_eq!((layer.semitones, layer.cents), (12, 25));
+        assert!((layer.speed - 2.0).abs() < 1e-9);
+        assert_eq!(app.os_cards()[PITCH_CARD].controls[0].value, "2x");
+        // Crunch is still Drive's first.
+        app.set_card(DRIVE, 0, 0.5);
+        assert!(
+            app.pad()
+                .unwrap()
+                .inserts
+                .iter()
+                .any(|one| one.kind == EffectKind::Crunch)
+        );
+    }
+
+    #[test]
+    fn effect_boxes_say_off_or_how_many_are_on() {
+        let mut app = app();
+        app.select(0);
+        app.edit_pad("fx", |pad| pad.inserts.clear());
+        let notes = |app: &App| -> Vec<String> {
+            app.os_cards()[2..=4]
+                .iter()
+                .map(|card| card.note.clone())
+                .collect()
+        };
+        assert_eq!(notes(&app), ["Off", "Off", "Off"]);
+        app.set_card(4, 0, 0.5);
+        app.set_card(4, 2, 0.5);
+        assert_eq!(notes(&app), ["Off", "Off", "2 on"]);
+        app.set_card(2, 0, 0.2);
+        app.set_card(3, 0, 0.5);
+        assert_eq!(
+            notes(&app),
+            [
+                "1 on \u{b7} pad full",
+                "1 on \u{b7} pad full",
+                "2 on \u{b7} pad full"
+            ]
+        );
+    }
+
+    #[test]
     fn a_choice_is_one_click_and_an_empty_pad_has_nothing_to_set() {
         let mut app = app();
-        // Metronome: Off and On side by side.
-        let timing = PAD_PAGES.len() + 1;
+        // Let go: Repeat stops and Keeps going side by side.
+        let timing = PITCH_CARD + 2;
         let on = find_on(&mut app, Tab::Program, |spot| {
             *spot
                 == Spot::Choose {
                     card: timing,
-                    index: 2,
+                    index: 1,
                     pick: 1,
                 }
         });
         app.os_press(on, super::super::tests::middle(on));
-        assert!(app.click);
+        assert!(app.latch);
+        // Snap and the metronome are the whole beat's: not among one pad's values.
+        let names: Vec<String> = app.os_cards()[timing]
+            .controls
+            .iter()
+            .map(|control| control.name.clone())
+            .collect();
+        assert_eq!(names, ["Repeat", "Let go"]);
         // Nothing on the pad yet: its values can't be set, and Sounds is a click away.
         if app.selection.layer_of(&app.project).is_none() {
             let cards = app.os_cards();
@@ -383,7 +539,7 @@ mod tests {
         let key = find_on(&mut app, Tab::Program, |spot| {
             *spot
                 == Spot::Choose {
-                    card: PAD_PAGES.len(),
+                    card: PITCH_CARD + 1,
                     index: 1,
                     pick: 1,
                 }
@@ -392,13 +548,13 @@ mod tests {
         assert_eq!(app.root, 1);
         assert_eq!(app.scale, Some(0));
         let cards = app.os_cards();
-        assert_eq!(cards[PAD_PAGES.len()].controls[1].value, ROOTS[1]);
+        assert_eq!(cards[PITCH_CARD + 1].controls[1].value, ROOTS[1]);
     }
 
     #[test]
     fn choosing_what_16_levels_change_turns_them_on_and_labels_the_pads() {
         let mut app = app();
-        let notes = PAD_PAGES.len();
+        let notes = PITCH_CARD + 1;
         app.set_card(notes, 5, share_of(2, LevelsOf::ALL.len()));
         assert!(app.levels && app.levels_of == LevelsOf::Filter);
         assert_eq!(app.os_cards()[notes].controls[5].value, "Filter");
@@ -407,5 +563,26 @@ mod tests {
         assert!(shape.filter < 0.1 && shape.length == 1.0);
         let ((_, tune, _), name, _) = LevelsOf::Pitch.play(15, 100);
         assert_eq!((tune, name.as_str()), (7, "+7"));
+    }
+
+    #[test]
+    fn the_repeat_knob_is_what_repeat_comes_back_with_and_arpeggio_says_it_needs_it() {
+        let mut app = app();
+        let (notes, timing) = (PITCH_CARD + 1, PITCH_CARD + 2);
+        app.set_card(notes, 3, 1.0);
+        assert!(
+            app.os_cards()[notes].controls[3]
+                .value
+                .ends_with("(on REPEAT)")
+        );
+        assert!(app.message.as_ref().unwrap().0.contains("REPEAT"));
+        // 1/8, the second rate.
+        app.set_card(timing, 0, share_of(2, REPEATS.len() + 1));
+        assert_eq!(app.repeat, Some(1));
+        assert!(!app.os_cards()[notes].controls[3].value.contains("REPEAT"));
+        app.press(Key::Repeat);
+        assert_eq!(app.repeat, None);
+        app.press(Key::Repeat);
+        assert_eq!(app.repeat, Some(1));
     }
 }

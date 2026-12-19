@@ -19,7 +19,7 @@ pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
 
-use super::{App, Key, Recording, Screen};
+use super::{App, Key, PadRole, Recording, Screen};
 use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
 use crate::screen::os::{
@@ -64,6 +64,7 @@ impl App {
         // A name being typed is kept as typed, and keys play pads again. Sheets close too.
         self.finish_typing();
         self.project_sheet = None;
+        self.fx_pick = None;
         if !self.exporting() {
             self.export_choice.open = false;
         }
@@ -73,7 +74,9 @@ impl App {
 
     /// Something on the full-window screen moves by itself: a pad fading, a playhead.
     pub fn os_moving(&self) -> bool {
+        // An armed RECORD or OVERDUB blinks.
         self.playing()
+            || self.recording == Recording::Armed
             || self.play_share().is_some()
             || self
                 .lit
@@ -89,17 +92,20 @@ impl App {
         let pads = self.pads().to_vec();
         let chosen_pad = self.pad().cloned().unwrap_or_default();
         let chosen_name = self.name();
+        let role = self.pad_role();
         let cells = (first..first + PADS_PER_BANK)
             .map(|index| {
                 let key = index - first;
                 // Notes and 16 Levels: every pad plays the selected sound, its own way.
-                let plays = match self.scale {
-                    Some(scale) => Some((crate::app::note_name(self.pad_note(scale, key)), None)),
-                    None if self.levels => {
+                let plays = match role {
+                    PadRole::Notes(scale) => {
+                        Some((crate::app::note_name(self.pad_note(scale, key)), None))
+                    }
+                    PadRole::Levels => {
                         let (_, name, fill) = self.levels_of.play(key, 100);
                         Some((name, Some(fill)))
                     }
-                    None => None,
+                    _ => None,
                 };
                 if let Some((plays, level)) = plays {
                     return PadCell {
@@ -114,6 +120,7 @@ impl App {
                         },
                         plays: Some(plays),
                         level,
+                        does: None,
                     };
                 }
                 let pad = pads.get(index).cloned().unwrap_or_default();
@@ -133,6 +140,7 @@ impl App {
                     lit,
                     plays: None,
                     level: None,
+                    does: self.pad_does(role, index),
                 }
             })
             .collect();
@@ -172,9 +180,12 @@ impl App {
             light: self.light,
             playing: self.playing(),
             armed: self.recording == Recording::Armed,
-            recording: self.recording == Recording::On || self.overdub,
+            recording: self.recording == Recording::On,
+            overdub: self.overdub,
+            blink: crate::app::blink(),
+            shift: self.shift,
             tempo: sequence.tempo,
-            click: self.click,
+            click: self.click_light() > 0.5,
             undo: (!self.past.is_empty(), !self.future.is_empty()),
             counter: self.playing().then(|| self.counter()),
             typing: self.typed_tempo().map(str::to_owned),
@@ -211,7 +222,7 @@ impl App {
             pad: (self.selection.pad / PADS_PER_BANK == self.bank)
                 .then_some(self.selection.pad % PADS_PER_BANK),
             repeat: self.repeat.map(|repeat| {
-                let rate = crate::app::REPEATS[repeat].0.replace(" triplet", "T");
+                let rate = crate::app::rate_words(repeat);
                 if self.latch {
                     format!("{rate} kept")
                 } else {
@@ -234,6 +245,7 @@ impl App {
             pointer: self.os_pointer,
             window: self.big_screen,
             progress: self.record_progress(),
+            warn: self.replacing_hits(),
             cards: if tab == Tab::Program {
                 self.os_cards()
             } else {
@@ -261,6 +273,11 @@ impl App {
                     .any(|one| usize::from(one.knob) == knob)
             }),
             echo_time: self.project.mix.echo_time,
+            fx_picker: if tab == Tab::Mixer {
+                self.os_fx_picker()
+            } else {
+                None
+            },
             xy: self.xy.then_some([self.master.filter, self.master.echo]),
             browser: if tab == Tab::Sounds {
                 self.os_browser()
@@ -302,6 +319,25 @@ impl App {
         if self.text.is_some() && !typing_here {
             self.finish_typing();
         }
+        // A press off the open effect picker shuts it, as a tap beside a list does.
+        let picking = matches!(
+            hit.spot,
+            Spot::StripEffects(_)
+                | Spot::EffectPick(_)
+                | Spot::EffectAmount
+                | Spot::EffectDone
+                | Spot::EffectCard
+        );
+        if !picking {
+            self.fx_pick = None;
+        }
+        // So does one off the BPM being typed: a whole tempo is kept, anything less is dropped.
+        if !matches!(
+            hit.spot,
+            Spot::Tempo | Spot::TempoNudge(_) | Spot::TempoSet(_) | Spot::TempoKeys
+        ) {
+            self.leave_typing_tempo();
+        }
         if self.project_press(hit) || self.export_press(hit) {
             return Ask::Nothing;
         }
@@ -329,9 +365,12 @@ impl App {
             Spot::Play => self.press(Key::Play),
             Spot::Stop => self.press(Key::Stop),
             Spot::Record => self.press(Key::Record),
+            Spot::Overdub => self.press(Key::Overdub),
             Spot::Tempo => self.os_from = self.sequence().tempo,
-            // A beat a click, a tenth with SHIFT held.
-            Spot::TempoBy(by) => self.step_tempo(by, self.shift),
+            // A BPM a click, 0.1 BPM with SHIFT held.
+            Spot::TempoBy(by) => self.hold_tempo(by),
+            Spot::TempoNudge(by) => self.nudge_typed_tempo(by),
+            Spot::TempoSet(tempo) => self.preset_tempo(tempo),
             Spot::Tap => self.press(Key::Tap),
             Spot::Click => self.press(Key::Click),
             Spot::Undo(back) => self.undo(back),
@@ -353,9 +392,7 @@ impl App {
                 }
             }),
             // The selected pad moves along, as with the BANK key.
-            Spot::Bank(bank) => {
-                self.select(bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK)
-            }
+            Spot::Bank(bank) => self.show_bank(bank),
             // Higher up on a pad is harder, as on the device.
             Spot::Pad(pad) | Spot::Row(pad) => {
                 let velocity = crate::screen::os::pad_velocity(hit.up(y));
@@ -369,6 +406,7 @@ impl App {
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             Spot::AddFile => return Ask::ChooseFile,
             Spot::Export(_) => self.open_export(),
+            Spot::Project(_) => self.open_project_sheet(false),
             Spot::FindFile => {
                 if let Some(id) = self.browse_chosen() {
                     return Ask::FindFile(id);
@@ -419,13 +457,17 @@ impl App {
             // A click on the BPM that didn't move it lets you type one.
             Spot::Tempo if self.os.is_some() && self.sequence().tempo == self.os_from => {
                 self.start_typing_tempo();
+                self.say("Type a tempo and Enter, or press the keys under it. Esc: as it was");
             }
             Spot::Pad(pad) | Spot::Row(pad) => self.release_pad(pad),
             Spot::Key(row) => self.release_pad(KEY_HELD + row),
+            Spot::Xy => self.end_xy(),
+            Spot::TempoBy(_) => self.tempo_held = None,
             _ => {}
         }
         self.os_paint = None;
         self.os_stretch = None;
+        self.os_grab = None;
         self.last_edit = None;
         self.changed = true;
     }
@@ -471,6 +513,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::model::Event;
     use crate::screen::os::draw;
 
     pub(super) fn app() -> App {
@@ -597,7 +640,7 @@ mod tests {
     fn the_octave_moves_every_pad_and_its_name() {
         let mut app = app();
         app.press(crate::app::Key::Notes);
-        app.set_card(crate::app::pages::PAD_PAGES.len(), 4, 1.0);
+        app.set_card(crate::app::pages::PAD_PAGES.len() + 1, 4, 1.0);
         assert_eq!(app.octave, 2);
         assert_eq!(app.os_view().pads[8].plays.as_deref(), Some("C5"));
         assert_eq!(app.pad_note(0, 8), 24);
@@ -845,6 +888,59 @@ mod tests {
         assert_eq!(app.os_view().hint, "");
     }
 
+    #[test]
+    fn typing_a_tempo_keeps_the_bpm_shown_and_a_tap_elsewhere_leaves_it() {
+        let mut app = app();
+        app.open_os();
+        let was = app.sequence().tempo;
+        let field = find(&mut app, |spot| *spot == Spot::Tempo);
+        app.os_press(field, middle(field));
+        app.os_release(field);
+        // Nothing typed yet: the BPM is still there, selected, for what is typed to replace.
+        let view = app.os_view();
+        assert_eq!((view.typing.as_deref(), view.tempo), (Some(""), was));
+        // Another tab: nothing was typed, so the tempo stays and the field is plain again.
+        let grid = find(&mut app, |spot| *spot == Spot::Tab(Tab::Grid));
+        app.os_press(grid, middle(grid));
+        assert_eq!((app.typed_tempo(), app.sequence().tempo), (None, was));
+        // A whole tempo typed is kept when the next tap lands elsewhere.
+        app.os_press(field, middle(field));
+        app.os_release(field);
+        for digit in [9, 2] {
+            app.type_tempo(crate::app::tempo::TypeKey::Digit(digit));
+        }
+        let bars = find(&mut app, |spot| *spot == Spot::Bars(1));
+        app.os_press(bars, middle(bars));
+        assert_eq!((app.typed_tempo(), app.sequence().tempo), (None, 92.0));
+    }
+
+    #[test]
+    fn stop_on_the_top_bar_turns_overdub_off_as_the_key_does() {
+        let mut app = app();
+        app.open_os();
+        let overdub = find(&mut app, |spot| *spot == Spot::Overdub);
+        app.os_press(overdub, middle(overdub));
+        assert!(app.os_view().overdub);
+        let stop = find(&mut app, |spot| *spot == Spot::Stop);
+        app.os_press(stop, middle(stop));
+        assert!(!app.os_view().overdub);
+        // The same on the device's own keys.
+        app.press(Key::Overdub);
+        app.press(Key::Play);
+        app.press(Key::Stop);
+        assert!(!app.os_view().overdub);
+    }
+
+    #[test]
+    fn change_sound_opens_sounds_on_the_selected_pad() {
+        let mut app = app();
+        app.select(2);
+        let change = find_on(&mut app, Tab::Main, |spot| *spot == Spot::ChangeSound);
+        app.os_press(change, middle(change));
+        assert_eq!(app.os, Some(Tab::Sounds));
+        assert_eq!(app.os_view().browser.pad, "A03");
+    }
+
     fn hit(app: &mut App, pad: u8, position: u64) {
         app.played(crate::audio::engine::Report::Hit {
             pad,
@@ -883,6 +979,148 @@ mod tests {
         app.overdub = true;
         hit(&mut app, 1, 24_000);
         assert_eq!(pads(&app), [(0, 0), (1, 480), (1, 960)]);
+    }
+
+    #[test]
+    fn record_over_hits_warns_on_the_touch_screen_and_says_what_it_replaced() {
+        let mut app = app();
+        let events = &mut app.sequence_mut_for_test().tracks[0].events;
+        events.clear();
+        for (pad, tick) in [(2, 0), (2, 480), (2, 960), (1, 240)] {
+            events.push(Event {
+                tick,
+                pad,
+                velocity: 100,
+                tune: 0,
+                length: 120,
+                chance: 100,
+                ratchet: 1,
+                shape: Default::default(),
+            });
+        }
+        app.open_os();
+        let record = find(&mut app, |spot| *spot == Spot::Record);
+        app.os_press(record, middle(record));
+        // Armed over a beat: the line the touch screen shows warns, in the accent colour.
+        let view = app.os_view();
+        let (_, words) = view.progress.expect("armed");
+        assert!(
+            words.contains("replace their old hits. OVERDUB keeps them"),
+            "{words}"
+        );
+        assert!(view.warn);
+        // The take plays two pads over: three hits of one, one of the other go.
+        app.recording = Recording::On;
+        app.start_pass();
+        hit(&mut app, 2, 0);
+        hit(&mut app, 1, 6000);
+        assert!(app.os_view().warn);
+        let now = std::time::Instant::now();
+        app.record_pass = Some((now - std::time::Duration::from_secs(2), now));
+        app.tick();
+        let hint = app.os_view().hint;
+        let (two, one) = (app.sound_on(2).unwrap(), app.sound_on(1).unwrap());
+        assert_eq!(
+            hint,
+            format!("Replaced 4 hits on {two}, {one}. UNDO brings them back")
+        );
+        assert!(!app.os_view().warn);
+    }
+
+    #[test]
+    fn overdub_never_warns_and_an_empty_sequence_just_waits() {
+        let mut app = app();
+        app.sequence_mut_for_test().tracks[0].events.clear();
+        app.press(Key::Record);
+        let (_, words) = app.record_progress().unwrap();
+        assert!(
+            words.starts_with("Waiting for your first hit, then"),
+            "{words}"
+        );
+        assert!(!app.replacing_hits());
+        app.press(Key::Stop);
+        hit_on(&mut app);
+        app.press(Key::Overdub);
+        assert!(!app.replacing_hits());
+    }
+
+    fn hit_on(app: &mut App) {
+        app.sequence_mut_for_test().tracks[0].events.push(Event {
+            tick: 0,
+            pad: 0,
+            velocity: 100,
+            tune: 0,
+            length: 120,
+            chance: 100,
+            ratchet: 1,
+            shape: Default::default(),
+        });
+    }
+
+    #[test]
+    fn typing_a_tempo_shows_keys_to_set_it_by_touch() {
+        let mut app = app();
+        app.open_os();
+        app.set_tempo(100.0);
+        assert!(
+            (draw(&app.os_view(), (1080, 800), 1.0).1.iter())
+                .all(|hit| !matches!(hit.spot, Spot::TempoNudge(_) | Spot::TempoSet(_)))
+        );
+        let field = find(&mut app, |spot| *spot == Spot::Tempo);
+        app.os_press(field, middle(field));
+        app.os_release(field);
+        // A step key moves the tempo and typing goes on, for another key or digits.
+        let up = find(&mut app, |spot| *spot == Spot::TempoNudge(10));
+        assert!(up.rect[3] >= 44.0, "big enough for a finger");
+        app.os_press(up, middle(up));
+        app.os_release(up);
+        assert_eq!(app.sequence().tempo, 110.0);
+        assert_eq!(app.typed_tempo(), Some(""));
+        let down = find(&mut app, |spot| *spot == Spot::TempoNudge(-1));
+        app.os_press(down, middle(down));
+        assert_eq!(app.sequence().tempo, 109.0);
+        // What was typed counts: 9 then 0 and -1 makes 89.
+        app.type_tempo(crate::app::tempo::TypeKey::Digit(9));
+        app.type_tempo(crate::app::tempo::TypeKey::Digit(0));
+        app.os_press(down, middle(down));
+        assert_eq!(app.sequence().tempo, 89.0);
+        // A common tempo is set at once, and typing ends.
+        let ninety = find(&mut app, |spot| *spot == Spot::TempoSet(90));
+        app.os_press(ninety, middle(ninety));
+        app.os_release(ninety);
+        assert_eq!((app.sequence().tempo, app.typed_tempo()), (90.0, None));
+        // The keyboard still works.
+        app.start_typing_tempo();
+        for digit in [1, 3, 5] {
+            app.type_tempo(crate::app::tempo::TypeKey::Digit(digit));
+        }
+        app.type_tempo(crate::app::tempo::TypeKey::Done);
+        assert_eq!(app.sequence().tempo, 135.0);
+    }
+
+    #[test]
+    fn holding_the_tempo_plus_keeps_stepping_until_let_go() {
+        let mut app = app();
+        app.open_os();
+        app.set_tempo(100.0);
+        let more = find(&mut app, |spot| *spot == Spot::TempoBy(1));
+        app.os_press(more, middle(more));
+        assert_eq!(app.sequence().tempo, 101.0);
+        assert!(app.next_wake().is_some());
+        // Held well past the wait: it stepped on, by one and then by five.
+        let (by, _, _) = app.tempo_held.unwrap();
+        app.tempo_held = Some((
+            by,
+            std::time::Instant::now() - std::time::Duration::from_secs(2),
+            0,
+        ));
+        app.tick();
+        assert!(app.sequence().tempo > 120.0, "{}", app.sequence().tempo);
+        app.os_release(more);
+        let now = app.sequence().tempo;
+        app.tick();
+        assert_eq!(app.sequence().tempo, now);
+        assert!(app.tempo_held.is_none());
     }
 
     #[test]
@@ -925,6 +1163,7 @@ mod tests {
         let mut app = app();
         app.sequence_mut_for_test().tracks[0].events.clear();
         app.sequence_mut_for_test().swing = 0.5;
+        app.sequence_mut_for_test().length = Length::Bars(2);
         app.recording = Recording::On;
         app.start_pass();
         app.grid = 0;
@@ -956,12 +1195,12 @@ mod tests {
         app.open_os();
         app.os = Some(Tab::Grid);
         let sequence = app.sequence().clone();
-        assert_eq!(app.os_grid(&sequence).total, 32);
+        assert_eq!(app.os_grid(&sequence).total, 16);
         app.grid = PPQ / 8;
-        assert_eq!(app.os_grid(&sequence).total, 64);
+        assert_eq!(app.os_grid(&sequence).total, 32);
         app.grid = PPQ / 6;
         let grid = app.os_grid(&sequence);
-        assert_eq!((grid.total, grid.bar, grid.beat), (48, 24, 6));
+        assert_eq!((grid.total, grid.bar, grid.beat), (24, 24, 6));
     }
 
     #[test]
@@ -998,7 +1237,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lane_also_sets_chance_and_repeats() {
+    fn the_lane_also_sets_chance_roll_and_length() {
         let mut app = app();
         app.open_os();
         app.os = Some(Tab::Grid);
@@ -1016,7 +1255,7 @@ mod tests {
                 .copied()
                 .unwrap()
         };
-        for (kind, share) in [(1, 0.5), (2, 0.5)] {
+        for (kind, share) in [(1, 0.5), (2, 0.5), (3, 0.5)] {
             let key = find(&mut app, |spot| *spot == Spot::LaneKind(kind));
             app.os_press(key, middle(key));
             let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
@@ -1030,9 +1269,57 @@ mod tests {
         let event = first(&app);
         assert!((45..=55).contains(&event.chance), "{}", event.chance);
         assert_eq!(event.ratchet, 4);
+        // A tap on Length steps one length on, from a sixteenth to an eighth, and says so.
+        assert_eq!(event.length, PPQ / 2);
+        assert_eq!(app.message.as_ref().unwrap().0, "Length 1/8");
         let view = app.os_view();
-        assert_eq!(view.grid.lane_kind, 2);
+        assert_eq!(view.grid.lane_kind, 3);
         assert_eq!(view.grid.marks[0][0].1, 4);
+        assert_eq!(crate::screen::os::lane_words(3, view.grid.lane[0]), "1/8");
+        // The hit shows how long it lasts: two cells of the grid.
+        assert_eq!(view.grid.lengths[0][0], 2.0);
+        // Dragged, it goes by height: halfway is a quarter note, as on the Length knob.
+        let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
+        let [lx, ly, _, lh] = lane.rect;
+        app.os_drag(
+            lane,
+            (lx + 1.0, ly + lh - 2.0 - 0.5 * (lh - 18.0)),
+            (0.0, -4.0),
+        );
+        assert_eq!(first(&app).length, PPQ);
+        assert_eq!(
+            crate::screen::os::lane_words(3, app.os_view().grid.lane[0]),
+            "1/4"
+        );
+    }
+
+    #[test]
+    fn taps_on_the_length_lane_step_through_every_length_and_round() {
+        let mut app = app();
+        app.open_os();
+        app.os = Some(Tab::Grid);
+        let cells = find(&mut app, |spot| matches!(spot, Spot::Cells { .. }));
+        let [x, y, _, _] = cells.rect;
+        if !app.has_hit(app.bank * PADS_PER_BANK, 0, None) {
+            app.os_press(cells, (x + 1.0, y + 1.0));
+            app.os_release(cells);
+        }
+        let key = find(&mut app, |spot| *spot == Spot::LaneKind(3));
+        app.os_press(key, middle(key));
+        let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
+        // Near the top, where a drag would make it a whole bar: a tap only steps one on.
+        let (lx, ly) = (lane.rect[0] + 1.0, lane.rect[1] + 10.0);
+        let mut seen = Vec::new();
+        for _ in 0..crate::screen::os::NOTE_LENGTHS.len() {
+            app.os_press(lane, (lx, ly));
+            app.os_release(lane);
+            seen.push(app.message.as_ref().unwrap().0.clone());
+        }
+        assert_eq!(
+            seen,
+            ["1/8", "3/16", "1/4", "3/8", "1/2", "3/4", "1 bar", "1/16"]
+                .map(|one| format!("Length {one}"))
+        );
     }
 
     #[test]

@@ -122,7 +122,8 @@ pub const GROUPS: [(&str, &[Shortcut]); 4] = [
             held(KeyCode::KeyN, Key::Notes, alt!("N"), "Notes"),
             held(KeyCode::Semicolon, Key::Full, alt!(";"), "Always Hard"),
             held(KeyCode::KeyM, Key::Mute, alt!("M"), "Mute"),
-            one(KeyCode::Backspace, Key::Erase, "Delete", "Erase"),
+            // Delete alone must not turn ERASE on by surprise: it eats hits pad by pad.
+            held(KeyCode::Backspace, Key::Erase, alt!("Delete"), "Erase"),
             one(KeyCode::Slash, Key::Copy, "/", "Copy"),
         ],
     ),
@@ -285,6 +286,12 @@ mod tests {
             assert_eq!(key(code, false), None, "{code:?}");
             assert!(key(code, true).is_some(), "{code:?}");
         }
+        assert_eq!(
+            key(KeyCode::Backspace, false),
+            None,
+            "Delete alone erases nothing"
+        );
+        assert_eq!(key(KeyCode::Backspace, true), Some(Key::Erase));
         // Keys that only start or open things still need nothing held.
         assert_eq!(key(KeyCode::Space, false), Some(Key::Play));
         let levels = label(Control::Key(Key::Levels)).unwrap();

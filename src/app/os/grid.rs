@@ -4,7 +4,10 @@ use super::*;
 use crate::app::TIMINGS;
 use crate::project::model::PPQ;
 use crate::project::model::{Event, Sequence};
-use crate::screen::os::{Grid, GridTool, Keys, lane_level};
+use crate::screen::os::{
+    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, lane_level, lane_words, length_at, length_level,
+    length_words,
+};
 
 /// Keys of the piano roll the grid shows at once.
 pub(super) const KEYS: i8 = 16;
@@ -105,6 +108,7 @@ impl App {
                 let value = match lane_kind {
                     1 => f32::from(event.chance.max(1)) / 100.0,
                     2 => f32::from(event.ratchet.max(1)) / 8.0,
+                    3 => length_level((event.length / (PPQ / 4)).max(1)),
                     _ => level,
                 };
                 lane[step - from] = lane[step - from].max(value);
@@ -131,9 +135,7 @@ impl App {
                     late[row][step - from] =
                         ((event.tick % cell) as f32 / cell as f32 + swung).min(1.0);
                     marks[row][step - from] = (f32::from(event.chance) / 100.0, event.ratchet);
-                    if self.os_notes.is_some() {
-                        lengths[row][step - from] = event.length as f32 / cell as f32;
-                    }
+                    lengths[row][step - from] = event.length as f32 / cell as f32;
                 }
                 *here = here.max(level);
             }
@@ -171,6 +173,17 @@ impl App {
             Spot::Cells { .. } => {
                 if let Some((row, step)) = hit.cell(x, y) {
                     let (pad, tune) = self.cell_at(row);
+                    // ERASE on: a cell with a hit loses it, as a lit step does on the device,
+                    // and a drag goes on erasing. Nothing is added.
+                    if self.erase && !self.clearing {
+                        self.select(pad);
+                        if self.has_hit(pad, step, tune) {
+                            self.set_hit(pad, step, tune, false);
+                            self.say("Hit erased. ERASE again: off");
+                        }
+                        self.os_paint = Some(false);
+                        return true;
+                    }
                     // In the piano roll a note is drawn by dragging right, and pressing
                     // where it runs on drags its end.
                     if let Some(tune) = tune
@@ -194,7 +207,7 @@ impl App {
                     }
                 }
             }
-            Spot::LaneKind(kind) => self.os_lane = kind.min(2),
+            Spot::LaneKind(kind) => self.os_lane = kind.min(LANES.len() - 1),
             Spot::Notes => {
                 self.os_notes = match self.os_notes {
                     Some(_) => None,
@@ -212,7 +225,7 @@ impl App {
                 let tune = self.os_notes.unwrap_or(0) + KEYS - 1 - row as i8;
                 self.play_tune(KEY_HELD + row, tune, 100);
             }
-            Spot::Lane { .. } => self.set_lane(hit, x, y),
+            Spot::Lane { .. } => self.set_lane(hit, x, y, true),
             Spot::Snap(index) => {
                 let (name, ticks) = TIMINGS[index.min(TIMINGS.len() - 1)];
                 self.grid = ticks;
@@ -253,7 +266,7 @@ impl App {
                     }
                 }
             }
-            Spot::Lane { .. } => self.set_lane(hit, x, y),
+            Spot::Lane { .. } => self.set_lane(hit, x, y, false),
             _ => return false,
         }
         true
@@ -342,9 +355,10 @@ impl App {
         });
     }
 
-    /// The lane under the pointer: how hard, how likely or how many times the selected pad
-    /// plays on that step.
-    fn set_lane(&mut self, hit: Hit, x: f32, y: f32) {
+    /// The lane under the pointer: how hard, how likely, how many times or how long the
+    /// selected pad plays on that step. A tap on Length steps to the next length; a drag sets
+    /// it by height.
+    fn set_lane(&mut self, hit: Hit, x: f32, y: f32, tap: bool) {
         let up = lane_level(hit.rect, y);
         match self.os_lane {
             1 => {
@@ -353,10 +367,42 @@ impl App {
             }
             2 => {
                 let ratchet = (up * 8.0).round().clamp(1.0, 8.0) as u8;
-                self.set_on_step(hit, x, y, "repeats", move |event| event.ratchet = ratchet);
+                self.set_on_step(hit, x, y, "roll", move |event| event.ratchet = ratchet);
+            }
+            3 => {
+                // Only where the selected pad has a hit.
+                let Some(now) = self.length_here(hit, x, y) else {
+                    return;
+                };
+                let sixteenths = if tap {
+                    let at = NOTE_LENGTHS.iter().position(|one| *one > now);
+                    NOTE_LENGTHS[at.unwrap_or(0)]
+                } else {
+                    length_at(up)
+                };
+                let length = sixteenths * (PPQ / 4);
+                self.set_on_step(hit, x, y, "length", move |event| event.length = length);
+                self.say(format!("Length {}", length_words(sixteenths)));
             }
             _ => self.set_velocity(hit, x, y),
         }
+    }
+
+    /// How long, in sixteenths, the selected pad's hit lasts on the step under the pointer.
+    fn length_here(&self, hit: Hit, x: f32, y: f32) -> Option<u32> {
+        let (_, step) = hit.cell(x, y)?;
+        let pad = self.selection.pad as u8;
+        let notes = self.os_notes;
+        let cell = self.cell_ticks();
+        self.sequence().tracks[self.selection.track]
+            .events
+            .iter()
+            .find(|event| {
+                event.pad == pad
+                    && (event.tick / cell) as usize == step
+                    && notes.is_none_or(|low| (low..low.saturating_add(KEYS)).contains(&event.tune))
+            })
+            .map(|event| event.length / (PPQ / 4))
     }
 
     fn set_on_step(
@@ -396,16 +442,43 @@ impl App {
         let cell = self.cell_ticks();
         let shown =
             move |tune: i8| notes.is_none_or(|low| (low..low.saturating_add(KEYS)).contains(&tune));
-        self.edit_sequence("velocity", |sequence| {
+        let here = |event: &Event| {
+            event.pad == pad && (event.tick / cell) as usize == step && shown(event.tune)
+        };
+        // Anywhere in the step's column: the hit there takes the strength, and the line
+        // under the page says it, since a finger hides the bar it sets.
+        if !self.sequence().tracks[track].events.iter().any(here) {
+            self.say(format!("{} has no hit on this step", self.name()));
+            return;
+        }
+        self.edit_sequence("strength", |sequence| {
             for event in &mut sequence.tracks[track].events {
-                if event.pad == pad && (event.tick / cell) as usize == step && shown(event.tune) {
+                if here(event) {
                     event.velocity = velocity;
                 }
             }
         });
+        self.say(format!(
+            "Strength {}",
+            lane_words(0, f32::from(velocity) / 127.0)
+        ));
     }
 
     /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
+    /// Every pad's hits in the sequence move onto SNAP's grid, as one change UNDO takes back.
+    pub(in crate::app) fn snap_every_hit(&mut self) {
+        let (snap, ticks) = (self.grid, self.sequence().ticks().max(1));
+        if snap == 0 {
+            return;
+        }
+        self.edit_sequence("fix timing", |sequence| {
+            for track in &mut sequence.tracks {
+                snap_onto(&mut track.events, snap, ticks, |_| true);
+            }
+        });
+        self.say("Every pad's hits are on the grid. UNDO takes it back");
+    }
+
     pub(in crate::app) fn grid_tool(&mut self, tool: GridTool) {
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
         let (cell, snap) = (self.cell_ticks(), self.grid);
@@ -437,15 +510,7 @@ impl App {
             GridTool::FixTiming if snap > 0 => {
                 self.edit_sequence("fix timing", |sequence| {
                     let events = &mut sequence.tracks[track].events;
-                    for event in events.iter_mut().filter(|event| event.pad == pad) {
-                        event.tick = crate::project::pattern::quantize(event.tick, snap, ticks);
-                    }
-                    // Two hits pulled onto the same line become one, the harder one.
-                    events.sort_by_key(|event| {
-                        (event.pad, event.tune, event.tick, u8::MAX - event.velocity)
-                    });
-                    events.dedup_by_key(|event| (event.pad, event.tune, event.tick));
-                    events.sort_by_key(|event| event.tick);
+                    snap_onto(events, snap, ticks, |event| event.pad == pad);
                 });
                 self.say(format!("{name}'s hits are on the grid"));
             }
@@ -484,8 +549,92 @@ impl App {
                     sequence.moves.extend(moves);
                     sequence.length = Length::Bars(bars * 2);
                 });
-                self.say(format!("{} bars, playing what was there twice", bars * 2));
+                self.say(if self.screen == Screen::Steps && self.os.is_none() {
+                    format!("{} bars now. Turn SELECT past 16 to see them", bars * 2)
+                } else {
+                    format!("{} bars, playing what was there twice", bars * 2)
+                });
             }
         }
+    }
+}
+
+/// Moves the hits `which` picks onto the nearest line of a `snap`-tick grid. Two hits pulled
+/// onto the same line become one, the harder one.
+fn snap_onto(events: &mut Vec<Event>, snap: u32, ticks: u32, which: impl Fn(&Event) -> bool) {
+    for event in events.iter_mut().filter(|event| which(event)) {
+        event.tick = crate::project::pattern::quantize(event.tick, snap, ticks);
+    }
+    events.sort_by_key(|event| (event.pad, event.tune, event.tick, u8::MAX - event.velocity));
+    events.dedup_by_key(|event| (event.pad, event.tune, event.tick));
+    events.sort_by_key(|event| event.tick);
+}
+
+#[cfg(test)]
+mod erase_tests {
+    use super::super::tests::{app, find_on};
+    use super::*;
+
+    /// With ERASE lit, a click on the grid takes a hit away and never adds one, as ERASE and
+    /// a lit step do on the device.
+    #[test]
+    fn erase_on_the_grid_only_takes_hits_away() {
+        let mut app = app();
+        let cells = find_on(&mut app, Tab::Grid, |spot| {
+            matches!(spot, Spot::Cells { .. })
+        });
+        let [x, y, w, h] = cells.rect;
+        let steps = app.os_view().grid.steps as f32;
+        let (row_y, step_w) = (y + h / 16.0 * 5.5, w / steps);
+        let pad = app.bank * PADS_PER_BANK + 5;
+        if !app.has_hit(pad, 2, None) {
+            app.os_press(cells, (x + step_w * 2.5, row_y));
+            app.os_release(cells);
+        }
+        assert!(app.has_hit(pad, 2, None));
+        app.press(Key::Erase);
+        app.os_press(cells, (x + step_w * 2.5, row_y));
+        app.os_release(cells);
+        assert!(!app.has_hit(pad, 2, None), "the hit is erased");
+        app.os_press(cells, (x + step_w * 2.5, row_y));
+        app.os_release(cells);
+        assert!(!app.has_hit(pad, 2, None), "and not put back");
+    }
+
+    /// A tap anywhere in a step's column of the Strength lane sets that hit, high or low,
+    /// on the stem or beside it, and the line under the page says how strong.
+    #[test]
+    fn a_tap_anywhere_in_a_column_sets_its_strength_and_says_it() {
+        let mut app = app();
+        let events = &mut app.sequence_mut_for_test().tracks[0].events;
+        events.clear();
+        events.push(Event {
+            tick: 2 * STEP,
+            pad: 0,
+            velocity: 100,
+            tune: 0,
+            length: STEP,
+            chance: 100,
+            ratchet: 1,
+            shape: Default::default(),
+        });
+        app.select(0);
+        let lane = find_on(&mut app, Tab::Grid, |spot| {
+            matches!(spot, Spot::Lane { .. })
+        });
+        let [x, _, w, _] = lane.rect;
+        let step_w = w / app.os_view().grid.steps as f32;
+        let (floor, room) = (lane.rect[1] + lane.rect[3] - 2.0, lane.rect[3] - 20.0);
+        // Near the column's left edge, well off the stem, at 40% of the way up.
+        app.os_press(lane, (x + step_w * 2.1, floor - room * 0.4));
+        app.os_release(lane);
+        let velocity = app.sequence().tracks[0].events[0].velocity;
+        assert!((49..=53).contains(&velocity), "{velocity}");
+        let percent = (f32::from(velocity) / 127.0 * 100.0).round();
+        assert_eq!(app.os_view().hint, format!("Strength {percent}%"));
+        // A column with no hit of the pad says so, and changes nothing.
+        app.os_press(lane, (x + step_w * 5.5, floor - room * 0.9));
+        assert!(app.os_view().hint.contains("no hit on this step"));
+        assert_eq!(app.sequence().tracks[0].events[0].velocity, velocity);
     }
 }

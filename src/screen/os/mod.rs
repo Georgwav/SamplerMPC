@@ -24,9 +24,12 @@ mod song;
 mod sounds;
 
 pub use export::{ExportSpot, ExportView};
-pub use grid::{Grid, GridTool, Keys, LANES, SNAP_NAMES, lane_level, lane_words};
+pub use grid::{
+    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, SNAP_NAMES, lane_level, lane_words, length_at,
+    length_level, length_words,
+};
 pub use main::pad_velocity;
-pub use mixer::{MixStrip, Out};
+pub use mixer::{EFFECT_NAMES, EffectPicker, MixStrip, Out};
 pub use program::{Card, Control};
 pub use project::{ProjectSpot, ProjectView};
 pub use record::{LENGTHS, Rec, RecState};
@@ -74,11 +77,18 @@ pub struct View {
     pub tab: Tab,
     pub light: bool,
     pub playing: bool,
-    /// Waiting for the first hit, or recording.
+    /// RECORD or OVERDUB waits for the first hit or PLAY: the armed key blinks.
     pub armed: bool,
+    /// A take runs: RECORD is lit.
     pub recording: bool,
+    /// OVERDUB is on, armed or adding.
+    pub overdub: bool,
+    /// The half second an armed key is lit.
+    pub blink: bool,
+    /// SHIFT is held: Tap reads MATCH, as printed under the device's key.
+    pub shift: bool,
     pub tempo: f64,
-    /// The metronome clicks while recording.
+    /// The metronome's light: on, and beating while it clicks.
     pub click: bool,
     /// There is something to undo, and something to redo.
     pub undo: (bool, bool),
@@ -114,6 +124,8 @@ pub struct View {
     pub window: bool,
     /// While recording: how far through, and what to say about it.
     pub progress: Option<(f32, String)>,
+    /// RECORD would replace hits of the pads played: the recording line stands out.
+    pub warn: bool,
     /// Program: every value of the selected pad, a card per page, then Notes and Timing.
     pub cards: Vec<Card>,
     /// Mixer: the sixteen pads of the bank, and the live effects on everything.
@@ -125,6 +137,8 @@ pub struct View {
     /// While the pads are FX pads: where the filter and the echo are, 0 to 1.
     pub xy: Option<[f32; 2]>,
     pub echo_time: u8,
+    /// The Mixer's effect picker, while it is open.
+    pub fx_picker: Option<EffectPicker>,
     pub browser: Browser,
     pub song: SongView,
     /// The export sheet, over everything, while it is open.
@@ -183,6 +197,8 @@ pub struct PadCell {
     pub plays: Option<String>,
     /// With 16 Levels on, how hard it plays, 0 to 1.
     pub level: Option<f32>,
+    /// While COPY, MUTE, SOLO, ERASE or CLEAR PAD has the pads: what a press on this one does.
+    pub does: Option<String>,
 }
 
 /// The selected pad's main values.
@@ -224,10 +240,18 @@ pub enum Spot {
     Play,
     Stop,
     Record,
+    /// Adds to the beat, keeping what is there.
+    Overdub,
     /// Dragged up or across to change.
     Tempo,
-    /// One beat a minute slower or faster.
+    /// One beat a minute slower or faster; held, it goes on.
     TempoBy(i32),
+    /// Under the BPM while it is typed: a key that moves the tempo by so many BPM.
+    TempoNudge(i32),
+    /// Under the BPM while it is typed: a key that sets a common tempo.
+    TempoSet(u16),
+    /// The card round those keys: a press between them does nothing.
+    TempoKeys,
     Tap,
     /// The metronome on or off.
     Click,
@@ -259,6 +283,10 @@ pub enum Spot {
     /// How the selected pad plays: once, while held, or looped.
     Mode(usize),
     Mute,
+    /// Takes the selected pad's sound off, as CLEAR PAD does.
+    ClearPad,
+    /// Opens Sounds to put another sound on the selected pad.
+    ChangeSound,
     /// A pad's name in the grid: plays and picks it.
     Row(usize),
     Value(Value),
@@ -355,8 +383,16 @@ pub enum Spot {
     XyOff,
     /// The FX pads' card itself, so clicks on it don't reach the page beneath.
     XyCard,
-    /// A mixer strip's effects: opens them on the Program tab.
+    /// A mixer strip's effects: opens the effect picker over the strips.
     StripEffects(usize),
+    /// An effect in the picker, by its place in `EFFECT_NAMES`; 0 is None.
+    EffectPick(usize),
+    /// How much of the effect picked.
+    EffectAmount,
+    /// Shuts the effect picker.
+    EffectDone,
+    /// The picker itself, so presses between its keys don't reach the strips beneath.
+    EffectCard,
     /// Clears the recorded moves of a Whole Mix knob.
     ClearMoves(usize),
     /// How far apart echoes are, one of `ECHO_TIMES`.
@@ -512,6 +548,18 @@ static VALUE_SIZES: LazyLock<Vec<f32>> = LazyLock::new(|| design::numbers("os.si
 
 /// The step of a scale nearest to `size`, so every page draws from the same few sizes.
 /// Bigger than the last step is a display size and stays as asked.
+/// The largest step of the type scale, no larger than `size`, at which `words` fit in `room`.
+fn fitted(words: &str, size: f32, room: f32) -> f32 {
+    let mut size = size;
+    while measure(&TEXT, words, size) > room {
+        match TEXT_SIZES.iter().rev().find(|step| **step < size) {
+            Some(step) => size = *step,
+            None => break,
+        }
+    }
+    size
+}
+
 fn on_scale(scale: &[f32], size: f32) -> f32 {
     match scale.last() {
         Some(&last) if size <= last => scale
@@ -530,7 +578,9 @@ const GAP: f32 = 14.0;
 /// Room for the window's own buttons at the top left.
 const WINDOW_BUTTONS: f32 = 76.0;
 /// How wide the keys on the right of the top bar are, from Undo to the zoom button.
-const RIGHT_KEYS: f32 = 654.0;
+const RIGHT_KEYS: f32 = 686.0;
+/// The room the tempo's minus and plus keys take in the top bar.
+const TEMPO_STEPS: f32 = 92.0;
 
 struct Ui {
     canvas: Canvas,
@@ -622,8 +672,10 @@ impl Ui {
     }
 
     /// Text centred in a box.
+    /// Words too long for their box step down the type scale, to the caption size, before
+    /// they are cut short.
     fn label(&mut self, words: &str, [x, y, w, h]: [f32; 4], size: f32, color: Color) {
-        let size = on_scale(&TEXT_SIZES, size);
+        let size = fitted(words, on_scale(&TEXT_SIZES, size), w - 8.0);
         self.text(
             words,
             x + w / 2.0,
@@ -784,6 +836,7 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     let mut ui = Ui {
         canvas: Canvas {
             pixels: Pixmap::new(size.0.max(1), size.1.max(1)).expect("the screen has a size"),
+            cut: Vec::new(),
         },
         scale,
         pointer: view.pointer,
@@ -792,7 +845,7 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     };
     ui.canvas.pixels.fill(ui.inks.back);
     let (wide, tall) = (size.0 as f32 / scale, size.1 as f32 / scale);
-    top_bar(&mut ui, view, wide);
+    let (tip, bpm) = top_bar(&mut ui, view, wide);
     let mut area = [
         EDGE,
         TOP_BAR + 6.0,
@@ -818,6 +871,14 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
         xy_card(&mut ui, xy, area);
     }
     status(&mut ui, view, wide, tall);
+    // Typing a BPM: keys to set it by touch, under the field, over the page.
+    if view.typing.is_some() {
+        tempo_keys(&mut ui, bpm, wide);
+    }
+    // Over the page: the device key's name under the transport key the pointer rests on.
+    if let Some((words, under)) = tip {
+        key_tip(&mut ui, words, under, wide);
+    }
     if let Some(export) = &view.export {
         export::sheet(&mut ui, export, wide, tall);
     }
@@ -920,15 +981,30 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
         1.0,
         wide * 0.2,
     );
-    // The project, and that it is saved: everything saves by itself, and this says so.
+    // The beat, and that it is saved: everything saves by itself, and this says so. It is a
+    // key too, to the Beat sheet: save, a new beat, open another, export.
     if !view.project_name.is_empty() {
         let words = format!("{}  ·  {}", view.project_name, view.saved);
-        let x = wide - EDGE - pad_w - 28.0;
-        ui.text(&words, x, base, 13.0, ui.inks.dim, 1.0, wide * 0.18);
+        let w = measure(&TEXT, &words, 13.0).min(wide * 0.18) + 24.0;
+        let key = [wide - EDGE - pad_w - 22.0 - w, base - 19.0, w, 26.0];
+        let ink = ui.face(key, false);
+        ui.text(&words, key[0] + 12.0, base, 13.0, ink, 0.0, w - 24.0);
+        ui.hit(key, Spot::Project(ProjectSpot::Show));
     }
     if let Some((share, words)) = &view.progress {
         ui.fill([EDGE, base - 12.0, 12.0, 12.0], 6.0, ui.inks.accent);
-        ui.text(words, EDGE + 20.0, base, 14.0, ui.inks.ink, 0.0, 220.0);
+        // A take that will replace hits says so in the accent colour, so it is not missed.
+        let ink = if view.warn {
+            ui.inks.accent
+        } else {
+            ui.inks.ink
+        };
+        // Words too long for beside the bar (what an armed key waits for) take its room.
+        if measure(&TEXT, words, 14.0) > 220.0 {
+            ui.text(words, EDGE + 20.0, base, 14.0, ink, 0.0, wide * 0.58);
+            return;
+        }
+        ui.text(words, EDGE + 20.0, base, 14.0, ink, 0.0, 220.0);
         let bar = [EDGE + 240.0, base - 8.0, wide * 0.7 - 260.0, 5.0];
         ui.fill(bar, 2.5, ui.inks.line);
         ui.fill(
@@ -949,7 +1025,35 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
     }
 }
 
-fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
+/// What a transport key of the top bar is, by the name printed on the device's key.
+fn top_key_tip(spot: Spot) -> Option<&'static str> {
+    Some(match spot {
+        Spot::Play => "PLAY",
+        Spot::Stop => "STOP: stops, and OVERDUB too",
+        Spot::Overdub => "OVERDUB: pads add to the beat",
+        Spot::Record => "RECORD: one pass, from the first hit",
+        Spot::Click => "METRONOME: the click on or off",
+        _ => return None,
+    })
+}
+
+/// A name in a small dark box under a key, kept inside the window.
+fn key_tip(ui: &mut Ui, words: &str, [x, y, w, h]: [f32; 4], wide: f32) {
+    let size = on_scale(&TEXT_SIZES, 13.0);
+    let box_w = measure(&TEXT, words, size) + 20.0;
+    let left = (x + w / 2.0 - box_w / 2.0)
+        .min(wide - EDGE - box_w)
+        .max(EDGE);
+    let rect = [left, y + h + 6.0, box_w, 26.0];
+    ui.fill(rect, RADIUS.small, ui.inks.ink);
+    ui.label(words, rect, size, ui.inks.back);
+}
+
+/// Draws the top bar; gives back the name of the transport key under the pointer, and where it is.
+/// The bar across the top. Gives back the tip under a transport key the pointer rests on,
+/// and where the BPM field is.
+fn top_bar(ui: &mut Ui, view: &View, wide: f32) -> (Option<(&'static str, [f32; 4])>, [f32; 4]) {
+    let mut tip = None;
     let left = if view.window { WINDOW_BUTTONS } else { EDGE };
     // The pages, named large like the device's titles; the one shown is underlined. Where the
     // keys on the right need the room, the names close up a little rather than push them off.
@@ -957,8 +1061,15 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         .iter()
         .map(|(_, name)| measure(&TEXT, name, 22.0) + 24.0)
         .sum();
-    let room = wide - left - EDGE - RIGHT_KEYS - 16.0;
-    let fit = (room / natural).clamp(0.6, 1.0);
+    // Never below the small text size: a page name has to stay readable at a glance.
+    let least = on_scale(&TEXT_SIZES, 13.0) / 22.0;
+    let mut room = wide - left - EDGE - RIGHT_KEYS - 16.0;
+    // Where even that doesn't fit, the tempo's minus and plus make way first (see below).
+    let steps = room >= natural * least;
+    if !steps {
+        room += TEMPO_STEPS;
+    }
+    let fit = (room / natural).clamp(least, 1.0);
     let mut x = left;
     for (tab, name) in TABS {
         let size = 22.0 * fit;
@@ -983,18 +1094,20 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     let close = [right - h, y, h, h];
     zoom_button(ui, close);
     right -= h + 16.0;
-    for spot in [Spot::Play, Spot::Stop, Spot::Record] {
-        let rect = [right - 50.0, y, 50.0, h];
+    // As the keys light: an armed one blinks, a running one stays lit.
+    for spot in [Spot::Play, Spot::Stop, Spot::Overdub, Spot::Record] {
+        let rect = [right - 46.0, y, 46.0, h];
         let on = match spot {
             Spot::Play => view.playing,
-            Spot::Record => view.armed || view.recording,
+            Spot::Record => view.recording || view.armed && !view.overdub && view.blink,
+            Spot::Overdub => view.overdub && (!view.armed || view.blink),
             _ => false,
         };
         let ink = ui.face(rect, on && spot == Spot::Play);
-        if on && spot == Spot::Record {
+        if on && matches!(spot, Spot::Record | Spot::Overdub) {
             ui.fill(rect, RADIUS.medium, ui.inks.accent);
         }
-        let (cx, cy) = (rect[0] + 25.0, y + h / 2.0);
+        let (cx, cy) = (rect[0] + 23.0, y + h / 2.0);
         match spot {
             Spot::Play => ui.path(
                 &[(cx - 5.0, cy - 8.0), (cx + 8.0, cy), (cx - 5.0, cy + 8.0)],
@@ -1002,6 +1115,17 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
                 None,
             ),
             Spot::Stop => ui.fill([cx - 6.5, cy - 6.5, 13.0, 13.0], 2.0, ink),
+            // A ring with a plus: recording that adds, as the key is marked.
+            Spot::Overdub => {
+                let red = if on {
+                    ui.inks.on_accent
+                } else {
+                    ui.inks.accent
+                };
+                ui.outline([cx - 8.5, cy - 8.5, 17.0, 17.0], 8.5, red, 2.0);
+                ui.fill([cx - 4.5, cy - 1.0, 9.0, 2.0], 1.0, red);
+                ui.fill([cx - 1.0, cy - 4.5, 2.0, 9.0], 1.0, red);
+            }
             _ => {
                 let dot = if on {
                     ui.inks.on_accent
@@ -1012,25 +1136,37 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
             }
         }
         ui.hit(rect, spot);
-        right -= 56.0;
+        if ui.over(rect) {
+            tip = top_key_tip(spot).map(|words| (words, rect));
+        }
+        right -= 50.0;
     }
     right -= 10.0;
-    // The metronome, lit while it clicks, beside the tempo it keeps.
+    // The metronome, lit as its key: on, and beating while it clicks.
     let click = [right - 46.0, y, 46.0, h];
     let ink = ui.face(click, view.click);
     metronome(ui, click, ink);
     ui.hit(click, Spot::Click);
+    if ui.over(click) {
+        tip = top_key_tip(Spot::Click).map(|words| (words, click));
+    }
     right -= 52.0;
     // The tempo: tap it in, step it, or drag the number.
     let tap = [right - 56.0, y, 56.0, h];
-    ui.button(tap, "Tap", false, Spot::Tap);
+    // SHIFT + TAP is MATCH, as on the device: the sound's speed fits the tempo.
+    let tap_name = if view.shift { "Match" } else { "Tap" };
+    ui.button(tap, tap_name, false, Spot::Tap);
     right -= 62.0;
-    let more = [right - 36.0, y, 36.0, h];
-    ui.button(more, "+", false, Spot::TempoBy(1));
-    right -= 40.0;
+    // In a narrow window the tempo's minus and plus give way to the page names; the
+    // number can still be dragged or typed, and the device has its own tempo key.
+    if steps {
+        let more = [right - 36.0, y, 36.0, h];
+        ui.button(more, "+", false, Spot::TempoBy(1));
+        right -= 40.0;
+    }
     let number = [right - 112.0, y, 112.0, h];
     // A field like any you type into: outlined, filled under the pointer, and while
-    // typing it shows the digits with a cursor, so it needs no line of help.
+    // typing it shows the digits with a cursor.
     let typing = view.typing.as_deref();
     if ui.over(number) || typing.is_some() {
         ui.fill(number, RADIUS.medium, ui.inks.line);
@@ -1041,20 +1177,27 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         ui.inks.line
     };
     ui.outline(number, RADIUS.medium, edge, 2.0);
-    let tempo = match typing {
-        Some(typed) => format!("{typed}_"),
-        None if view.tempo.fract().abs() < 0.05 => format!("{:.0}", view.tempo),
-        None => format!("{:.1}", view.tempo),
+    let now = if view.tempo.fract().abs() < 0.05 {
+        format!("{:.0}", view.tempo)
+    } else {
+        format!("{:.1}", view.tempo)
     };
-    ui.dots(
-        &tempo,
-        number[0] + 70.0,
-        y + 32.0,
-        32.0,
-        ui.inks.ink,
-        1.0,
-        80.0,
-    );
+    // Typing starts with the BPM there and selected, as a field does: what is typed replaces it.
+    let (tempo, ink) = match typing {
+        Some("") => {
+            let size = on_scale(&VALUE_SIZES, 32.0);
+            let wide = measure(&DOTS, &now, size).min(80.0);
+            ui.fill(
+                [number[0] + 70.0 - wide - 3.0, y + 7.0, wide + 6.0, h - 14.0],
+                RADIUS.small,
+                ui.inks.accent,
+            );
+            (now, ui.inks.on_accent)
+        }
+        Some(typed) => (format!("{typed}_"), ui.inks.ink),
+        None => (now, ui.inks.ink),
+    };
+    ui.dots(&tempo, number[0] + 70.0, y + 32.0, 32.0, ink, 1.0, 80.0);
     ui.text(
         "BPM",
         number[0] + 76.0,
@@ -1066,8 +1209,10 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     );
     ui.hit(number, Spot::Tempo);
     right -= 116.0;
-    ui.button([right - 36.0, y, 36.0, h], "-", false, Spot::TempoBy(-1));
-    right -= 36.0 + 16.0;
+    if steps {
+        ui.button([right - 36.0, y, 36.0, h], "-", false, Spot::TempoBy(-1));
+        right -= 36.0 + 16.0;
+    }
     // Undo and redo, as arrows turning back and on; dim when there is nothing to take back.
     for (back, can) in [(false, view.undo.1), (true, view.undo.0)] {
         let rect = [right - 42.0, y, 42.0, h];
@@ -1090,6 +1235,44 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
             ui.hit(rect, Spot::Undo(back));
         }
         right -= 48.0;
+    }
+    (tip, number)
+}
+
+/// The steps a typed BPM can be moved by, and the tempos most beats use.
+pub const TEMPO_NUDGES: [i32; 4] = [-10, -1, 1, 10];
+pub const TEMPO_PRESETS: [u16; 4] = [70, 90, 120, 140];
+
+/// Under the BPM being typed, for a screen with no keyboard: a row of keys that move the
+/// tempo, and a row that set a common one.
+fn tempo_keys(ui: &mut Ui, [nx, ny, nw, nh]: [f32; 4], wide: f32) {
+    let (key, gap, pad) = (56.0, 6.0, 10.0);
+    let tall = KEY_H.medium.max(44.0);
+    let w = key * 4.0 + gap * 3.0 + pad * 2.0;
+    let h = tall * 2.0 + gap + pad * 2.0;
+    let x = (nx + nw / 2.0 - w / 2.0).clamp(EDGE, wide - EDGE - w);
+    let y = ny + nh + 6.0;
+    let card = [x, y, w, h];
+    ui.fill(card, RADIUS.medium, ui.inks.back);
+    ui.outline(card, RADIUS.medium, ui.inks.accent, 2.0);
+    ui.hit(card, Spot::TempoKeys);
+    for (at, by) in TEMPO_NUDGES.into_iter().enumerate() {
+        let rect = [x + pad + at as f32 * (key + gap), y + pad, key, tall];
+        let words = if by > 0 {
+            format!("+{by}")
+        } else {
+            by.to_string()
+        };
+        ui.button(rect, &words, false, Spot::TempoNudge(by));
+    }
+    for (at, tempo) in TEMPO_PRESETS.into_iter().enumerate() {
+        let rect = [
+            x + pad + at as f32 * (key + gap),
+            y + pad + tall + gap,
+            key,
+            tall,
+        ];
+        ui.button(rect, &tempo.to_string(), false, Spot::TempoSet(tempo));
     }
 }
 
@@ -1168,6 +1351,7 @@ mod tests {
                 lit: if index == 6 { 1.0 } else { 0.0 },
                 plays: None,
                 level: None,
+                does: None,
             })
             .collect();
         View {
@@ -1352,5 +1536,44 @@ mod tests {
         // Pad 1 is at the bottom left, pad 16 at the top right.
         let (one, last) = (find(Spot::Pad(0)).unwrap(), find(Spot::Pad(15)).unwrap());
         assert!(one.rect[1] > last.rect[1] && one.rect[0] < last.rect[0]);
+    }
+
+    #[test]
+    fn the_icon_keys_say_their_device_name_under_the_pointer() {
+        for (spot, name) in [
+            (Spot::Click, "METRONOME"),
+            (Spot::Record, "RECORD"),
+            (Spot::Overdub, "OVERDUB"),
+            (Spot::Stop, "STOP"),
+            (Spot::Play, "PLAY"),
+        ] {
+            assert!(top_key_tip(spot).unwrap().starts_with(name));
+        }
+        let mut shown = view(Tab::Main);
+        let (plain, hits) = draw(&shown, (1440, 900), 1.0);
+        let click = hits.iter().find(|hit| hit.spot == Spot::Click).unwrap();
+        let [x, y, w, h] = click.rect;
+        shown.pointer = Some((x + w / 2.0, y + h / 2.0));
+        let (over, _) = draw(&shown, (1440, 900), 1.0);
+        // Something is drawn under the top bar, where the page was.
+        let row =
+            |pixels: &[u8]| pixels[(1440 * 4 * (TOP_BAR as usize + 12))..][..1440 * 4].to_vec();
+        assert_ne!(row(&plain), row(&over));
+    }
+
+    #[test]
+    fn a_tempo_being_typed_still_shows_the_bpm_until_a_digit_replaces_it() {
+        let shot = |tempo: f64, typing: Option<&str>| {
+            let mut shown = view(Tab::Main);
+            shown.tempo = tempo;
+            shown.typing = typing.map(str::to_owned);
+            draw(&shown, (1440, 900), 1.0).0
+        };
+        // With nothing typed yet, the number drawn is the tempo's.
+        assert_ne!(shot(92.0, Some("")), shot(140.0, Some("")));
+        // And it is marked as selected, unlike when nothing is being typed.
+        assert_ne!(shot(92.0, Some("")), shot(92.0, None));
+        // Once a digit is typed, it alone shows.
+        assert_eq!(shot(92.0, Some("1")), shot(140.0, Some("1")));
     }
 }

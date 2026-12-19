@@ -508,9 +508,22 @@ impl Desk {
     /// on the way down and up, a pad as it comes back (its hit is the sound going down).
     fn hold(&mut self, control: Control, down: bool) {
         self.stage.press(control, down, self.now());
+        self.click(control, down);
+    }
+
+    /// A pad struck with this velocity at this point on it (0 to 1 across and down): it goes
+    /// down as hard as it was hit and tips toward the finger.
+    fn strike(&mut self, pad: usize, at: Vec2, velocity: u8) {
+        let strength = (f32::from(velocity) - 52.0) / 75.0;
+        self.stage.hit(Control::Pad(pad), at, strength, self.now());
+        self.click(Control::Pad(pad), true);
+    }
+
+    fn click(&mut self, control: Control, down: bool) {
         let sound = match (control, down) {
             (Control::Key(_) | Control::Knob(SELECT), true) => Sound::KeyDown,
             (Control::Key(_) | Control::Knob(SELECT), false) => Sound::KeyUp,
+            (Control::Pad(_), true) => Sound::PadDown,
             (Control::Pad(_), false) => Sound::PadUp,
             _ => return,
         };
@@ -658,15 +671,15 @@ impl Desk {
         let before = self.reading(control);
         match control {
             Control::Knob(VOLUME) => self.app.set_volume(share as f32),
-            Control::Knob(GAIN) => {
-                self.app.gain = (share as f32).clamp(0.0, 1.0);
-                self.app.changed = true;
-            }
+            Control::Knob(GAIN) => self.app.set_gain(share as f32),
             Control::Knob(SELECT) => {}
             Control::Knob(knob) => self.app.set_dial(knob, share),
             _ => self.app.set_fader(share as f32),
         }
-        if self.reading(control) != before {
+        // The three knobs over the pads click from step to step; MAIN VOLUME, REC GAIN and the
+        // fader are smooth pots and slide without a click, as real ones do.
+        let smooth = matches!(control, Control::Knob(VOLUME | GAIN) | Control::Fader);
+        if !smooth && self.reading(control) != before {
             self.detent();
         }
     }
@@ -816,15 +829,19 @@ impl Desk {
             .is_some_and(|(last, at)| last == control && at.elapsed() < DOUBLE_CLICK);
         self.last_click = Some((control, Instant::now()));
         self.pressed = Some(control);
-        self.hold(control, true);
+        if !matches!(control, Control::Pad(_)) {
+            self.hold(control, true);
+        }
         match control {
             Control::Key(key) => self.app.press(key),
             // Higher up on the pad is harder.
             Control::Pad(pad) => {
-                self.app.press_pad(pad, (127.0 - touch.at.y * 75.0) as u8);
+                let velocity = (127.0 - touch.at.y * 75.0) as u8;
+                self.strike(pad, touch.at, velocity);
+                self.app.press_pad(pad, velocity);
             }
             Control::Knob(VOLUME) if twice => self.app.set_volume(0.8),
-            Control::Knob(GAIN) if twice => self.app.gain = 0.5,
+            Control::Knob(GAIN) if twice => self.app.set_gain(0.5),
             Control::Knob(knob) if twice && knob != SELECT => self.app.reset_dial(knob),
             Control::Screen => match screen::spot(&self.app.page(), touch.at.x, touch.at.y) {
                 // The corner button opens the screen to the whole window.
@@ -1038,8 +1055,10 @@ impl Desk {
             return;
         };
         self.hold(control, false);
-        if let Control::Pad(pad) = control {
-            self.app.release_pad(pad);
+        match control {
+            Control::Pad(pad) => self.app.release_pad(pad),
+            Control::Key(key) => self.app.let_go(key),
+            _ => {}
         }
         let clicked = grip.is_some_and(|grip| grip.moved <= STILL);
         if control == Control::Knob(SELECT) && clicked && self.app.push_select() {
@@ -1198,11 +1217,12 @@ impl Desk {
         }
         if let Some(pad) = keys::pad(code) {
             if !event.repeat {
-                self.hold(Control::Pad(pad), down);
                 if down {
-                    self.app
-                        .press_pad(pad, keys::velocity(self.modifiers.alt_key()))
+                    let velocity = keys::velocity(self.modifiers.alt_key());
+                    self.strike(pad, Vec2::splat(0.5), velocity);
+                    self.app.press_pad(pad, velocity)
                 } else {
+                    self.hold(Control::Pad(pad), false);
                     self.app.release_pad(pad)
                 }
             }
@@ -1244,6 +1264,8 @@ impl Desk {
             self.hold(Control::Key(key), down);
             if down {
                 self.app.press(key);
+            } else {
+                self.app.let_go(key);
             }
         }
     }
@@ -1302,14 +1324,25 @@ impl Desk {
         if self.app.os.is_some() || self.app.screen != Screen::Tempo {
             return false;
         }
-        // Number keys stay pads and knobs here: SELECT (Enter) starts typing the BPM.
+        // Number keys stay pads and knobs here, and SELECT (Enter) is the device's own push:
+        // the number pad's digits, played on no pad, start typing the BPM.
+        if is_numpad_digit(code) {
+            if down {
+                self.app.start_typing_tempo();
+                if let Some(key) = typed {
+                    self.app.type_tempo(key);
+                }
+            }
+            return true;
+        }
         let by = match code {
             KeyCode::ArrowUp | KeyCode::ArrowRight => 1,
             KeyCode::ArrowDown | KeyCode::ArrowLeft => -1,
             _ => return false,
         };
         if down {
-            self.app.step_tempo(by, self.modifiers.shift_key());
+            let fine = self.modifiers.shift_key() || self.app.fine_tempo();
+            self.app.step_tempo(by, fine);
         }
         true
     }
@@ -1368,6 +1401,22 @@ fn digit(code: KeyCode) -> Option<u8> {
         .iter()
         .position(|(top, pad)| code == *top || code == *pad)
         .map(|at| at as u8)
+}
+
+fn is_numpad_digit(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::Numpad0
+            | KeyCode::Numpad1
+            | KeyCode::Numpad2
+            | KeyCode::Numpad3
+            | KeyCode::Numpad4
+            | KeyCode::Numpad5
+            | KeyCode::Numpad6
+            | KeyCode::Numpad7
+            | KeyCode::Numpad8
+            | KeyCode::Numpad9
+    )
 }
 
 fn is_modifier(code: KeyCode) -> bool {

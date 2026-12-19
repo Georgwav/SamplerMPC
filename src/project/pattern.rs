@@ -136,10 +136,21 @@ pub fn song(project: &Project, rate: u32) -> Option<Pattern> {
 
 /// Where a song is at a frame: which sequence, by its place in the project, and which tick of it.
 pub fn song_place(project: &Project, rate: u32, frame: u64) -> Option<(usize, u32)> {
-    let parts: Vec<(usize, u64, f64)> = project
+    song_spot(project, rate, frame).map(|(_, index, tick)| (index, tick))
+}
+
+/// Which of the song's parts plays at this frame, by its place in the song.
+pub fn song_part(project: &Project, rate: u32, frame: u64) -> Option<usize> {
+    song_spot(project, rate, frame).map(|(part, _, _)| part)
+}
+
+/// The song's part, its sequence's place and the tick in it, at this frame.
+fn song_spot(project: &Project, rate: u32, frame: u64) -> Option<(usize, usize, u32)> {
+    let parts: Vec<(usize, usize, u64, f64)> = project
         .song
         .iter()
-        .filter_map(|step| {
+        .enumerate()
+        .filter_map(|(part, step)| {
             let index = project
                 .sequences
                 .iter()
@@ -147,18 +158,18 @@ pub fn song_place(project: &Project, rate: u32, frame: u64) -> Option<(usize, u3
             let found = &project.sequences[index];
             let per_tick = frames_per_tick(found, rate);
             let length = ((f64::from(found.ticks()) * per_tick).round() as u64).max(1);
-            Some((0..step.repeats).map(move |_| (index, length, per_tick)))
+            Some((0..step.repeats).map(move |_| (part, index, length, per_tick)))
         })
         .flatten()
         .collect();
-    let whole: u64 = parts.iter().map(|(_, length, _)| length).sum();
+    let whole: u64 = parts.iter().map(|(_, _, length, _)| length).sum();
     if whole == 0 {
         return None;
     }
     let mut left = frame % whole;
-    for (index, length, per_tick) in parts {
+    for (part, index, length, per_tick) in parts {
         if left < length {
-            return Some((index, (left as f64 / per_tick + 1e-6) as u32));
+            return Some((part, index, (left as f64 / per_tick + 1e-6) as u32));
         }
         left -= length;
     }
@@ -189,7 +200,7 @@ mod tests {
         project.sequences[0].tracks[0].events = vec![event(0), event(240), event(480), event(960)];
         let frames = |project: &Project| -> Vec<u64> {
             let pattern = sequence(project, &project.sequences[0], 48_000, false, &[]);
-            assert_eq!(pattern.length, 192_000);
+            assert_eq!(pattern.length, 96_000);
             pattern.hits.iter().map(|hit| hit.frame).collect()
         };
         assert_eq!(frames(&project), [0, 6000, 12_000, 24_000]);
@@ -224,8 +235,8 @@ mod tests {
             repeats: 3,
         }];
         let song = song(&project, 48_000).unwrap();
-        assert_eq!(song.length, 576_000);
-        assert_eq!(song.hits[2].frame, 384_000);
+        assert_eq!(song.length, 288_000);
+        assert_eq!(song.hits[2].frame, 192_000);
     }
 
     #[test]
@@ -245,10 +256,10 @@ mod tests {
                 repeats: 1,
             },
         ];
-        // Two bars at 120 are 4 s; at 60 they are 8 s.
+        // A bar at 120 is 2 s; at 60 it is 4 s.
         let rate = 1000;
         assert_eq!(song_place(&project, rate, 1000), Some((0, 960 * 2)));
-        assert_eq!(song_place(&project, rate, 9000), Some((1, 960)));
-        assert_eq!(song_place(&project, rate, 16000), Some((0, 0)));
+        assert_eq!(song_place(&project, rate, 5000), Some((1, 960)));
+        assert_eq!(song_place(&project, rate, 8000), Some((0, 0)));
     }
 }

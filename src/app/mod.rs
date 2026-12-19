@@ -5,6 +5,7 @@ mod midi;
 mod os;
 mod pages;
 mod placing;
+pub use placing::PadRole;
 mod rows;
 mod tempo;
 mod text;
@@ -21,6 +22,7 @@ pub use tempo::{TypeKey, bpm_words};
 pub use text::{Field, TextKey};
 
 use library::{Splitting, Take};
+use pages::CopyOffer;
 use worker::{Done, Goes, Job, Wake, Worker};
 
 use crate::audio::engine::{Arp, Clip, Command, Kit, KitLayer, KitPad, Remote, Report};
@@ -55,6 +57,7 @@ const STEPWISE: &[&str] = &[
     "hits",
     "layer",
     "loop",
+    "meter",
     "mute",
     "normalise",
     "remove",
@@ -62,13 +65,19 @@ const STEPWISE: &[&str] = &[
     "replace",
     "reverse",
     "sequence",
+    "song",
+    "song repeats",
     "sound",
     "split",
     "step",
     "track mute",
     "tracks",
 ];
+/// What RECORD does to a sequence that has hits, said before anything is lost.
+const REPLACE_WARNING: &str = "Pads you play replace their old hits. OVERDUB keeps them";
 const MESSAGE: Duration = Duration::from_secs(4);
+/// How long the sequence's number stays lit after NEXT SEQ.
+const FLASH: Duration = Duration::from_millis(900);
 /// How long a knob you let go of stays yours before recorded moves take it back.
 const HOLD: Duration = Duration::from_millis(400);
 const KNOBS: [&str; 3] = ["Filter", "Echo", "Crunch"];
@@ -91,9 +100,10 @@ pub enum Screen {
     Notes,
     /// How a held pad repeats with REPEAT on.
     Repeat,
-    /// Writing the beat out as a file, from the last row of SONG.
+    /// Writing the beat out as a file, from BEAT.
     Export,
-    /// Starting a new beat or opening another, from the last row of SONG.
+    /// BEAT, from SHIFT + SONG (SAVE): it saves, then offers a new beat, another to open and
+    /// export.
     Beats,
 }
 
@@ -161,6 +171,13 @@ pub(crate) const REPEATS: [(&str, u32); 7] = [
     ("1/32", PPQ / 8),
     ("1/32 triplet", PPQ / 12),
 ];
+/// A REPEAT rate in a knob's room: "1/16T" for a triplet, as drum machines print it.
+pub(crate) fn rate_words(repeat: usize) -> String {
+    REPEATS[repeat.min(REPEATS.len() - 1)]
+        .0
+        .replace(" triplet", "T")
+}
+
 /// REPEAT comes on at 1/16 the first time.
 const KEY_REPEAT: usize = 3;
 /// What the grid's cells and recorded hits snap to, coarse to fine, as the Grid tab
@@ -172,7 +189,6 @@ pub(crate) const TIMINGS: [(&str, u32); 5] = [
     ("1/32", PPQ / 8),
     ("as played", 0),
 ];
-const SWINGS: [f64; 5] = [0.5, 0.54, 0.58, 0.62, 0.66];
 
 /// The waveform last drawn: of which sound, from where to where.
 type Outline = ((SoundId, u64, u64), Arc<Vec<f32>>);
@@ -199,6 +215,14 @@ pub(crate) fn note(scale: usize, root: usize, step: isize) -> i8 {
 /// With NOTES on, the pad that plays the root: the ninth, as with 16 Levels of pitch, so the
 /// pads below it go down and the pads above it go up.
 pub(crate) const MIDDLE_PAD: usize = 8;
+
+/// How long a pad pressed once to take its sound off waits for the second press.
+const CLEAR_WAIT: Duration = Duration::from_secs(4);
+
+/// How bright a muted pad lights: faint, dimmer than any pad that plays.
+const MUTED: f32 = 0.12;
+/// A muted pad lights red, as the keys that take something out do.
+const MUTED_COLOR: u8 = 0;
 
 /// A note's name, with the sound as recorded as C3.
 pub(crate) fn note_name(tune: i8) -> String {
@@ -320,6 +344,8 @@ pub struct App {
     touches: Touches,
     splitting: Option<Splitting>,
     take: Option<Take>,
+    /// What sampling, SOUNDS and CHOP wait on: a new sound's pad, a removal or a chop asked about.
+    pending: library::Pending,
     /// Samples what the device plays instead of the microphone.
     sample_self: bool,
     /// The input a take records from, by name; None is the computer's own choice.
@@ -339,6 +365,8 @@ pub struct App {
     solo: std::collections::BTreeSet<usize>,
     soloing: bool,
     copy: bool,
+    /// The pad COPY copies, kept from when it was pressed, so BANK cannot change it.
+    copy_from: usize,
     /// Waiting for a press on the pad a sound or a chop's parts should go on.
     placing: Option<placing::Placing>,
     chords: usize,
@@ -351,8 +379,9 @@ pub struct App {
     missing: HashSet<SoundId>,
     /// Words being typed, and what they go into.
     text: Option<(Field, String)>,
-    /// The project sheet, while it is open: whether Move to Trash has been pressed once.
-    project_sheet: Option<bool>,
+    /// The Beat sheet, while it is open, and the key on it pressed once that waits for a
+    /// second press (Move to Trash, New beat).
+    project_sheet: Option<Option<crate::screen::os::ProjectSpot>>,
     /// Sounds whose tempo and key are still being found.
     analysing: HashSet<SoundId>,
     /// The Library: sounds from other projects and the samples folder.
@@ -368,8 +397,27 @@ pub struct App {
     /// What each layer plays until its new version is ready.
     last: HashMap<(usize, usize), Arc<Clip>>,
     outline: Option<Outline>,
+    /// Counts sounds sent to be heard, so one made late never cuts in on a newer one.
+    preview_ticket: u64,
     past: Vec<Project>,
     future: Vec<Project>,
+    /// What each step of `past` and `future` was, lined up from their ends: undo names it.
+    past_what: Vec<&'static str>,
+    future_what: Vec<&'static str>,
+    /// A push on BEAT that asks first, on this row: PUSH again does it.
+    beats_ask: Option<usize>,
+    /// The page BEAT was opened from: BACK goes there.
+    beat_from: Screen,
+    /// A new empty sequence just made with SHIFT + NEXT SEQ: for a moment, a push on SELECT
+    /// makes it a copy of the one it came after instead.
+    copy_offer: Option<CopyOffer>,
+    /// ERASE is down: whether a pad was pressed while it was. Then letting it go ends erasing,
+    /// as an MPC's held ERASE does; a press and let go alone keeps it on until pressed again.
+    erase_key: Option<bool>,
+    /// When NEXT SEQ last changed the sequence: its number on the screen lights up a moment.
+    sequence_flash: Option<Instant>,
+    /// When SELECT was last turned: STEPS follows the playing bar only once it is left alone.
+    select_turned: Option<Instant>,
     /// The last edit: what, on which pad and sequence, and when. Knob turns join it.
     last_edit: Option<(&'static str, Selection, Instant)>,
     unsaved: Option<Instant>,
@@ -382,8 +430,17 @@ pub struct App {
     shift: bool,
     /// Held on the keyboard, so it stays on until it is let go.
     shift_held: bool,
+    /// A tapped SHIFT turned a knob's SHIFT value: it keeps doing so while the knob turns,
+    /// and is done at the next key, pad or push.
+    shift_spent: bool,
+    /// The map of the pads SHIFT shows at HOME has been seen, so the hint stops pointing at it.
+    pad_map_seen: bool,
     mute: bool,
     erase: bool,
+    /// SHIFT + ERASE, CLEAR PAD: with `erase`, the pad pressed loses its sound, not its hits.
+    clearing: bool,
+    /// A pad pressed once to take its sound off, and when: a second press on it, soon, does.
+    clear_asked: Option<(usize, Instant)>,
     levels: bool,
     /// What the 16 levels change.
     levels_of: LevelsOf,
@@ -441,6 +498,8 @@ pub struct App {
     sounding: HashMap<u8, (u32, u64)>,
     /// Pads played over in this recording pass; their older hits are gone.
     replaced: std::collections::HashSet<u8>,
+    /// Old hits this pass took away, by pad, in the order the pads were played.
+    lost: Vec<(u8, usize)>,
     taps: Vec<Instant>,
     message: Option<(String, Instant)>,
     played: Option<(usize, Instant)>,
@@ -463,11 +522,20 @@ pub struct App {
     lit: HashMap<usize, (Instant, f32)>,
     /// What a drag on the full-window screen started from, and whether it adds hits or takes them away.
     os_from: f64,
+    /// The touch screen's tempo minus or plus, held: which way, since when, steps made.
+    tempo_held: Option<(i32, Instant, u32)>,
     os_paint: Option<bool>,
     /// A note of the piano roll being drawn longer: where it starts and its pitch.
     os_stretch: Option<(u32, i8)>,
+    /// A Mixer pan or To echo held: its value and where the pointer was when it went down,
+    /// and the last tap on one, to find a second tap that puts it back.
+    os_grab: Option<(f32, f32)>,
+    os_tapped: Option<(crate::screen::os::Spot, Instant)>,
     /// What the lane under the grid shows and sets: how hard, chance or repeats.
     os_lane: usize,
+    /// The Mixer's effect picker, open over the strips: for which pad, and the effect whose
+    /// amount it shows.
+    fx_pick: Option<(usize, Option<crate::project::model::EffectKind>)>,
     /// The part of the song the Song tab's keys change.
     song_at: usize,
     /// The grid as a piano roll of the selected pad, from this pitch up; None shows the pads.
@@ -478,9 +546,27 @@ pub struct App {
     meters: std::cell::RefCell<os::mixer::Meters>,
     /// While recording: when it started and when one pass is over.
     record_pass: Option<(Instant, Instant)>,
+    /// While recording: the engine's clock last seen, and how many ticks the playhead has
+    /// gone through the pass since (below zero while it counts in). The pass ends on this,
+    /// so it is one pass of what is heard even when the clock on the wall disagrees.
+    pass_ticks: Option<(u64, f64)>,
+    /// Hits written in the pass that runs, to say how many when it ends.
+    pass_hits: usize,
+    /// STEPS: the step pad held, its step, and whether a knob turned it or the press put it
+    /// there; either way letting go keeps the hit. Let go untouched, a lit step goes.
+    step_held: Option<(usize, usize, bool)>,
+    /// ERASE while it plays: the pad held, the tick the playhead was last seen at, and how
+    /// many of its hits went as they passed under it.
+    erase_held: Option<(usize, u32, usize)>,
     browse: os::Browse,
     /// The BPM typed so far, while one is being typed.
     typing_tempo: Option<String>,
+    /// RECORD from stop clicks one bar first, then records: set on the TEMPO page.
+    count_first: bool,
+    /// When SNAP last showed its value: presses while it shows change it.
+    snap_shown: Option<Instant>,
+    /// SHIFT + SNAP put SELECT on Swing on the TEMPO page, instead of on the tempo.
+    swing_focus: bool,
     /// The scale and repeat speed NOTES and REPEAT come back on with.
     kept_scale: usize,
     kept_repeat: usize,
@@ -532,6 +618,7 @@ impl App {
             touches: Touches::new(rate),
             splitting: None,
             take: None,
+            pending: library::Pending::default(),
             sample_self: false,
             input_name: None,
             inputs: None,
@@ -544,6 +631,7 @@ impl App {
             soloing: false,
             placing: None,
             copy: false,
+            copy_from: 0,
             chords: 0,
             remote,
             rate,
@@ -562,8 +650,17 @@ impl App {
             asked: HashSet::new(),
             last: HashMap::new(),
             outline: None,
+            preview_ticket: 0,
             past: Vec::new(),
             future: Vec::new(),
+            past_what: Vec::new(),
+            future_what: Vec::new(),
+            beats_ask: None,
+            beat_from: Screen::Home,
+            copy_offer: None,
+            erase_key: None,
+            sequence_flash: None,
+            select_turned: None,
             last_edit: None,
             unsaved: None,
             save_failed: false,
@@ -572,8 +669,12 @@ impl App {
             row: 0,
             shift: false,
             shift_held: false,
+            shift_spent: false,
+            pad_map_seen: false,
             mute: false,
             erase: false,
+            clearing: false,
+            clear_asked: None,
             levels: false,
             levels_of: LevelsOf::default(),
             help: None,
@@ -608,6 +709,7 @@ impl App {
             held: HashMap::new(),
             sounding: HashMap::new(),
             replaced: std::collections::HashSet::new(),
+            lost: Vec::new(),
             taps: Vec::new(),
             message: message.map(|message| (message, Instant::now())),
             played: None,
@@ -621,16 +723,27 @@ impl App {
             grid_from: 0,
             lit: HashMap::new(),
             os_from: 0.0,
+            tempo_held: None,
             os_paint: None,
             os_stretch: None,
+            os_grab: None,
+            os_tapped: None,
             os_lane: 0,
+            fx_pick: None,
             song_at: 0,
             os_notes: None,
             chopped: std::cell::RefCell::new(None),
             meters: Default::default(),
             record_pass: None,
+            pass_ticks: None,
+            pass_hits: 0,
+            step_held: None,
+            erase_held: None,
             browse: os::Browse::default(),
             typing_tempo: None,
+            count_first: false,
+            snap_shown: None,
+            swing_focus: false,
             kept_scale: 0,
             kept_repeat: KEY_REPEAT,
             part_at: 0,
@@ -728,11 +841,13 @@ impl App {
             || self.playing()
             || !self.flashes.is_empty()
             || self.take.is_some()
+            || self.monitoring()
             || self.exporting()
             || self.previewing()
             // A blinking light needs frames.
             || self.recording == Recording::Armed
             || self.copy
+            || !self.latched.is_empty()
     }
 
     /// When to look again even if nothing happens.
@@ -740,12 +855,16 @@ impl App {
         let message = self.message.as_ref().map(|(_, since)| *since + MESSAGE);
         let pass = self.record_pass.map(|(_, end)| end);
         let popup = self.popup.map(|(_, since)| since + pages::POPUP);
+        let flash = self.sequence_flash.map(|since| since + FLASH);
+        let held = self.next_tempo_step();
         self.unsaved
             .map(|since| since + SAVE_AFTER)
             .into_iter()
             .chain(message)
             .chain(popup)
+            .chain(flash)
             .chain(pass)
+            .chain(held)
             .min()
     }
 
@@ -791,10 +910,7 @@ impl App {
                     && now - at < ONE_EDIT
             });
         if !same {
-            self.past.push(before);
-            if self.past.len() > MOST_UNDO {
-                self.past.remove(0);
-            }
+            self.push_past(before, what);
         }
         self.last_edit = Some((what, here, now));
         self.future.clear();
@@ -890,16 +1006,41 @@ impl App {
         });
     }
 
+    /// Keeps the project as it was before an edit, and what the edit was, for UNDO.
+    fn push_past(&mut self, before: Project, what: &'static str) {
+        line_up(&self.past, &mut self.past_what);
+        self.past.push(before);
+        self.past_what.push(what);
+        if self.past.len() > MOST_UNDO {
+            self.past.remove(0);
+            self.past_what.remove(0);
+        }
+    }
+
+    /// UNDO, or REDO when not `back`: it says what it took back, and where.
     pub fn undo(&mut self, back: bool) {
         let old_pads = self.pads().to_vec();
         let old_sequences = self.project.sequences.clone();
-        let (from, to) = if back {
-            (&mut self.past, &mut self.future)
+        line_up(&self.past, &mut self.past_what);
+        line_up(&self.future, &mut self.future_what);
+        let (from, from_what, to, to_what) = if back {
+            (
+                &mut self.past,
+                &mut self.past_what,
+                &mut self.future,
+                &mut self.future_what,
+            )
         } else {
-            (&mut self.future, &mut self.past)
+            (
+                &mut self.future,
+                &mut self.future_what,
+                &mut self.past,
+                &mut self.past_what,
+            )
         };
         while from.last() == Some(&self.project) {
             from.pop();
+            from_what.pop();
         }
         let Some(project) = from.pop() else {
             self.say(if back {
@@ -909,18 +1050,39 @@ impl App {
             });
             return;
         };
+        let what = from_what.pop().unwrap_or("change");
         // Undo is for edits; the Whole Mix knobs stay where they are.
         let mix = self.project.mix;
         to.push(std::mem::replace(&mut self.project, project));
+        to_what.push(what);
         self.project.mix = mix;
         self.last_edit = None;
+        // A sound waiting for its pad that the undo took away waits no more.
+        if let Some(placing::Placing::Sound(id)) = &self.placing
+            && !self.project.sounds.contains_key(id)
+        {
+            self.placing = None;
+            self.pending.fresh = None;
+        }
+        let mut place = String::new();
         // What changed comes into view, so the undo is seen: its sequence, then its pad.
+        // While it plays, what plays stays: the sequence is only named.
         if self.project.sequences.len() == old_sequences.len()
             && let Some(at) = (self.project.sequences.iter())
                 .zip(&old_sequences)
                 .position(|(new, old)| new != old)
+            && at != self.selection.sequence
         {
-            self.selection.sequence = at;
+            let name = &self.project.sequences[at].name;
+            if self.playing() {
+                place = format!(" in {name}, which is not the one playing");
+            } else {
+                place = format!(" in {name}, shown now");
+                self.selection.sequence = at;
+                if self.screen == Screen::Song {
+                    self.row = self.sequence_row(at);
+                }
+            }
         }
         self.selection.sequence = self
             .selection
@@ -928,16 +1090,28 @@ impl App {
             .min(self.project.sequences.len() - 1);
         self.selection.track = self.selection.track.min(self.sequence().tracks.len() - 1);
         self.selection.layer = 0;
-        let mut place = String::new();
         if let Some(pad) = (self.pads().iter().zip(&old_pads)).position(|(new, old)| new != old) {
             self.select(pad);
             place = format!(" on pad {}", self.pad_name());
+            // A sound that comes back onto its pad is named, so you hear what you got back.
+            let sound = |pads: &[Pad]| {
+                let layer = pads.get(pad)?.layers.first()?;
+                self.project
+                    .sounds
+                    .get(&layer.sound)
+                    .map(|one| one.name.clone())
+            };
+            if let Some(back) =
+                sound(self.pads()).filter(|now| Some(now) != sound(&old_pads).as_ref())
+            {
+                place = format!(". {back} is back on {}", self.pad_name());
+            }
         }
         self.sync();
         self.clamp_row();
         self.unsaved = Some(Instant::now());
         let done = if back { "Undone" } else { "Redone" };
-        self.say(format!("{done}{place}"));
+        self.say(format!("{done}: {}{place}", undo_words(what)));
     }
 
     /// Whether the work is kept, in a word: it saves by itself, and every screen says so.
@@ -1057,10 +1231,7 @@ impl App {
     }
 
     fn send_pattern(&mut self) {
-        let clock = self
-            .remote
-            .as_ref()
-            .map_or(0, |remote| remote.status.clock.load(Relaxed));
+        let clock = self.clock();
         self.fresh.retain(|(_, after)| *after > clock);
         let song = if self.song {
             pattern::song(&self.project, self.rate)
@@ -1068,7 +1239,7 @@ impl App {
             None
         };
         let pattern = song.unwrap_or_else(|| {
-            let click = self.click && self.recording != Recording::Off;
+            let click = self.clicking();
             pattern::sequence(
                 &self.project,
                 self.sequence(),
@@ -1124,17 +1295,53 @@ impl App {
         self.open_midi_out();
     }
 
+    /// While the beat plays, STEPS shows the bar that is playing, on the same step, unless
+    /// SELECT was just turned or a step is held: then the hand leads.
+    fn follow_steps(&mut self) {
+        let left_alone = self
+            .select_turned
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(2));
+        if self.screen != Screen::Steps
+            || self.os.is_some()
+            || !self.playing()
+            || self.step_held.is_some()
+            || !left_alone
+        {
+            return;
+        }
+        let (per, count) = (self.bar_steps(), self.step_levels().len());
+        if count <= per {
+            return;
+        }
+        let at = (self.step_now() % count) / per * per + self.row % per;
+        if at != self.row && at < count {
+            self.row = at;
+            self.changed = true;
+        }
+    }
+
     pub fn tick(&mut self) {
         // Typing a BPM only shows on the touch screen and the Tempo page; leaving both ends it.
         if self.typing_tempo.is_some() && self.os.is_none() && self.screen != Screen::Tempo {
             self.typing_tempo = None;
             self.changed = true;
         }
+        // SELECT is on Swing only while the TEMPO page stays up.
+        if self.screen != Screen::Tempo {
+            self.swing_focus = false;
+        }
         self.follow_midi();
+        self.follow_tempo_hold();
+        self.follow_steps();
         while let Some(done) = self.worker.next() {
             match done {
                 Done::Clip(key, clip) => {
                     self.clips.insert(key, clip);
+                }
+                Done::Preview(ticket, clip) => {
+                    if ticket == self.preview_ticket {
+                        self.send(Command::Preview(clip));
+                    }
                 }
                 Done::Heard(path, Ok(audio)) => self.shelf_heard(path, audio),
                 Done::Heard(_, Err(message)) => self.say(message),
@@ -1159,6 +1366,7 @@ impl App {
         self.follow_take();
         self.follow_moves();
         self.follow_pass();
+        self.follow_erase();
         let mut recorded = false;
         while let Some(report) = self.remote.as_mut().and_then(Remote::report) {
             self.send_midi(&report);
@@ -1178,6 +1386,13 @@ impl App {
             .is_some_and(|(_, since)| since.elapsed() >= pages::POPUP)
         {
             self.popup = None;
+            self.changed = true;
+        }
+        if self
+            .sequence_flash
+            .is_some_and(|since| since.elapsed() >= FLASH)
+        {
+            self.sequence_flash = None;
             self.changed = true;
         }
         if self
@@ -1216,8 +1431,9 @@ impl App {
                 if index == self.selection.pad {
                     self.played = Some((index, Instant::now()));
                 }
-                let writing =
-                    (self.recording == Recording::On || self.overdub) && !self.counting_in();
+                let writing = (self.recording == Recording::On
+                    || self.overdub && self.recording == Recording::Off)
+                    && !self.counting_in();
                 if !live || !writing || self.song || !self.playing() && clock > 0 {
                     return false;
                 }
@@ -1248,15 +1464,35 @@ impl App {
                 self.sounding.insert(pad, (event.tick, clock));
                 // Recording, not overdubbing, plays a pad over: its old hits make way.
                 let fresh_pad = self.recording == Recording::On && self.replaced.insert(pad);
+                // Said once, the first time a pad played over had hits to lose.
+                let had = self.sequence().tracks[self.selection.track]
+                    .events
+                    .iter()
+                    .any(|old| old.pad == pad);
+                if fresh_pad && had {
+                    let name = self
+                        .pads()
+                        .get(index)
+                        .and_then(|one| one.layers.first())
+                        .and_then(|layer| self.project.sounds.get(&layer.sound))
+                        .map_or_else(|| format!("Pad {}", index + 1), |sound| sound.name.clone());
+                    self.say(format!("{name}'s old hits make way. UNDO brings them back"));
+                }
                 let track = &mut self.project.sequences[self.selection.sequence].tracks
                     [self.selection.track];
+                let before = track.events.len();
+                if fresh_pad {
+                    track.events.retain(|old| old.pad != pad);
+                }
+                let lost = before - track.events.len();
                 track.events.retain(|old| {
-                    if fresh_pad && old.pad == pad {
-                        return false;
-                    }
                     (old.tick, old.pad, old.tune) != (event.tick, event.pad, event.tune)
                 });
                 track.events.push(event);
+                if lost > 0 {
+                    self.lost.push((pad, lost));
+                }
+                self.pass_hits += 1;
                 true
             }
             Report::Release { pad, clock, .. } => {
@@ -1441,44 +1677,81 @@ impl App {
         }
     }
 
-    /// Presses one of the device's sixteen pads.
+    /// MUTE just changed a pad: says which, and how many are muted now.
+    fn say_muted(&mut self, index: usize) {
+        let muted = self.pads().iter().filter(|pad| pad.mute).count();
+        let now = if self.pads()[index].mute {
+            "muted"
+        } else {
+            "plays again"
+        };
+        self.say(format!("{} {now} ({muted} muted)", self.name()));
+    }
+
+    /// Presses one of the device's sixteen pads: what it does is what `pad_role` says, the same
+    /// answer the pad lights and the banner give.
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
+        self.spend_shift();
+        if self.erase
+            && let Some(used) = &mut self.erase_key
+        {
+            *used = true;
+        }
         let index = self.bank * PADS_PER_BANK + pad;
         self.changed = true;
-        if let Some(placing) = self.placing.take() {
-            self.put(placing, index);
-        } else if let Some(id) = self.sound_turned_to().filter(|_| {
-            !self.shift
-                && self
-                    .pads()
-                    .get(index)
-                    .is_some_and(|pad| pad.layers.is_empty())
-        }) {
-            self.put(placing::Placing::Sound(id), index);
-        } else if self.copy {
-            self.copy_to(index);
-        } else if self.soloing {
-            self.toggle_solo(index);
-            self.select(index);
-            self.sync();
-        } else if self.erase {
-            self.erase_pad(index);
-        } else if self.mute {
-            self.select(index);
-            self.edit_pad("mute", |pad| pad.mute = !pad.mute);
-        } else if self.xy {
-            self.hold_xy(pad);
-        } else if self.screen == Screen::Steps && !self.shift {
-            let per = self.bar_steps();
-            if pad < per {
-                self.row = self.row / per * per + pad;
-                self.toggle_step(velocity);
+        match self.pad_role() {
+            PadRole::Place => {
+                if let Some(placing) = self.placing.take() {
+                    self.put(placing, index);
+                }
             }
-        } else {
-            self.play_pad(pad, index, velocity);
+            // SOUNDS: the pad pressed takes the sound turned to, in place of what was there.
+            // The pad that plays only that sound already just plays.
+            PadRole::Put(id) if !self.plays_only(index, id) => {
+                self.put(placing::Placing::Sound(id), index);
+            }
+            PadRole::Bring(at) => self.bring_in_to(at, index),
+            PadRole::Part => self.hear_part_pad(pad),
+            PadRole::Copy { from } => self.copy_to(from, index),
+            PadRole::Solo => {
+                self.toggle_solo(index);
+                self.select(index);
+                self.sync();
+            }
+            PadRole::Mute => {
+                self.select(index);
+                self.edit_pad("mute", |pad| pad.mute = !pad.mute);
+                self.say_muted(index);
+            }
+            PadRole::Clear => self.clear_or_ask(index),
+            PadRole::EraseStep => self.erase_step(pad),
+            PadRole::Erase if self.playing() && !self.song => self.hold_erase(index),
+            PadRole::Erase => self.erase_pad(index),
+            PadRole::Fx => self.hold_xy(pad),
+            PadRole::Steps => self.press_step(pad, velocity),
+            // NOTES or 16 LEVELS with SHIFT: this pad's sound is the one they play now.
+            PadRole::Pick => {
+                self.select(index);
+                let what = if self.scale.is_some() {
+                    "Notes now play"
+                } else {
+                    "Soft to hard now plays"
+                };
+                self.say(format!("{what} {}", self.name()));
+            }
+            PadRole::Notes(_) | PadRole::Levels | PadRole::Put(_) | PadRole::Play => {
+                self.play_pad(pad, index, velocity);
+            }
         }
         // A tapped SHIFT works once, as it does with the keys.
         self.shift &= self.shift_held;
+    }
+
+    /// Pad `index` plays sound `id` and nothing else.
+    fn plays_only(&self, index: usize, id: SoundId) -> bool {
+        self.pads()
+            .get(index)
+            .is_some_and(|pad| pad.layers.len() == 1 && pad.layers[0].sound == id)
     }
 
     fn play_pad(&mut self, pad: usize, index: usize, velocity: u8) {
@@ -1547,10 +1820,14 @@ impl App {
     /// Only the pads played over lose their old hits; the rest of the beat stays.
     fn start_armed(&mut self) {
         if self.recording == Recording::Armed {
-            self.recording = Recording::On;
-            self.start_pass();
+            // An armed overdub has no pass: it adds until OVERDUB or STOP.
+            if self.overdub {
+                self.recording = Recording::Off;
+            } else {
+                self.recording = Recording::On;
+                self.start_pass();
+            }
             self.past_record();
-            self.send_pattern();
             self.send(Command::Play);
         }
     }
@@ -1568,6 +1845,15 @@ impl App {
     }
 
     pub fn release_pad(&mut self, pad: usize) {
+        if self.step_held.is_some_and(|(held, ..)| held == pad) {
+            self.let_go_step();
+        }
+        if self
+            .erase_held
+            .is_some_and(|(held, ..)| held % PADS_PER_BANK == pad)
+        {
+            self.end_erase_hold();
+        }
         if let Some(at) = self.xy_held.iter().position(|held| *held == pad) {
             self.xy_held.remove(at);
             match self.xy_held.last() {
@@ -1645,10 +1931,11 @@ impl App {
 
     /// Makes another sequence the one that plays and is edited.
     fn pick_sequence(&mut self, index: usize) {
+        self.sequence_flash = Some(Instant::now());
         self.selection.sequence = index;
         self.selection.track = 0;
         if self.screen == Screen::Song {
-            self.row = index;
+            self.row = self.sequence_row(index);
         }
         self.sync();
         self.clamp_row();
@@ -1661,30 +1948,227 @@ impl App {
         ));
     }
 
-    /// Puts everything about the selected pad on another one.
-    fn copy_to(&mut self, index: usize) {
+    /// Puts everything about pad `from` on another one, and says what was there before.
+    fn copy_to(&mut self, from: usize, index: usize) {
+        if index == from {
+            self.say("That is the pad being copied: press another one");
+            return;
+        }
         self.copy = false;
-        let Some(pad) = self.pad().cloned() else {
+        let Some(pad) = self.pads().get(from).cloned() else {
             return;
         };
+        let name = self.sound_on(from).unwrap_or_default();
+        let was = self.sound_on(index);
         self.select(index);
         self.edit_pad("copy", |old| *old = pad);
         self.last_edit = None;
-        self.say(format!("Copied to pad {}", self.pad_name()));
+        let to = Self::label_of(index);
+        self.say(match was {
+            Some(was) => format!("{name} copied to {to}. {was} was there: UNDO brings it back"),
+            None => format!("{name} copied to {to}"),
+        });
     }
 
+    /// ERASE, then a pad: its hits leave this sequence. Its sound stays.
     fn erase_pad(&mut self, index: usize) {
         self.select(index);
-        if self.shift {
-            self.edit_pad("erase", |pad| *pad = Pad::default());
-            self.say("Pad cleared");
+        if !self.has_hits(index) {
+            self.say(format!("{} has no hits to erase", Self::label_of(index)));
+            return;
+        }
+        let hits: usize = (self.sequence().tracks.iter())
+            .map(|track| {
+                let on_pad = |event: &&Event| usize::from(event.pad) == index;
+                track.events.iter().filter(on_pad).count()
+            })
+            .sum();
+        self.edit_sequence("erase", |sequence| {
+            for track in &mut sequence.tracks {
+                track.events.retain(|event| usize::from(event.pad) != index);
+            }
+        });
+        let whose = self
+            .sound_on(index)
+            .map(|name| format!("{name}'s "))
+            .unwrap_or_default();
+        let hits = if hits == 1 {
+            "1 hit".to_owned()
         } else {
-            self.edit_sequence("erase", |sequence| {
-                for track in &mut sequence.tracks {
-                    track.events.retain(|event| usize::from(event.pad) != index);
-                }
-            });
-            self.say("Its hits are gone from this sequence");
+            format!("{hits} hits")
+        };
+        self.say(format!(
+            "Erased {whose}{hits} on {}. UNDO brings them back",
+            Self::label_of(index)
+        ));
+    }
+
+    /// ERASE, then a pad held while it plays: only the hits that pass under the playhead
+    /// while it is held go, as on an MPC. The hit just heard goes too.
+    fn hold_erase(&mut self, index: usize) {
+        self.select(index);
+        let ticks = self.sequence().ticks().max(1);
+        let from = (self.now_tick() + ticks - (PPQ / 8).min(ticks)) % ticks;
+        self.erase_held = Some((index, from, 0));
+        self.say(format!(
+            "Erasing {} as it passes. Let go to stop",
+            self.sound_on(index)
+                .unwrap_or_else(|| Self::label_of(index))
+        ));
+        self.follow_erase();
+    }
+
+    /// While a pad is held in ERASE: the hits the playhead went past since it last looked go.
+    fn follow_erase(&mut self) {
+        let Some((index, from, erased)) = self.erase_held else {
+            return;
+        };
+        if !self.playing() {
+            return;
+        }
+        let ticks = self.sequence().ticks().max(1);
+        let to = self.now_tick();
+        // From just after where it was to where it is now, round the end of the loop too.
+        let passed = move |tick: u32| {
+            let tick = tick % ticks;
+            if from <= to {
+                tick > from && tick <= to
+            } else {
+                tick > from || tick <= to
+            }
+        };
+        let pad = index as u8;
+        self.erase_held = Some((index, to, erased));
+        let tracks = &self.sequence().tracks;
+        let hits = |event: &Event| event.pad == pad && passed(event.tick);
+        if !tracks.iter().any(|track| track.events.iter().any(hits)) {
+            return;
+        }
+        // The first hit to go keeps the beat as it was, so one UNDO brings the hold back.
+        if erased == 0 {
+            self.push_past(self.project.clone(), "erase");
+            self.future.clear();
+            self.last_edit = None;
+        }
+        let mut gone = 0;
+        for track in &mut self.project.sequences[self.selection.sequence].tracks {
+            let before = track.events.len();
+            track
+                .events
+                .retain(|event| event.pad != pad || !passed(event.tick));
+            gone += before - track.events.len();
+        }
+        self.erase_held = Some((index, to, erased + gone));
+        self.send_pattern();
+        self.touched();
+    }
+
+    /// The pad held in ERASE is let go: it says how many hits went.
+    fn end_erase_hold(&mut self) {
+        self.follow_erase();
+        let Some((index, _, erased)) = self.erase_held.take() else {
+            return;
+        };
+        let name = self
+            .sound_on(index)
+            .unwrap_or_else(|| Self::label_of(index));
+        self.say(match erased {
+            0 => format!("No {name} hits passed while held. Hold it longer"),
+            1 => format!("Erased 1 {name} hit. UNDO brings it back"),
+            erased => format!("Erased {erased} {name} hits. UNDO brings them back"),
+        });
+    }
+
+    /// CLEAR PAD, then a pad, or the touch screen's Clear pad: its sound comes off, its hits
+    /// stay. Like COPY, the mode is done after one pad.
+    pub(super) fn clear_pad(&mut self, index: usize) {
+        self.select(index);
+        let Some(name) = self.sound_on(index) else {
+            self.say(format!("{} is empty already", Self::label_of(index)));
+            return;
+        };
+        if self.clearing {
+            (self.erase, self.clearing) = (false, false);
+        }
+        self.edit_pad("erase", |pad| *pad = Pad::default());
+        self.say(format!(
+            "{name} is off {}. Its hits stay. UNDO brings it back",
+            Self::label_of(index)
+        ));
+    }
+
+    /// CLEAR PAD or ERASE + SHIFT, then a pad: a sound never comes off in one press. The first
+    /// asks, a second press on the same pad soon after takes it off.
+    fn clear_or_ask(&mut self, index: usize) {
+        if self.clear_asked() == Some(index) {
+            self.clear_asked = None;
+            self.clear_pad(index);
+            return;
+        }
+        self.select(index);
+        let Some(name) = self.sound_on(index) else {
+            self.clear_asked = None;
+            self.say(format!("{} is empty already", Self::label_of(index)));
+            return;
+        };
+        self.clear_asked = Some((index, Instant::now()));
+        self.say(format!(
+            "Press again to remove {name} from pad {}",
+            Self::label_of(index)
+        ));
+    }
+
+    /// The pad pressed once to take its sound off, while it waits for the second press.
+    pub(crate) fn clear_asked(&self) -> Option<usize> {
+        self.clear_asked
+            .filter(|(_, when)| self.erase && when.elapsed() < CLEAR_WAIT)
+            .map(|(pad, _)| pad)
+    }
+
+    /// ERASE on STEPS, then a step pad: that step's hit goes, as the pads show it.
+    fn erase_step(&mut self, pad: usize) {
+        let per = self.bar_steps();
+        if pad >= per {
+            return;
+        }
+        self.row = self.row / per * per + pad;
+        if self.step().is_some() {
+            self.toggle_step(100);
+            self.say(format!("Step {} cleared", self.row + 1));
+        } else {
+            self.say(format!("Step {} has no hit", self.row + 1));
+        }
+    }
+
+    /// BANK, on the device or the touch screen: the pads show another bank. With Notes or
+    /// 16 Levels on, they keep playing the sound they had: SHIFT + a pad picks another.
+    pub(super) fn show_bank(&mut self, bank: usize) {
+        let bank = bank % 8;
+        if self.scale.is_some() || self.levels {
+            self.bank = bank;
+            self.say(format!(
+                "Bank {}: the pads still play {}. SHIFT + a pad picks another sound",
+                char::from(b'A' + bank as u8),
+                self.name()
+            ));
+        } else {
+            self.select(bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK);
+            let from = bank * PADS_PER_BANK;
+            let used = (self.pads().iter().skip(from).take(PADS_PER_BANK))
+                .filter(|pad| !pad.layers.is_empty())
+                .count();
+            let letter = char::from(b'A' + bank as u8);
+            let what = match used {
+                0 => format!("Bank {letter}: empty"),
+                1 => format!("Bank {letter}: 1 sound"),
+                _ => format!("Bank {letter}: {used} sounds"),
+            };
+            // On STEPS the steps change pad with the bank: it says whose they are now.
+            if self.screen == Screen::Steps {
+                self.say(format!("{what}. Steps now for {}", self.pad_name()));
+            } else {
+                self.say(what);
+            }
         }
     }
 
@@ -1706,6 +2190,65 @@ impl App {
             .find(|event| {
                 usize::from(event.pad) == pad && event.tick / (PPQ / 4) == tick / (PPQ / 4)
             })
+    }
+
+    /// STEPS, a pad pressed: an empty step gets its hit at once. A lit step is held to
+    /// change it with the knobs, and goes when it is let go untouched.
+    fn press_step(&mut self, pad: usize, velocity: u8) {
+        let per = self.bar_steps();
+        if pad >= per {
+            return;
+        }
+        self.row = self.row / per * per + pad;
+        let lit = self.step().is_some();
+        if lit {
+            self.say(format!(
+                "{}. Knobs change it. Let go: off",
+                self.step_words()
+            ));
+        } else {
+            self.toggle_step(velocity);
+        }
+        self.step_held = Some((pad, self.row, !lit));
+    }
+
+    /// The step SELECT is on, and its values: "Step 5: Strength 110, Chance 100%".
+    pub(crate) fn step_words(&self) -> String {
+        let Some(step) = self.step() else {
+            return format!("Step {}: empty", self.row + 1);
+        };
+        let roll = match step.ratchet {
+            0 | 1 => String::new(),
+            rolls => format!(", Roll {rolls}x"),
+        };
+        format!(
+            "Step {}: Strength {}, Chance {}%{roll}",
+            self.row + 1,
+            step.velocity,
+            step.chance
+        )
+    }
+
+    /// A held step let go: if no knob turned it, a lit step goes, as a tap takes it away.
+    fn let_go_step(&mut self) {
+        let Some((_, row, kept)) = self.step_held.take() else {
+            return;
+        };
+        if kept || self.screen != Screen::Steps {
+            return;
+        }
+        self.row = row;
+        if self.step().is_some() {
+            self.toggle_step(100);
+            self.say(format!("Step {} off. UNDO brings it back", row + 1));
+        }
+    }
+
+    /// A knob turned while a step is held: letting go keeps the step.
+    pub(super) fn keep_held_step(&mut self) {
+        if let Some((.., kept)) = &mut self.step_held {
+            *kept = true;
+        }
     }
 
     fn toggle_step(&mut self, velocity: u8) {
@@ -1746,8 +2289,38 @@ impl App {
 
     // ---------- keys ----------
 
+    /// A device key let go. Only ERASE cares: held while pads were pressed, it was a hold, and
+    /// letting go ends it.
+    pub fn let_go(&mut self, key: Key) {
+        if key != Key::Erase {
+            return;
+        }
+        if self.erase_key.take() == Some(true) && self.erase {
+            self.changed = true;
+            self.mode_off(placing::Takes::Erase);
+        }
+    }
+
     pub fn press(&mut self, key: Key) {
         self.changed = true;
+        self.spend_shift();
+        // A knob's big value belongs to the page and pads it was turned on; a key between two
+        // presses on a pad to clear means the second is not coming; and any other key moves on
+        // from the offer to copy a new sequence: a key ends all three.
+        if key != Key::Shift {
+            self.popup = None;
+            self.clear_asked = None;
+            self.copy_offer = None;
+        }
+        // A pad copy belongs to the page it was asked on: a page key lets it go, and a step
+        // held on STEPS is not held on the next page.
+        let left_copy = self.copy && matches!(key, Key::Open(_));
+        if matches!(key, Key::Open(_)) {
+            self.step_held = None;
+        }
+        if left_copy {
+            self.mode_off(placing::Takes::Copy);
+        }
         match (key, self.shift) {
             (Key::Shift, _) => self.shift = !self.shift,
             (Key::Open(Screen::Pad), true) => {
@@ -1759,17 +2332,30 @@ impl App {
                     };
                 });
             }
-            // SHIFT + SONG = SAVE: it saves by itself too, this makes sure and says so.
+            // SHIFT + SONG = SAVE: it saves by itself too, this makes sure and says so, then
+            // shows BEAT: new, open, export. With the touch screen up, its Beat sheet.
             (Key::Open(Screen::Song), true) => {
                 self.save();
+                if self.os.is_some() {
+                    self.open_project_sheet(false);
+                } else {
+                    self.open_beat_page();
+                }
                 if !self.save_failed {
-                    self.say(format!(
-                        "{} is saved. It also saves by itself",
-                        self.project.name
-                    ));
+                    self.say(format!("{} is saved", self.project.name));
+                }
+            }
+            // With the touch screen up, a page key opens its tab there: the device's own
+            // page would be hidden behind it.
+            (Key::Open(screen), shift) if let Some(tab) = self.os.and(touch_tab(screen)) => {
+                self.os = Some(tab);
+                if screen == Screen::Mix && shift {
+                    self.say("MASTER FX is on the Mixer, at the right");
                 }
             }
             (Key::Open(screen), shift) => {
+                // A new page starts with its own hint: what was said on the last one is done.
+                self.message = None;
                 let screen = match screen {
                     Screen::Mix if shift => Screen::Master,
                     screen => screen,
@@ -1779,93 +2365,128 @@ impl App {
                 } else {
                     screen
                 };
-                self.row = match self.screen {
-                    Screen::Song => self.selection.sequence,
-                    _ => 0,
+                // SONG opens on the row that adds the sequence the pads play.
+                self.row = if self.screen == Screen::Song {
+                    self.sequence_row(self.selection.sequence)
+                } else {
+                    0
                 };
                 // The Library is looked through again each time Sounds opens.
                 if self.screen == Screen::Sounds {
                     self.fill_shelf();
                 }
+                // COPY copies the bar on STEPS, so a pad copy waiting is let go.
+                if self.screen == Screen::Steps && left_copy {
+                    self.say("Copy is off. On STEPS, COPY copies the bar shown to the next");
+                }
             }
             (Key::Back, _) => self.back(),
             (Key::Undo, shift) => self.undo(!shift),
             (Key::Redo, _) => self.undo(false),
+            // TAP TEMPO opens TEMPO as it taps, so the BPM shows and SELECT can set it.
             (Key::Tap, false) => {
-                // Tapping shows the tempo, unless the touch screen already does.
-                if self.os.is_none() {
+                if self.os.is_none() && self.screen != Screen::Tempo {
                     self.screen = Screen::Tempo;
+                    self.row = 0;
                 }
                 self.tap();
             }
             (Key::Tap, true) => self.match_tempo(),
-            (Key::Bank, shift) => {
-                self.bank = (self.bank + if shift { 7 } else { 1 }) % 8;
-                self.selection.pad = self.bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK;
-                self.selection.layer = 0;
-            }
+            (Key::Bank, shift) => self.show_bank(self.bank + if shift { 7 } else { 1 }),
+            // The first press of SNAP only shows it; presses while it shows change it.
             (Key::Tc, false) => {
-                let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
-                let at = (now.unwrap_or(0) + 1) % TIMINGS.len();
-                // The last timing leaves hits as played: snap is off.
-                let words =
-                    |(name, grid): (&'static str, u32)| if grid == 0 { "off" } else { name };
-                let next = words(TIMINGS[(at + 1) % TIMINGS.len()]);
-                self.grid = TIMINGS[at].1;
-                self.say(format!(
-                    "Snap: {} (press again: {next})",
-                    words(TIMINGS[at])
-                ));
+                if self.snap_showing() {
+                    let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
+                    self.grid = TIMINGS[(now.unwrap_or(0) + 1) % TIMINGS.len()].1;
+                }
+                self.show_snap();
             }
+            // SHIFT + SNAP, printed SWING: TEMPO with SELECT on Swing; again, back on tempo.
             (Key::Tc, true) => {
-                let now = self.sequence().swing;
-                let swing = SWINGS
-                    .iter()
-                    .copied()
-                    .find(|swing| *swing > now + 0.001)
-                    .unwrap_or(SWINGS[0]);
-                self.edit_sequence("swing", |one| one.swing = swing);
-                self.say(format!(
-                    "Swing {:.0}% for the whole beat, as on TEMPO",
-                    swing * 100.0
-                ));
+                if self.swing_selected() {
+                    self.select_tempo();
+                } else {
+                    self.screen = Screen::Tempo;
+                    self.swing_focus = true;
+                    self.say("SELECT turns swing now. SHIFT+SNAP again: tempo");
+                }
+            }
+            // With one sequence there is no next: it says how to make one.
+            (Key::Seq, false) if self.project.sequences.len() == 1 => {
+                let name = self.sequence().name.clone();
+                self.say(format!("Only {name} so far. SHIFT + NEXT SEQ: a new one"));
             }
             (Key::Seq, false) => {
                 let next = (self.selection.sequence + 1) % self.project.sequences.len();
                 self.pick_sequence(next);
             }
+            // SHIFT + NEXT SEQ, printed NEW: an empty one, as the touch screen's New.
+            // For a moment a push on SELECT makes it a copy instead: a variation, one push away.
             (Key::Seq, true) => {
-                self.new_sequence(true);
+                let from = self.selection.sequence;
+                self.new_sequence(false);
                 self.pick_sequence(self.project.sequences.len() - 1);
+                self.copy_offer = Some(CopyOffer {
+                    made: self.sequence().id,
+                    from: self.project.sequences[from].id,
+                    at: Instant::now(),
+                });
+                self.say(format!(
+                    "{} is new and empty. Push SELECT to copy {} instead",
+                    self.sequence().name,
+                    self.project.sequences[from].name
+                ));
             }
             (Key::Copy, true) => self.double(),
             (Key::Copy, false) => {
-                self.copy = !self.copy;
-                (self.erase, self.mute) = (false, false);
-            }
-            (Key::Click, true) => {
-                self.screen = if self.screen == Screen::Tempo {
-                    Screen::Home
+                if self.copy {
+                    self.mode_off(placing::Takes::Copy);
+                } else if self.screen == Screen::Steps && self.os.is_none() {
+                    self.copy_bar();
+                } else if self.pad().is_none_or(|pad| pad.layers.is_empty()) {
+                    self.say("Pick a pad with a sound, then COPY");
                 } else {
-                    Screen::Tempo
-                };
+                    let off = self.take_pads(placing::Takes::Copy);
+                    self.copy = true;
+                    self.copy_from = self.selection.pad;
+                    self.say(format!("Press the pad to copy {} to{off}", self.name()));
+                }
+            }
+            // SHIFT + METRONOME, printed TEMPO: the TEMPO page; on it, SELECT back on the tempo
+            // first, then away.
+            (Key::Click, true) => {
+                if self.swing_selected() {
+                    self.select_tempo();
+                } else {
+                    self.screen = if self.screen == Screen::Tempo {
+                        Screen::Home
+                    } else {
+                        Screen::Tempo
+                    };
+                }
             }
             (Key::Click, false) => {
                 self.click = !self.click;
                 self.say(if self.click {
-                    "The click is on while you record"
+                    "Click on. SHIFT+METRONOME: tempo, swing, count-in"
                 } else {
-                    "The click is off"
+                    "Click off. SHIFT+METRONOME: tempo, swing, count-in"
                 });
                 self.send_pattern();
             }
             (Key::Full, _) => {
                 self.full = !self.full;
-                self.levels &= !self.full;
-                self.say(if self.full {
-                    "Every hit at full strength"
+                // Full strength and 16 levels of loudness cannot both be: the levels go.
+                let off = if self.full && self.levels && self.levels_of == LevelsOf::Loudness {
+                    self.levels = false;
+                    ". Soft to hard is off"
                 } else {
-                    "Hits follow how hard you play"
+                    ""
+                };
+                self.say(if self.full {
+                    format!("Every hit at full strength{off}")
+                } else {
+                    "Hits follow how hard you play".to_owned()
                 });
             }
             (Key::Auto, false) => {
@@ -1881,16 +2502,25 @@ impl App {
                 self.say("Knob moves cleared");
             }
             (Key::Fx, _) => {
+                let off = if self.xy {
+                    String::new()
+                } else {
+                    self.take_pads(placing::Takes::Fx)
+                };
                 self.xy = !self.xy;
                 self.end_xy();
                 self.say(if self.xy {
-                    "FX PADS: hold a pad"
+                    format!("FX PADS: hold a pad{off}")
                 } else {
-                    "The pads play again"
+                    "The pads play again".to_owned()
                 });
             }
             (Key::Repeat, true) => {
                 self.set_latch(!self.latch);
+                // Latched, its page shows it, so it is never on unseen.
+                if self.latch {
+                    self.open_own(Screen::Repeat);
+                }
                 self.say(if self.latch {
                     "Pads keep repeating once let go. Press one again to stop it"
                 } else {
@@ -1921,20 +2551,38 @@ impl App {
                 }
                 self.send_pattern();
             }
-            (Key::Levels, _) => {
-                self.levels = !self.levels;
-                self.full &= !self.levels;
-                self.scale = None;
-                self.send(Command::Arp(Arp::Off));
-                self.say(if self.levels {
-                    "The pads play 16 levels of this sound"
+            // SHIFT + SOFT TO HARD: what the 16 levels change, in turn, and they come on.
+            (Key::Levels, true) => {
+                let next = |of: LevelsOf| {
+                    let now = LevelsOf::ALL.iter().position(|one| *one == of);
+                    LevelsOf::ALL[now.map_or(0, |now| (now + 1) % LevelsOf::ALL.len())]
+                };
+                let off = if self.levels {
+                    self.levels_of = next(self.levels_of);
+                    String::new()
                 } else {
-                    "Levels are off"
-                });
+                    self.levels_on()
+                };
+                self.say(format!(
+                    "16 levels of {}. SHIFT + SOFT TO HARD again: {}{off}",
+                    self.levels_of.name().to_lowercase(),
+                    next(self.levels_of).name().to_lowercase()
+                ));
+            }
+            (Key::Levels, _) => {
+                if self.levels {
+                    self.mode_off(placing::Takes::Levels);
+                } else {
+                    let off = self.levels_on();
+                    self.say(format!("The pads play 16 levels of {}{off}", self.name()));
+                }
             }
             (Key::Notes, true) => {
-                self.levels = false;
-                self.scale = self.scale.or(Some(0));
+                // Chords come on with Notes, in the scale they had, and on their page.
+                if self.scale.is_none() {
+                    self.notes_on();
+                    self.open_own(Screen::Notes);
+                }
                 self.chords = (self.chords + 1) % CHORDS.len();
                 self.send(Command::Arp(self.arpeggio()));
                 self.say(match self.chords {
@@ -1950,58 +2598,93 @@ impl App {
                     self.leave(Screen::Notes);
                     self.say("Notes are off");
                 } else {
-                    self.levels = false;
+                    let off = self.take_pads(placing::Takes::Notes);
                     self.scale = Some(self.kept_scale);
                     self.open_own(Screen::Notes);
                     self.say(format!(
-                        "The pads play this sound in {} {}",
-                        ROOTS[self.root], SCALES[self.kept_scale].0
+                        "The pads play {} in {} {}{off}",
+                        self.name(),
+                        ROOTS[self.root],
+                        SCALES[self.kept_scale].0
                     ));
                 }
                 self.send(Command::Arp(self.arpeggio()));
             }
+            // SHIFT + MUTE: SOLO. Leaving it keeps the solos; BACK at HOME hears every pad.
             (Key::Mute, true) => {
-                self.soloing = !self.soloing;
-                self.solo.clear();
+                if self.soloing {
+                    self.mode_off(placing::Takes::Solo);
+                } else {
+                    let off = self.take_pads(placing::Takes::Solo);
+                    self.soloing = true;
+                    self.say(format!("SOLO: press pads to hear only those{off}"));
+                }
                 self.sync();
             }
             (Key::Mute, _) => {
-                self.mute = !self.mute;
-                self.erase = false;
-            }
-            (Key::Erase, _) => {
-                self.erase = !self.erase;
-                (self.mute, self.copy) = (false, false);
-            }
-            (Key::Record, _) => {
-                self.recording = match self.recording {
-                    Recording::Off if self.playing() && !self.song => Recording::On,
-                    Recording::Off => Recording::Armed,
-                    _ => Recording::Off,
-                };
-                self.record_pass = None;
-                if self.recording == Recording::On {
-                    self.start_pass();
-                }
-                self.song = false;
-                self.past_record();
-            }
-            (Key::Overdub, _) => {
-                self.overdub = !self.overdub;
-                self.song = false;
-                self.past_record();
-                if self.overdub && !self.playing() {
-                    self.send(Command::Play);
+                if self.mute {
+                    self.mode_off(placing::Takes::Mute);
+                } else {
+                    let off = self.take_pads(placing::Takes::Mute);
+                    self.mute = true;
+                    self.say(format!("MUTE: press pads to mute them{off}"));
                 }
             }
+            // ERASE takes hits away; SHIFT + ERASE, CLEAR PAD, takes a pad's sound off.
+            (Key::Erase, clear) => {
+                if self.erase && self.clearing == clear {
+                    self.mode_off(placing::Takes::Erase);
+                } else {
+                    let off = self.take_pads(placing::Takes::Erase);
+                    (self.erase, self.clearing) = (true, clear);
+                    self.erase_key = Some(false);
+                    let words = if clear {
+                        "CLEAR PAD: press a pad to take its sound off"
+                    } else if self.screen == Screen::Steps {
+                        "ERASE: press a lit step to take it away"
+                    } else if self.playing() {
+                        "ERASE: hold a pad, its hits go as they pass"
+                    } else {
+                        "ERASE: press a pad to wipe its hits"
+                    };
+                    self.say(format!("{words}{off}"));
+                }
+            }
+            // On SAMPLE, REC records a sample, as a push of SELECT does.
+            (Key::Record, false) if self.screen == Screen::Sample => self.toggle_take(),
+            // SHIFT + RECORD, printed COUNT-IN: a bar of clicks, then it records.
+            // From stop it records after a bar of clicks, whatever the TEMPO page's count-in.
+            (Key::Record, true)
+                if !self.playing()
+                    && !self.song
+                    && !self.overdub
+                    && self.recording == Recording::Off =>
+            {
+                self.live_from_steps(|app| {
+                    app.press_record();
+                    if app.recording == Recording::Armed {
+                        app.count_in();
+                    }
+                })
+            }
+            (Key::Record, _) => self.live_from_steps(Self::press_record),
+            (Key::Overdub, _) => self.live_from_steps(Self::press_overdub),
             (Key::Stop, _) => self.stop(),
             (Key::Play, true) => self.preview(),
             (Key::Play, false) if self.playing() => self.stop(),
             (Key::Play, false) if self.recording == Recording::Armed => self.count_in(),
             (Key::Play, false) => {
+                // A new play lets STEPS follow the playing bar again.
+                self.select_turned = None;
                 let song_shown =
                     self.screen == Screen::Song || self.os == Some(crate::screen::os::Tab::Song);
                 self.song = song_shown && !self.project.song.is_empty();
+                if song_shown && !self.song {
+                    self.say(format!(
+                        "The song has no parts yet, so {} plays",
+                        self.sequence().name
+                    ));
+                }
                 self.send_pattern();
                 self.send(Command::Play);
             }
@@ -2011,16 +2694,226 @@ impl App {
         }
     }
 
-    /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.
-    fn start_pass(&mut self) {
-        self.start_pass_after(Duration::ZERO);
+    /// RECORD or OVERDUB on STEPS goes HOME first, so the pads play live, and says so.
+    fn live_from_steps(&mut self, press: fn(&mut Self)) {
+        let from_steps = self.screen == Screen::Steps && self.os.is_none();
+        if from_steps {
+            self.screen = Screen::Home;
+            self.row = 0;
+            self.message = None;
+        }
+        press(self);
+        if from_steps {
+            let words = self.message.take().map(|(words, _)| words);
+            self.say(match words {
+                Some(words) => format!("Left STEPS. {words}"),
+                None => "Left STEPS: the pads play live".to_owned(),
+            });
+        }
     }
 
-    fn start_pass_after(&mut self, wait: Duration) {
+    /// COPY on STEPS: the bar shown, every sound of it, onto the next bar, which then shows.
+    /// On the last bar of a one-bar beat it doubles the beat, as SHIFT + COPY does.
+    fn copy_bar(&mut self) {
+        let per = self.bar_steps();
+        let bar = self.row / per;
+        let bars = self.step_levels().len().div_ceil(per);
+        // An empty bar after one with hits takes those, as the hint line offers.
+        if bar > 0 && self.bar_empty(bar) && !self.bar_empty(bar - 1) {
+            self.copy_bar_onto(bar - 1, bar);
+            self.say(format!(
+                "Bar {bar} copied to bar {}. UNDO takes it away",
+                bar + 1
+            ));
+            return;
+        }
+        if bar + 1 >= bars {
+            if bars == 1 {
+                self.double();
+                if self.step_levels().len() > per {
+                    self.row += per;
+                    self.say("Bar 1 copied to a new bar 2. The beat is 2 bars now");
+                }
+            } else {
+                self.say("Last bar: SHIFT + COPY doubles the beat");
+            }
+            return;
+        }
+        self.copy_bar_onto(bar, bar + 1);
+        self.row += per;
+        self.say(format!(
+            "Bar {} copied to bar {}. UNDO brings back what was there",
+            bar + 1,
+            bar + 2
+        ));
+    }
+
+    /// Every hit and knob move of bar `bar` onto bar `onto`, in place of what was there.
+    fn copy_bar_onto(&mut self, bar: usize, onto: usize) {
+        let long = self.bar_steps() as u32 * (PPQ / 4);
+        let (from, to) = (bar as u32 * long, onto as u32 * long);
+        let shift = to - from;
+        let inside = move |tick: u32, start: u32| tick >= start && tick < start + long;
+        self.edit_sequence("copy bar", |sequence| {
+            for track in &mut sequence.tracks {
+                track.events.retain(|event| !inside(event.tick, to));
+                let copies: Vec<Event> = (track.events.iter())
+                    .filter(|event| inside(event.tick, from))
+                    .map(|event| Event {
+                        tick: event.tick + shift,
+                        ..*event
+                    })
+                    .collect();
+                track.events.extend(copies);
+            }
+            sequence.moves.retain(|one| !inside(one.tick, to));
+            let moves: Vec<_> = (sequence.moves.iter())
+                .filter(|one| inside(one.tick, from))
+                .map(|one| Move {
+                    tick: one.tick + shift,
+                    ..*one
+                })
+                .collect();
+            sequence.moves.extend(moves);
+        });
+        self.last_edit = None;
+    }
+
+    /// RECORD: arms when stopped, records at once while it plays, and stops a take.
+    /// While overdubbing it only ends the overdub, so no replace pass starts under it.
+    fn press_record(&mut self) {
+        if self.song {
+            self.say("The song plays: STOP, pick a sequence, then RECORD");
+            return;
+        }
+        if self.overdub {
+            self.end_overdub();
+            return;
+        }
+        let was = self.recording;
+        self.recording = match was {
+            Recording::Off if self.playing() => Recording::On,
+            Recording::Off => Recording::Armed,
+            _ => Recording::Off,
+        };
+        self.record_pass = None;
+        match self.recording {
+            Recording::On => {
+                self.start_pass();
+                if self.replacing_hits() {
+                    self.say(REPLACE_WARNING);
+                }
+            }
+            // Count-in on (TEMPO page): one bar of clicks, then it records.
+            Recording::Armed if self.count_first => return self.count_in(),
+            // Before anything is lost, it says what a take does to the pads played.
+            Recording::Armed => self.say(REPLACE_WARNING),
+            Recording::Off if was == Recording::On && self.playing() => self.say_recorded(),
+            Recording::Off => {}
+        }
+        self.past_record();
+    }
+
+    /// OVERDUB: adds to the beat. Stopped, it arms like RECORD; again, it ends.
+    fn press_overdub(&mut self) {
+        if self.song {
+            self.say("The song plays: STOP, pick a sequence, then OVERDUB");
+            return;
+        }
+        if self.overdub {
+            self.end_overdub();
+            return;
+        }
+        self.overdub = true;
+        self.record_pass = None;
+        if self.playing() {
+            // A take that runs goes on as an overdub, so it keeps what it has.
+            let taking = self.recording == Recording::On;
+            self.recording = Recording::Off;
+            if !taking {
+                self.past_record();
+            }
+            self.send_pattern();
+            self.say("Overdub: pads add to the beat. OVERDUB again: off");
+        } else if self.count_first {
+            self.recording = Recording::Armed;
+            self.count_in();
+        } else {
+            self.recording = Recording::Armed;
+            self.send_pattern();
+            self.say("Overdub keeps every hit. OVERDUB again: off");
+        }
+    }
+
+    fn end_overdub(&mut self) {
+        self.overdub = false;
+        if self.recording == Recording::Armed {
+            self.recording = Recording::Off;
+        }
+        self.record_pass = None;
+        self.send_pattern();
+        self.say(if self.playing() {
+            "Overdub off. It keeps playing"
+        } else {
+            "Overdub off"
+        });
+    }
+
+    /// Adding to the beat right now: an overdub that has started, not one still armed.
+    pub fn overdubbing(&self) -> bool {
+        self.overdub && self.recording == Recording::Off
+    }
+
+    /// The metronome sounds while recording or overdubbing, when it is on.
+    fn clicking(&self) -> bool {
+        self.click && (self.recording == Recording::On || self.overdubbing())
+    }
+
+    /// Recording runs one pass of the sequence, then stops by itself while it keeps playing.
+    fn start_pass(&mut self) {
+        self.start_pass_after(Duration::ZERO, 0.0);
+    }
+
+    /// A pass that starts after `wait`, which is `count` ticks of count-in.
+    fn start_pass_after(&mut self, wait: Duration, count: f64) {
         self.replaced.clear();
+        self.lost.clear();
         let seconds = self.sequence().seconds().max(0.1);
         let start = Instant::now() + wait;
         self.record_pass = Some((start, start + Duration::from_secs_f64(seconds)));
+        self.pass_ticks = Some((self.clock(), -count));
+        self.pass_hits = 0;
+    }
+
+    /// Frames the engine has run since Play, or since it started.
+    fn clock(&self) -> u64 {
+        self.remote
+            .as_ref()
+            .map_or(0, |remote| remote.status.clock.load(Relaxed))
+    }
+
+    /// Ticks the playhead has gone through the pass so far, below zero while counting in.
+    /// None without an engine: then the clock on the wall says.
+    fn pass_done(&self) -> Option<f64> {
+        self.remote.as_ref()?;
+        self.record_pass.and(self.pass_ticks).map(|(_, done)| done)
+    }
+
+    /// Moves the pass on by what the engine played since it was last looked at.
+    fn follow_pass_ticks(&mut self) {
+        let Some((seen, done)) = self.pass_ticks else {
+            return;
+        };
+        let clock = self.clock();
+        // PLAY starts the engine's clock again from zero.
+        let frames = if clock < seen { clock } else { clock - seen };
+        let per_tick = pattern::frames_per_tick(self.sequence(), self.rate).max(1e-9);
+        let done = if self.playing() {
+            done + frames as f64 / per_tick
+        } else {
+            done
+        };
+        self.pass_ticks = Some((clock, done));
     }
 
     /// Armed, PLAY clicks one bar first, then records from the top.
@@ -2030,9 +2923,20 @@ impl App {
         let every = (per_tick * f64::from(PPQ * 4 / u32::from(unit).max(1))).round() as u64;
         let wait =
             Duration::from_secs_f64((every * u64::from(beats)) as f64 / f64::from(self.rate));
-        self.recording = Recording::On;
+        let count = f64::from(u32::from(beats) * PPQ * 4 / u32::from(unit).max(1));
         self.song = false;
-        self.start_pass_after(wait);
+        // The count itself shows on the hint line, so nothing said earlier covers it.
+        self.message = None;
+        if self.overdub {
+            // An overdub has no end: the pass only marks the count-in.
+            self.recording = Recording::Off;
+            let start = Instant::now() + wait;
+            self.record_pass = Some((start, start));
+            self.pass_ticks = Some((self.clock(), -count));
+        } else {
+            self.recording = Recording::On;
+            self.start_pass_after(wait, count);
+        }
         self.past_record();
         self.send(Command::CountIn {
             beats: u32::from(beats),
@@ -2043,27 +2947,99 @@ impl App {
 
     /// Still clicking the count-in: nothing played yet is recorded.
     fn counting_in(&self) -> bool {
-        self.record_pass
-            .is_some_and(|(start, _)| Instant::now() < start)
+        match self.pass_done() {
+            Some(done) => done < 0.0,
+            None => (self.record_pass).is_some_and(|(start, _)| Instant::now() < start),
+        }
     }
 
+    /// One pass recorded: the playhead went all the way round once.
+    fn pass_over(&self) -> bool {
+        match self.pass_done() {
+            Some(done) => done >= f64::from(self.sequence().ticks()),
+            None => self
+                .record_pass
+                .is_some_and(|(_, end)| Instant::now() >= end),
+        }
+    }
+
+    /// One pass recorded, recording stops by itself and the beat keeps playing, so the
+    /// groove goes on; it says how many hits went in and how to take them back.
     fn follow_pass(&mut self) {
-        let Some((_, end)) = self.record_pass else {
+        if self.record_pass.is_none() {
+            self.pass_ticks = None;
             return;
-        };
-        if self.recording != Recording::On {
+        }
+        self.follow_pass_ticks();
+        if self.overdubbing() {
+            // Counting in to an overdub: once the count is done, it just adds.
+            if !self.counting_in() {
+                self.record_pass = None;
+            }
+            self.changed = true;
+        } else if self.recording != Recording::On {
             self.record_pass = None;
-        } else if Instant::now() >= end {
+        } else if self.pass_over() {
             self.record_pass = None;
             self.recording = Recording::Off;
             self.send_pattern();
-            self.say(format!(
-                "Recorded {}. It keeps playing. OVERDUB adds more, UNDO takes it back",
-                self.length_words()
-            ));
+            self.say_recorded();
         } else {
             self.changed = true;
         }
+    }
+
+    /// A take is over and the beat plays on: how many hits went in, and how to lose them.
+    fn say_recorded(&mut self) {
+        if let Some(words) = self.replaced_words() {
+            return self.say(words);
+        }
+        self.say(match self.pass_hits {
+            0 => "Recording stopped: no hits. It keeps playing".to_owned(),
+            1 => "Recorded 1 hit. It keeps playing. UNDO takes it back".to_owned(),
+            hits => format!("Recorded {hits} hits. It keeps playing. UNDO takes them back"),
+        });
+    }
+
+    /// After a take that played over pads with hits: how many went, and from which sounds.
+    fn replaced_words(&self) -> Option<String> {
+        if self.lost.is_empty() {
+            return None;
+        }
+        let hits: usize = self.lost.iter().map(|(_, lost)| lost).sum();
+        let names: Vec<String> = (self.lost.iter())
+            .map(|(pad, _)| {
+                let index = usize::from(*pad);
+                self.sound_on(index)
+                    .unwrap_or_else(|| format!("Pad {}", index + 1))
+            })
+            .collect();
+        let hits = if hits == 1 {
+            "1 hit".to_owned()
+        } else {
+            format!("{hits} hits")
+        };
+        Some(format!(
+            "Replaced {hits} on {}. UNDO brings them back",
+            names.join(", ")
+        ))
+    }
+
+    /// RECORD, not OVERDUB, armed or running while the sequence has hits it could replace.
+    pub fn replacing_hits(&self) -> bool {
+        self.recording != Recording::Off
+            && !self.overdub
+            && !self.sequence().tracks[self.selection.track]
+                .events
+                .is_empty()
+    }
+
+    /// How far through the sequence it is playing, from 0 to 1.
+    fn loop_share(&self) -> f32 {
+        if !self.playing() {
+            return 0.0;
+        }
+        self.now_tick() as f32 / self.sequence().ticks().max(1) as f32
     }
 
     /// How long the sequence is, in words.
@@ -2077,15 +3053,33 @@ impl App {
 
     /// While recording or waiting to: how far through one pass, and what to say about it.
     pub fn record_progress(&self) -> Option<(f32, String)> {
+        let on_steps = self.screen == Screen::Steps && !self.shift;
         match (self.recording, self.record_pass) {
-            (Recording::Armed, _) => Some((
+            (Recording::Armed, _) if self.overdub => Some((
+                0.0,
+                "Overdub: play a pad, or PLAY to count in. OVERDUB: off".into(),
+            )),
+            // On STEPS the pads set steps, so only PLAY starts the take.
+            (Recording::Armed, _) if on_steps => Some((
                 0.0,
                 format!(
-                    "Play a pad to record {}, or PLAY to count in first",
+                    "PLAY counts in, then records {}. Pads set steps",
                     self.length_words()
                 ),
             )),
-            (Recording::On, Some((start, _))) if Instant::now() < start => {
+            // Before anything is lost, it says what a take does to the pads played.
+            (Recording::Armed, _) if self.replacing_hits() => Some((
+                0.0,
+                format!("Waiting for your first hit. {REPLACE_WARNING}"),
+            )),
+            (Recording::Armed, _) => Some((
+                0.0,
+                format!(
+                    "Waiting for your first hit, then records {}. PLAY: count in",
+                    self.length_words()
+                ),
+            )),
+            (Recording::On | Recording::Off, Some((start, _))) if Instant::now() < start => {
                 let beat =
                     60.0 / self.sequence().tempo * 4.0 / f64::from(self.sequence().meter.1.max(1));
                 let left = (start - Instant::now()).as_secs_f64() / beat;
@@ -2094,15 +3088,32 @@ impl App {
             (Recording::On, Some((start, end))) => {
                 let whole = (end - start).as_secs_f32().max(0.001);
                 let share = (start.elapsed().as_secs_f32() / whole).clamp(0.0, 1.0);
+                // The bar it is in, as the transport reads it, also when punched in mid-loop.
+                let ticks = self.sequence().ticks().max(1);
                 let words = match self.sequence().length {
+                    Length::Bars(bars) if self.playing() => format!(
+                        "Recording bar {} of {bars}",
+                        (self.now_tick() * bars / ticks + 1).min(bars)
+                    ),
                     Length::Bars(bars) => format!(
                         "Recording bar {} of {bars}",
                         ((share * bars as f32) as u32 + 1).min(bars)
                     ),
                     Length::Free(_) => "Recording".to_owned(),
                 };
+                let words = if on_steps {
+                    format!("{words}. Pads set steps")
+                } else if self.replacing_hits() {
+                    format!("{words}. Pads you play replace their old hits")
+                } else {
+                    format!("{words}. It stops by itself")
+                };
                 Some((share, words))
             }
+            (Recording::Off, _) if self.overdub => Some((
+                self.loop_share(),
+                "Overdub: pads add to the beat. OVERDUB again: off".into(),
+            )),
             _ => None,
         }
     }
@@ -2111,38 +3122,62 @@ impl App {
     pub fn set_shift(&mut self, on: bool) {
         self.changed |= self.shift != on;
         (self.shift, self.shift_held) = (on, on);
+        self.shift_spent = false;
+    }
+
+    /// A tapped SHIFT that already turned a knob is done: what comes next is without it.
+    pub(super) fn spend_shift(&mut self) {
+        if std::mem::take(&mut self.shift_spent) {
+            self.shift = self.shift_held;
+        }
+    }
+
+    /// A knob turned its SHIFT value: a tapped SHIFT is done once the hand moves on.
+    pub(super) fn shift_turned(&mut self) {
+        self.shift_spent |= self.shift && !self.shift_held;
     }
 
     /// Before recording, so one undo takes all of it back.
     fn past_record(&mut self) {
         if self.recording == Recording::On || self.overdub {
-            self.past.push(self.project.clone());
+            self.push_past(self.project.clone(), "recording");
             self.future.clear();
             self.last_edit = None;
         }
         self.send_pattern();
     }
 
+    /// BACK: out of a pad mode first, as the banner says. COPY, ERASE, MUTE, SOLO and a pad to
+    /// put something on are left from any page; NOTES, 16 LEVELS, FX PADS, solos and a latch
+    /// are left at HOME, so leaving a page never turns them off by surprise.
     fn back(&mut self) {
-        if self.placing.is_some() {
-            self.cancel_placing();
-        } else if self.shift || self.mute || self.erase || self.copy || self.soloing {
-            (self.shift, self.mute, self.erase, self.copy) = (false, false, false, false);
-            self.soloing = false;
-            self.solo.clear();
-            self.sync();
+        let edit = matches!(
+            self.pad_role(),
+            PadRole::Place
+                | PadRole::Copy { .. }
+                | PadRole::Solo
+                | PadRole::Mute
+                | PadRole::Clear
+                | PadRole::EraseStep
+                | PadRole::Erase
+        );
+        if self.take.is_some() {
+            // A take is a mode too: BACK ends it, what was heard then waits for its pad.
+            self.end_take();
+        } else if edit {
+            self.shift = false;
+            self.leave_mode();
+        } else if self.shift {
+            self.shift = false;
         } else if self.screen != Screen::Home {
-            self.screen = if matches!(self.screen, Screen::Export | Screen::Beats) {
-                Screen::Song
-            } else {
-                Screen::Home
+            // EXPORT goes back to BEAT, on its Export row; BEAT to the page it came from.
+            (self.screen, self.row) = match self.screen {
+                Screen::Export => (Screen::Beats, pages::BEAT_EXPORT_ROW),
+                Screen::Beats => (self.beat_from, 0),
+                _ => (Screen::Home, 0),
             };
-            // SELECT lands on the sequence that plays, not on the row it had there.
-            self.row = if self.screen == Screen::Song {
-                self.selection.sequence
-            } else {
-                0
-            };
+        } else if self.banner().is_some() {
+            self.leave_mode();
         } else {
             self.stop();
             self.send(Command::Silence);
@@ -2150,6 +3185,15 @@ impl App {
     }
 
     fn stop(&mut self) {
+        if self.take.is_some() {
+            self.end_take();
+        }
+        // A take stopped short says what it replaced, as one that ran to the end does.
+        if self.recording == Recording::On
+            && let Some(words) = self.replaced_words()
+        {
+            self.say(words);
+        }
         let was = self.playing();
         self.recording = Recording::Off;
         self.record_pass = None;
@@ -2174,8 +3218,14 @@ impl App {
             .get(&(self.selection.pad, self.selection.layer))
             .cloned();
         if let Some(clip) = clip {
-            self.send(Command::Preview(clip));
+            self.hear(clip);
         }
+    }
+
+    /// Plays a clip on its own, in place of whatever was being heard, and of any still being made.
+    pub(super) fn hear(&mut self, clip: Arc<Clip>) {
+        self.preview_ticket += 1;
+        self.send(Command::Preview(clip));
     }
 
     fn tap(&mut self) {
@@ -2193,12 +3243,62 @@ impl App {
         }
         let gaps = self.taps.len() - 1;
         if gaps < 2 {
-            self.say("Keep tapping the beat");
+            self.say("Keep tapping the beat, or turn SELECT");
             return;
         }
         let beat = (now - self.taps[0]).as_secs_f64() / gaps as f64;
         let tempo = (60.0 / beat).round();
         self.set_tempo(tempo);
+        if !self.following_clock() {
+            self.say(format!(
+                "Tempo {} BPM (tap on, or wait)",
+                bpm_words(self.sequence().tempo)
+            ));
+        }
+    }
+
+    /// Says what SNAP is set to, and what pressing it again or pushing SELECT does.
+    fn show_snap(&mut self) {
+        // The last timing leaves hits as played: snap is off.
+        let words = |grid: u32| {
+            TIMINGS
+                .iter()
+                .find(|(_, one)| *one == grid && grid > 0)
+                .map_or("off", |(name, _)| *name)
+        };
+        let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
+        let next = TIMINGS[(now.unwrap_or(0) + 1) % TIMINGS.len()].1;
+        let (track, pad) = (self.selection.track, self.selection.pad);
+        let hits = &self.sequence().tracks[track].events;
+        let pad_hits = hits.iter().any(|event| usize::from(event.pad) == pad);
+        let any_hits = self
+            .sequence()
+            .tracks
+            .iter()
+            .any(|one| !one.events.is_empty());
+        let now = words(self.grid);
+        // A push snaps what was played onto the grid: this pad's hits, or with SHIFT every pad's.
+        self.say(match (self.grid > 0, pad_hits, any_hits) {
+            (true, true, _) => format!(
+                "Snap {now}. Push SELECT: snap {}'s hits. SHIFT + push: every pad",
+                self.pad_name()
+            ),
+            (true, false, true) => format!(
+                "Snap {now}. SNAP again: {}. SHIFT + push: snap every pad",
+                words(next)
+            ),
+            _ => format!("Snap {now}. SNAP again: {}", words(next)),
+        });
+        self.snap_shown = self.message.as_ref().map(|(_, since)| *since);
+    }
+
+    /// SNAP's value is on the screen, and nothing has been said since.
+    pub(super) fn snap_showing(&self) -> bool {
+        self.snap_shown.is_some_and(|shown| {
+            self.message
+                .as_ref()
+                .is_some_and(|(_, since)| *since == shown)
+        })
     }
 
     /// Fits the selected sound to the sequence's tempo.
@@ -2208,12 +3308,25 @@ impl App {
             .sound_of(&self.project)
             .and_then(|sound| sound.bpm)
         else {
-            self.say("This sound has no tempo to match");
+            self.say("No tempo found in it. Set its speed with SOUND SPEED");
             return;
         };
-        let speed = crate::media::tempo::fit_speed(bpm, self.sequence().tempo);
+        let tempo = self.sequence().tempo;
+        let speed = crate::media::tempo::fit_speed(bpm, tempo);
         self.edit_layer("speed", |layer| layer.speed = speed);
-        self.say(format!("Now at {} BPM", bpm_words(self.sequence().tempo)));
+        // The sound changes, not the tempo: say which, and by how much.
+        let how = if (speed - 1.0).abs() < 0.005 {
+            "already fits".to_owned()
+        } else if speed > 1.0 {
+            format!("sped up {speed:.2}x to fit")
+        } else {
+            format!("slowed to {speed:.2}x to fit")
+        };
+        self.say(format!(
+            "{} {how} {} BPM. UNDO: as it was",
+            self.name(),
+            bpm_words(tempo)
+        ));
     }
 
     pub fn set_volume(&mut self, volume: f32) {
@@ -2244,25 +3357,35 @@ impl App {
         let on = |lit: bool| if lit { 1.0 } else { 0.0 };
         // Waiting for the first pad, RECORD blinks; recording, it stays on.
         let record = match self.recording {
+            // On SAMPLE, REC records the sample: its light follows the take.
+            _ if self.screen == Screen::Sample && self.take.is_some() => {
+                self.take_light().unwrap_or(0.0)
+            }
             Recording::Off => 0.0,
+            Recording::Armed if self.overdub => 0.0,
             Recording::Armed => on(blink()),
             Recording::On => 1.0,
+        };
+        // OVERDUB blinks while armed too, and stays on while it adds.
+        let overdub = match self.recording {
+            Recording::Armed => on(self.overdub && blink()),
+            _ => on(self.overdub),
         };
         // PLAY, and the metronome while it clicks, beat with the sequence.
         let beat = self.beat_glow();
         let play = beat.unwrap_or(0.0);
-        let click = match (self.click, beat) {
-            (false, _) => 0.0,
-            (true, Some(beat)) if self.recording != Recording::Off => beat,
-            (true, _) => 1.0,
-        };
+        let click = self.click_light();
         // Each screen key lights while its screen shows, so the device says where you are.
         let showing = |screen: Screen| {
             on(self.screen == screen || (screen == Screen::Mix && self.screen == Screen::Master))
         };
         vec![
             ("led-sounds", showing(Screen::Sounds)),
-            ("led-sample", showing(Screen::Sample)),
+            // A take is shown on every page: blinking while it listens, on while it records.
+            (
+                "led-sample",
+                self.take_light().unwrap_or(showing(Screen::Sample)),
+            ),
             ("led-chop", showing(Screen::Chop)),
             ("led-pad", showing(Screen::Pad)),
             ("led-steps", showing(Screen::Steps)),
@@ -2270,10 +3393,31 @@ impl App {
             ("led-song", showing(Screen::Song)),
             ("led-shift", on(self.shift)),
             ("led-bank", on(self.bank > 0)),
-            ("led-repeat", on(self.repeat.is_some())),
+            // Latched pads going on, REPEAT blinks: they keep going after they are let go.
+            (
+                "led-repeat",
+                if self.repeat.is_some() && !self.latched.is_empty() {
+                    on(blink())
+                } else {
+                    on(self.repeat.is_some())
+                },
+            ),
             ("led-levels", on(self.levels)),
             ("led-notes", on(self.scale.is_some())),
-            ("led-mute", on(self.mute || self.soloing)),
+            // MUTE lights steady, SOLO blinks it, so the two never read the same. With pads
+            // soloed but SOLO left, MUTE stays half lit: it says why the rest is quiet.
+            (
+                "led-mute",
+                if self.mute {
+                    1.0
+                } else if self.soloing {
+                    on(blink())
+                } else if self.solo.is_empty() {
+                    0.0
+                } else {
+                    0.4
+                },
+            ),
             ("led-erase", on(self.erase)),
             ("led-copy", on(self.copy)),
             ("led-click", click),
@@ -2282,41 +3426,91 @@ impl App {
             ("led-fx", on(self.xy)),
             ("led-auto", on(self.auto)),
             ("led-record", record),
-            ("led-overdub", on(self.overdub)),
+            ("led-overdub", overdub),
             ("led-play", play),
         ]
     }
 
-    /// The light of one of the sixteen pads: colour and brightness at rest.
+    /// The METRONOME light: off, steady while on, beating while it clicks. The touch
+    /// screen's button follows it too.
+    pub fn click_light(&self) -> f32 {
+        match (self.click, self.beat_glow()) {
+            (false, _) => 0.0,
+            (true, Some(beat)) if self.clicking() => beat,
+            (true, _) => 1.0,
+        }
+    }
+
+    /// The light of one of the sixteen pads: colour and brightness at rest. It shows what a
+    /// press does now, as `pad_role` says, so the pads never show one mode and do another.
     pub fn pad_light(&self, pad: usize) -> (u8, f32) {
-        if self.xy {
-            return (
-                2,
-                if self.xy_held.contains(&pad) {
+        let role = self.pad_role();
+        match role {
+            PadRole::Fx => {
+                return (
+                    2,
+                    if self.xy_held.contains(&pad) {
+                        0.9
+                    } else {
+                        0.25
+                    },
+                );
+            }
+            PadRole::Steps | PadRole::EraseStep => {
+                let per = self.bar_steps();
+                if pad >= per {
+                    return (0, 0.0);
+                }
+                let step = self.row / per * per + pad;
+                // The step playing now lights white, so the beat runs along the pads.
+                if self.playing() && self.step_now() == step {
+                    return (3, 1.0);
+                }
+                let level = self.step_levels().get(step).copied().unwrap_or(0.0);
+                // ERASE: the steps with a hit light red, the ones a press would take away.
+                if role == PadRole::EraseStep {
+                    return (0, if level > 0.0 { 0.6 } else { 0.0 });
+                }
+                // Steps light in the pad's own colour; the step SELECT is on glows faintly when empty.
+                let color = self.pad().map_or(0, |pad| pad.color);
+                let level = match level {
+                    0.0 if step == self.row => 0.15,
+                    level => level.min(0.8),
+                };
+                return (color, level);
+            }
+            // Every pad plays the selected sound: in its colour, pad 9 brightest, the other
+            // roots of the scale brighter than the notes between.
+            PadRole::Notes(scale) => {
+                let Some(chosen) = self.pad().filter(|pad| !pad.layers.is_empty()) else {
+                    return (3, 0.0);
+                };
+                let count = SCALES[scale].1.len() as isize;
+                let from_middle = pad as isize - MIDDLE_PAD as isize;
+                let level = if self.held.contains_key(&pad) {
+                    1.0
+                } else if pad == MIDDLE_PAD {
                     0.9
+                } else if from_middle.rem_euclid(count) == 0 {
+                    0.55
                 } else {
                     0.25
-                },
-            );
-        }
-        if self.screen == Screen::Steps && !self.shift {
-            let per = self.bar_steps();
-            if pad >= per {
-                return (0, 0.0);
+                };
+                return (chosen.color, level);
             }
-            let step = self.row / per * per + pad;
-            // The step playing now lights white, so the beat runs along the pads.
-            if self.playing() && self.step_now() == step {
-                return (3, 1.0);
+            // 16 levels: a ramp, softest on pad 1, brightest on 16.
+            PadRole::Levels => {
+                let Some(chosen) = self.pad().filter(|pad| !pad.layers.is_empty()) else {
+                    return (3, 0.0);
+                };
+                let level = if self.held.contains_key(&pad) {
+                    1.0
+                } else {
+                    0.08 + 0.05 * pad as f32
+                };
+                return (chosen.color, level);
             }
-            // Steps light in the pad's own colour; the step SELECT is on glows faintly when empty.
-            let color = self.pad().map_or(0, |pad| pad.color);
-            let level = self.step_levels().get(step).copied().unwrap_or(0.0);
-            let level = match level {
-                0.0 if step == self.row => 0.15,
-                level => level.min(0.8),
-            };
-            return (color, level);
+            _ => {}
         }
         let index = self.bank * PADS_PER_BANK + pad;
         let Some(found) = self.pads().get(index) else {
@@ -2325,40 +3519,62 @@ impl App {
         let empty = found.layers.is_empty();
         let selected = index == self.selection.pad;
         // While a key changes what a press on a pad does, the pads show it in that key's colour.
-        if self.placing.is_some() {
+        match role {
             // The empty pads blink: a press puts it there. Pads in use stay faintly lit.
-            return if empty {
-                (3, if blink() { 0.9 } else { 0.2 })
-            } else {
-                (found.color, 0.1)
-            };
-        } else if self.sound_turned_to().is_some() && empty {
+            PadRole::Place => {
+                return if empty {
+                    (3, if blink() { 0.9 } else { 0.2 })
+                } else {
+                    (found.color, 0.1)
+                };
+            }
             // On SOUNDS the empty pads glow: a press puts the sound turned to there.
-            return (3, 0.25);
-        } else if self.copy {
+            PadRole::Put(_) | PadRole::Bring(_) if empty => return (3, 0.25),
+            // CHOP: the pads with a part light in the sound's colour.
+            PadRole::Part => {
+                if let Some(light) = self.chop_pad_light(pad) {
+                    return light;
+                }
+            }
             // The pad being copied blinks, waiting for the pad to copy it to.
-            if selected {
+            PadRole::Copy { from } if from == index => {
                 return (3, if blink() { 0.9 } else { 0.15 });
             }
-        } else if self.soloing {
-            return if self.solo.contains(&index) {
-                (2, 0.9)
-            } else {
-                (found.color, if empty { 0.0 } else { 0.1 })
-            };
-        } else if self.erase {
+            // SHIFT + MUTE: the soloed pads pulse bright, the rest stay faint.
+            PadRole::Solo => {
+                return if self.solo.contains(&index) {
+                    (2, if blink() { 1.0 } else { 0.8 })
+                } else {
+                    (found.color, if empty { 0.0 } else { 0.1 })
+                };
+            }
             // The pads with hits in this sequence, the ones a press would clear.
-            return (0, if self.has_hits(index) { 0.6 } else { 0.0 });
-        } else if self.mute && found.mute {
-            return (2, 0.6);
+            PadRole::Erase => return (0, if self.has_hits(index) { 0.6 } else { 0.0 }),
+            // The pads with a sound, the ones a press would take it off; the one asked blinks.
+            PadRole::Clear if self.clear_asked() == Some(index) => {
+                return (0, if blink() { 1.0 } else { 0.2 });
+            }
+            PadRole::Clear => return (0, if empty { 0.0 } else { 0.6 }),
+            // MUTE: the pads that play light up in their colour; a muted one goes down to a
+            // faint red, the colour of what is taken out.
+            PadRole::Mute if found.mute => return (MUTED_COLOR, MUTED),
+            PadRole::Mute if !empty => return (found.color, if selected { 1.0 } else { 0.7 }),
+            _ => {}
         }
         let level = match (empty, found.mute, selected) {
-            // A muted pad keeps a faint blue, so it never looks empty.
-            (false, true, _) => return (2, if selected { 0.4 } else { 0.15 }),
+            // A muted pad keeps a faint red, dimmer than any pad that plays, so it reads as
+            // quiet yet never looks empty.
+            (false, true, _) => return (MUTED_COLOR, if selected { 0.25 } else { MUTED }),
             (true, _, false) => 0.0,
             (true, _, true) => 0.3,
             (false, _, false) => 0.35,
             (false, _, true) => 0.9,
+        };
+        // With pads soloed, the others are dim: they are not heard.
+        let level = if !self.solo.is_empty() && !self.solo.contains(&index) {
+            level * 0.3
+        } else {
+            level
         };
         (found.color, level)
     }
@@ -2397,13 +3613,92 @@ impl App {
         steps
     }
 
+    /// How many other sounds hit on each step: STEPS shows them as dots, so the whole beat
+    /// shows while one sound is edited.
+    fn others_at_steps(&self) -> Vec<u8> {
+        let count = (self.sequence().ticks() / (PPQ / 4)).max(1) as usize;
+        let mut pads = vec![Vec::new(); count];
+        for (index, track) in self.sequence().tracks.iter().enumerate() {
+            for event in &track.events {
+                let pad = usize::from(event.pad);
+                let mine = index == self.selection.track && pad == self.selection.pad;
+                if let Some(here) = pads.get_mut((event.tick / (PPQ / 4)) as usize)
+                    && !mine
+                    && !here.contains(&(index, pad))
+                {
+                    here.push((index, pad));
+                }
+            }
+        }
+        pads.iter().map(|here| here.len().min(255) as u8).collect()
+    }
+
+    /// No sound hits in bar `bar` (from 0) of the sequence.
+    pub(super) fn bar_empty(&self, bar: usize) -> bool {
+        let long = self.bar_steps() as u32 * (PPQ / 4);
+        let from = bar as u32 * long;
+        (self.sequence().tracks.iter())
+            .flat_map(|track| &track.events)
+            .all(|event| event.tick < from || event.tick >= from + long)
+    }
+
     pub fn pad_shown(&self, index: usize) -> Option<usize> {
         (index / PADS_PER_BANK == self.bank).then_some(index % PADS_PER_BANK)
     }
 }
 
 /// Half a second on, half off: a light waiting for you.
-fn blink() -> bool {
+/// The touch screen's tab for a page of the device, where it has one.
+fn touch_tab(screen: Screen) -> Option<crate::screen::os::Tab> {
+    use crate::screen::os::Tab;
+    Some(match screen {
+        Screen::Home => Tab::Main,
+        Screen::Sounds => Tab::Sounds,
+        Screen::Sample | Screen::Chop => Tab::Sample,
+        Screen::Pad => Tab::Program,
+        Screen::Steps => Tab::Grid,
+        Screen::Mix | Screen::Master => Tab::Mixer,
+        Screen::Song => Tab::Song,
+        _ => return None,
+    })
+}
+
+/// Lines the names of undo steps up with the steps, from the end: a stack cleared or
+/// trimmed elsewhere leaves names that no longer belong.
+fn line_up(stack: &[Project], what: &mut Vec<&'static str>) {
+    if what.len() > stack.len() {
+        what.drain(..what.len() - stack.len());
+    }
+    while what.len() < stack.len() {
+        what.insert(0, "change");
+    }
+}
+
+/// An edit's name as UNDO says it.
+fn undo_words(what: &'static str) -> &'static str {
+    match what {
+        "add" => "sound added",
+        "remove" => "sound removed",
+        "put" => "sound put on a pad",
+        "sequence" => "new sequence",
+        "delete sequence" => "sequence deleted",
+        "erase" => "erase",
+        "copy" => "pad copy",
+        "step" | "step value" => "step",
+        "paint" => "hits on the grid",
+        "hits" => "layers by strength",
+        "echo" => "echo",
+        "fx" => "effect",
+        "level" => "pad level",
+        "gain" => "sound gain",
+        "song" => "song order",
+        "song repeats" => "song repeats",
+        "moves" => "knob moves",
+        other => other,
+    }
+}
+
+pub(crate) fn blink() -> bool {
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
     START.elapsed().as_millis() % 1000 < 500
 }
@@ -2523,11 +3818,37 @@ mod light_tests {
             "MUTE lights blue"
         );
         app.press_pad(2, 100);
-        assert_eq!(app.pad_light(2), (2, 0.6), "muted, in MUTE");
+        assert_eq!(
+            app.pad_light(2),
+            (MUTED_COLOR, MUTED),
+            "muted, in MUTE: dimmer than the rest"
+        );
+        assert!(
+            app.pad_light(3).1 >= 0.5,
+            "the pads that play are clearly brighter"
+        );
+        let name = app.pads()[3].layers[0].sound;
+        let name = app.project.sounds[&name].name.clone();
+        app.press_pad(3, 100);
+        assert_eq!(app.page().hint, format!("{name} muted (2 muted)"));
+        app.press_pad(3, 100);
+        assert_eq!(app.page().hint, format!("{name} plays again (1 muted)"));
         app.press(Key::Mute);
         let (color, level) = app.pad_light(2);
-        assert_eq!(color, 2);
+        assert_eq!(color, MUTED_COLOR);
         assert!(level > 0.0, "still shows once MUTE is off");
+    }
+
+    #[test]
+    fn soloed_pads_pulse_bright_and_stand_out() {
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Mute);
+        app.press_pad(4, 100);
+        let soloed = app.pad_light(4).1;
+        assert!(soloed >= 0.5, "a soloed pad is bright: {soloed}");
+        assert!(app.pad_light(5).1 <= 0.1, "the rest stay faint");
+        assert_ne!(app.pad_light(4).0, MUTED_COLOR, "solo never looks muted");
     }
 
     #[test]
@@ -2581,7 +3902,7 @@ mod light_tests {
     }
 
     #[test]
-    fn a_new_beat_starts_from_the_last_row_of_song() {
+    fn a_new_beat_starts_from_the_beat_page_the_last_row_of_song_opens() {
         let mut app = app();
         let was = app.folder.clone();
         app.press(Key::Open(Screen::Song));
@@ -2589,18 +3910,21 @@ mod light_tests {
         app.push_select();
         assert_eq!(app.screen, Screen::Beats);
         let crate::screen::Body::List { rows, at } = app.page().body else {
-            panic!("Beats is a list");
+            panic!("BEAT is a list");
         };
-        assert_eq!(
-            rows[at].1, "open now",
-            "SELECT starts on the beat that is open"
-        );
-        assert_eq!(rows[0].0, "New beat");
+        assert_eq!(at, 0, "SELECT starts on Saved");
+        let names: Vec<_> = rows[1..3].iter().map(|row| row.0.as_str()).collect();
+        assert_eq!(names, ["New beat", "Export"]);
+        assert_eq!(rows[0].1, app.project.name);
+        assert!(rows.iter().any(|row| row.1 == "open now"));
         app.press(Key::Back);
-        assert_eq!(app.screen, Screen::Song);
+        assert_eq!(app.screen, Screen::Song, "BACK goes where BEAT came from");
         app.turn_select(20);
         app.push_select();
-        app.turn_select(-50);
+        app.turn_select(1);
+        app.push_select();
+        assert_eq!(app.folder, was, "a new beat asks first");
+        assert!(app.page().hint.contains("PUSH again"));
         app.push_select();
         assert_ne!(app.folder, was, "a new beat, in its own folder");
         assert_eq!(app.screen, Screen::Home);
@@ -2608,15 +3932,139 @@ mod light_tests {
     }
 
     #[test]
-    fn snap_says_what_the_next_press_gives() {
+    fn snap_shows_first_then_says_what_the_next_press_gives() {
         let mut app = app();
         app.grid = TIMINGS[1].1;
         app.press(Key::Tc);
-        assert_eq!(app.page().hint, "Snap: 1/16 triplet (press again: 1/32)");
+        assert_eq!(app.grid, TIMINGS[1].1, "the first press only shows it");
+        assert_eq!(app.page().hint, "Snap 1/16. SNAP again: 1/16 triplet");
         app.press(Key::Tc);
-        assert_eq!(app.page().hint, "Snap: 1/32 (press again: off)");
+        assert_eq!(app.page().hint, "Snap 1/16 triplet. SNAP again: 1/32");
         app.press(Key::Tc);
-        assert_eq!(app.page().hint, "Snap: off (press again: 1/8)");
+        app.press(Key::Tc);
+        assert_eq!(app.page().hint, "Snap off. SNAP again: 1/8");
+        // Once something else is said, the next press shows it again first.
+        app.say("Something else");
+        app.press(Key::Tc);
+        assert_eq!(app.grid, 0);
+    }
+
+    #[test]
+    fn shift_snap_puts_select_on_swing_without_changing_it() {
+        let mut app = app();
+        let (tempo, swing) = (app.sequence().tempo, app.sequence().swing);
+        app.press(Key::Shift);
+        app.press(Key::Tc);
+        assert_eq!(app.screen, Screen::Tempo);
+        assert_eq!(app.sequence().swing, swing, "opening it changes nothing");
+        let page = app.page();
+        assert_eq!(page.focus, Some(1), "Swing is framed");
+        assert!(page.hint.contains("SELECT turns swing"), "{}", page.hint);
+        app.turn_select(3);
+        assert!((app.sequence().swing - (swing + 0.03)).abs() < 1e-9);
+        assert_eq!(app.sequence().tempo, tempo, "SELECT leaves the tempo alone");
+        app.message = None;
+        assert!(app.page().hint.starts_with("SELECT: swing"));
+        // SHIFT + SNAP again, or SHIFT + METRONOME: SELECT back on the tempo.
+        app.press(Key::Shift);
+        app.press(Key::Tc);
+        assert_eq!(app.screen, Screen::Tempo);
+        assert_eq!(app.page().focus, None);
+        app.turn_select(2);
+        assert_eq!(app.sequence().tempo, tempo + 2.0);
+        app.press(Key::Shift);
+        app.press(Key::Tc);
+        app.press(Key::Shift);
+        app.press(Key::Click);
+        assert_eq!(app.screen, Screen::Tempo);
+        assert!(!app.swing_selected());
+        // Swing stays from straight to 75%.
+        app.press(Key::Shift);
+        app.press(Key::Tc);
+        app.turn_select(-90);
+        assert_eq!(app.sequence().swing, 0.5);
+        app.turn_select(90);
+        assert_eq!(app.sequence().swing, 0.75);
+        // Leaving the page lets go of Swing.
+        app.press(Key::Back);
+        app.tick();
+        app.press(Key::Tap);
+        assert!(!app.swing_selected());
+    }
+
+    #[test]
+    fn a_tapped_shift_spent_on_a_knob_leaves_the_next_pad_alone() {
+        let mut app = app();
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Shift);
+        app.press_pad(3, 100);
+        assert_eq!(app.selection.pad, 3, "SHIFT + pad picks the sound");
+        // Tap SHIFT, turn Bars, then press a pad: a step, the sound stays the one edited.
+        app.press(Key::Shift);
+        app.nudge(2, 1.0);
+        app.nudge(2, 1.0);
+        assert!(app.shift, "the knob keeps its SHIFT value while it turns");
+        app.press_pad(12, 100);
+        assert_eq!(app.selection.pad, 3);
+        assert!(!app.shift);
+        assert!(app.page().note.starts_with("A04"));
+    }
+
+    #[test]
+    fn snap_and_a_push_fix_one_pad_and_shift_push_every_pad_at_once() {
+        let mut app = app();
+        let late = |pad| Event {
+            tick: 7,
+            pad,
+            velocity: 100,
+            tune: 0,
+            length: PPQ / 4,
+            chance: 100,
+            ratchet: 1,
+            shape: Default::default(),
+        };
+        app.select(1);
+        app.sequence_mut_for_test().tracks[0].events = vec![late(1), late(2)];
+        app.press(Key::Tc);
+        let hint = app.page().hint;
+        assert_eq!(
+            hint,
+            "Snap 1/16. Push SELECT: snap A02's hits. SHIFT + push: every pad"
+        );
+        assert!(crate::screen::fits_hint(&hint));
+        app.push_select();
+        let ticks: Vec<_> = app.sequence().tracks[0]
+            .events
+            .iter()
+            .map(|event| (event.pad, event.tick))
+            .collect();
+        assert!(
+            ticks.contains(&(1, 0)) && ticks.contains(&(2, 7)),
+            "{ticks:?}"
+        );
+        app.undo(true);
+        app.press(Key::Back);
+        app.say("Something else");
+        app.press(Key::Tc);
+        app.set_shift(true);
+        app.push_select();
+        app.set_shift(false);
+        assert!(
+            app.sequence().tracks[0]
+                .events
+                .iter()
+                .all(|event| event.tick == 0),
+            "every pad's hits snap"
+        );
+        assert!(app.page().hint.contains("Every pad"));
+        app.undo(true);
+        assert!(
+            app.sequence().tracks[0]
+                .events
+                .iter()
+                .all(|event| event.tick == 7),
+            "one UNDO takes it all back"
+        );
     }
 
     #[test]
@@ -2625,8 +4073,8 @@ mod light_tests {
         assert!(app.page().hint.contains("STEPS"), "Home says where to go");
         app.press(Key::Open(Screen::Steps));
         let page = app.page();
-        assert!(page.subject.ends_with("bar 1 of 2"), "{}", page.subject);
-        assert!(page.hint.starts_with("Pads 1-16 are the steps"));
+        assert!(page.subject.ends_with("bar 1 of 1"), "{}", page.subject);
+        assert!(page.hint.starts_with("Pads are the steps"));
         app.press(Key::Back);
         app.press(Key::Bank);
         let page = app.page();
@@ -2643,7 +4091,8 @@ mod light_tests {
     #[test]
     fn select_steps_the_tempo_on_its_page() {
         let mut app = app();
-        app.press(Key::Tap);
+        app.press(Key::Shift);
+        app.press(Key::Click);
         let tempo = app.sequence().tempo;
         app.turn_select(2);
         assert_eq!(app.sequence().tempo, tempo.floor() + 2.0);
@@ -2651,6 +4100,12 @@ mod light_tests {
         app.turn_select(-1);
         assert!((app.sequence().tempo - (tempo.floor() + 1.9)).abs() < 0.01);
         assert!(!app.page().hint.contains("arrows"));
+        // SHIFT + push sets the count-in; it never makes the turns tenths.
+        app.push_select();
+        assert!(app.page().hint.starts_with("Count-in 1 bar"));
+        app.shift = false;
+        app.turn_select(1);
+        assert!((app.sequence().tempo - (tempo.floor() + 2.0)).abs() < 0.01);
     }
 }
 
@@ -2706,14 +4161,23 @@ mod swarm_tests {
     }
 
     #[test]
-    fn back_from_beats_lands_on_the_playing_sequence() {
+    fn back_from_beat_goes_to_the_page_it_was_opened_from() {
         let mut app = app();
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Shift);
         app.press(Key::Open(Screen::Song));
-        app.screen = Screen::Beats;
-        app.row = 5;
+        assert_eq!(app.screen, Screen::Beats);
+        app.row = 2;
+        app.push_select();
+        assert_eq!(app.screen, Screen::Export);
         app.press(Key::Back);
-        assert_eq!(app.screen, Screen::Song);
-        assert_eq!(app.row, app.selection.sequence);
+        assert_eq!(
+            (app.screen, app.row),
+            (Screen::Beats, 2),
+            "EXPORT goes back to BEAT"
+        );
+        app.press(Key::Back);
+        assert_eq!(app.screen, Screen::Steps);
     }
 
     #[test]
@@ -2724,7 +4188,85 @@ mod swarm_tests {
         app.press(Key::Shift);
         app.press(Key::Open(Screen::Song));
         assert_eq!(app.page().saved, "Saved");
-        assert_ne!(app.screen, Screen::Song);
+        assert_eq!(app.screen, Screen::Beats, "SAVE shows BEAT");
+        let page = app.page();
+        assert_eq!(page.hint, format!("{} is saved", app.project.name));
+        let crate::screen::Body::List { rows, .. } = page.body else {
+            panic!("BEAT is a list");
+        };
+        assert_eq!(rows[0], ("Saved".to_owned(), app.project.name.clone()));
+        // With the touch screen up, SAVE opens its Beat sheet instead.
+        app.open_os();
+        app.press(Key::Shift);
+        app.press(Key::Open(Screen::Song));
+        assert!(app.project_sheet.is_some());
+    }
+
+    #[test]
+    fn a_knob_turned_with_shift_says_what_it_set_after_shift_is_up() {
+        let mut app = app();
+        app.shift = true;
+        app.set_dial(0, 0.35);
+        app.shift = false;
+        let popup = app.page().popup.unwrap();
+        assert_eq!(
+            (popup.name.as_str(), popup.value.as_str()),
+            ("Tempo", "110")
+        );
+        // A click of the knob, as the device turns it, says so too.
+        app.shift = true;
+        app.nudge(0, -1.0);
+        app.shift = false;
+        let popup = app.page().popup.unwrap();
+        assert_eq!(popup.value, "109");
+        assert_eq!(popup.knob, 0, "the first knob's colour");
+    }
+
+    #[test]
+    fn erase_held_while_pads_are_pressed_ends_when_let_go_and_a_tap_keeps_it_on() {
+        let mut app = app();
+        app.press(Key::Erase);
+        app.let_go(Key::Erase);
+        assert!(app.erase, "pressed and let go alone: it stays on");
+        app.press(Key::Erase);
+        assert!(!app.erase, "pressed again: off");
+        app.press(Key::Erase);
+        app.press_pad(0, 100);
+        app.release_pad(0);
+        assert!(app.erase, "still held");
+        app.let_go(Key::Erase);
+        assert!(!app.erase, "held while a pad was pressed: let go, it ends");
+    }
+
+    #[test]
+    fn shift_record_records_after_a_count_in_whatever_the_setting() {
+        let mut app = app();
+        app.count_first = false;
+        app.press(Key::Shift);
+        app.press(Key::Record);
+        assert_eq!(app.recording, Recording::On);
+        assert!(app.counting_in(), "a bar of clicks first");
+        assert!(!app.count_first, "the TEMPO page's setting stays");
+    }
+
+    #[test]
+    fn shift_pad_on_steps_picks_the_sound_even_while_erase_is_on() {
+        let mut app = app();
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Erase);
+        app.press(Key::Shift);
+        assert_ne!(
+            app.pad_role(),
+            PadRole::Clear,
+            "SHIFT + pad on STEPS never clears"
+        );
+        app.press_pad(1, 100);
+        assert_eq!(
+            app.selection.pad % PADS_PER_BANK,
+            1,
+            "it picked the pad's sound"
+        );
+        assert!(app.erase, "ERASE stays for the steps");
     }
 
     #[test]
@@ -2732,7 +4274,7 @@ mod swarm_tests {
         let mut app = app();
         app.set_fader(0.5);
         let popup = app.page().popup.unwrap();
-        assert_eq!(popup.name, "Pad A01 level");
+        assert_eq!(popup.name, "Pad A01 level (main volume 100%)");
         assert_eq!(popup.value, "50%");
     }
 }
@@ -2750,6 +4292,56 @@ mod undo_tests {
         let _ = std::fs::remove_dir_all(&home);
         let wake: worker::Wake = Arc::new(|| {});
         App::new(&home, None, 48_000, &wake)
+    }
+
+    #[test]
+    fn a_sound_undone_while_it_waits_for_a_pad_is_not_placed() {
+        let mut app = app();
+        let file =
+            std::env::temp_dir().join(format!("sampler-undo-wait-{}.wav", std::process::id()));
+        let mut wav = Vec::new();
+        for part in [
+            &b"RIFF"[..],
+            &1036u32.to_le_bytes(),
+            b"WAVEfmt ",
+            &16u32.to_le_bytes(),
+        ] {
+            wav.extend_from_slice(part);
+        }
+        for part in [1u16, 1].map(u16::to_le_bytes) {
+            wav.extend_from_slice(&part);
+        }
+        for part in [48_000u32, 96_000].map(u32::to_le_bytes) {
+            wav.extend_from_slice(&part);
+        }
+        for part in [2u16, 16].map(u16::to_le_bytes) {
+            wav.extend_from_slice(&part);
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&1000u32.to_le_bytes());
+        wav.extend((0..500i16).flat_map(|at| (at * 50).to_le_bytes()));
+        std::fs::write(&file, wav).unwrap();
+        app.add_files(vec![file.clone()]);
+        let start = Instant::now();
+        while app.pending.fresh.is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the sound never came in"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            app.tick();
+        }
+        let id = app.pending.fresh.unwrap().id;
+        app.undo(true);
+        assert!(!app.project.sounds.contains_key(&id));
+        // REC on SAMPLE would put the waiting sound on the next pad: it is gone, so nothing.
+        assert!(!app.keep_take_on_next_pad());
+        assert!(
+            app.pads()
+                .iter()
+                .all(|pad| pad.layers.iter().all(|layer| layer.sound != id))
+        );
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]
@@ -2779,5 +4371,194 @@ mod undo_tests {
         app.undo(true);
         assert_ne!(app.pads()[0].level, 0.4);
         assert_ne!(app.pads()[0].level, 0.5);
+    }
+
+    #[test]
+    fn undo_says_what_it_took_back_and_where() {
+        let mut app = app();
+        app.select(2);
+        app.edit_pad("mute", |pad| pad.mute = true);
+        app.undo(true);
+        assert_eq!(app.page().hint, "Undone: mute on pad A03");
+        app.undo(false);
+        assert_eq!(app.page().hint, "Redone: mute on pad A03");
+        // A change in another sequence brings it into view, and says so.
+        app.new_sequence(false);
+        app.selection.sequence = 0;
+        app.set_tempo(101.0);
+        app.selection.sequence = 1;
+        app.undo(true);
+        let first = app.project.sequences[0].name.clone();
+        assert_eq!(
+            app.page().hint,
+            format!("Undone: tempo in {first}, shown now")
+        );
+        assert_eq!(app.selection.sequence, 0);
+        app.undo(true);
+        assert_eq!(app.page().hint, "Undone: new sequence");
+        assert_eq!(app.project.sequences.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+    use crate::project::model::Event;
+
+    fn app() -> App {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-fit-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: worker::Wake = Arc::new(|| {});
+        App::new(&home, None, 48_000, &wake)
+    }
+
+    /// Every words line of the page that is cut short: hint, knob names and values, the big
+    /// value, the banner and the header. A sound's long name in a list may be cut; these not.
+    fn cut(app: &mut App) -> Vec<String> {
+        let page = app.page();
+        let mut words: Vec<String> = vec![page.hint.clone(), page.title.clone(), page.note.clone()];
+        for dial in &page.dials {
+            words.push(dial.name.to_owned());
+            words.push(dial.value.clone());
+        }
+        if let Some(popup) = &page.popup {
+            words.push(popup.name.clone());
+            words.push(popup.value.clone());
+        }
+        if let Some((what, leave)) = &page.banner {
+            words.push(what.to_uppercase());
+            words.push(leave.clone());
+        }
+        crate::screen::cut_words(&page)
+            .into_iter()
+            .filter(|one| words.contains(one))
+            .map(|one| format!("{:?}: {one}", app.screen))
+            .collect()
+    }
+
+    #[test]
+    fn no_page_cuts_its_words_short() {
+        let mut app = app();
+        // A beat with hits on five pads, two sequences and a song.
+        let hit = |pad, tick| Event {
+            tick,
+            pad,
+            velocity: 100,
+            tune: 0,
+            length: PPQ / 4,
+            chance: 100,
+            ratchet: 1,
+            shape: Default::default(),
+        };
+        app.sequence_mut_for_test().tracks[0].events =
+            (0..5).map(|pad| hit(pad, u32::from(pad) * PPQ)).collect();
+        app.press(Key::Shift);
+        app.press(Key::Seq);
+        app.push_select();
+        // Two parts in the song.
+        app.press(Key::Open(Screen::Song));
+        app.push_select();
+        app.push_select();
+        app.press(Key::Back);
+        assert!(!app.project.song.is_empty());
+        let mut found = Vec::new();
+        let screens = [
+            Screen::Home,
+            Screen::Sounds,
+            Screen::Sample,
+            Screen::Chop,
+            Screen::Pad,
+            Screen::Steps,
+            Screen::Mix,
+            Screen::Song,
+            Screen::Master,
+            Screen::Tempo,
+            Screen::Notes,
+            Screen::Repeat,
+            Screen::Export,
+            Screen::Beats,
+        ];
+        for screen in screens {
+            app.screen = screen;
+            app.row = 0;
+            if screen == Screen::Notes {
+                app.scale = Some(0);
+            }
+            let rows = app.count().clamp(1, 24);
+            for row in 0..rows {
+                app.row = row;
+                for shift in [false, true] {
+                    app.shift = shift;
+                    app.message = None;
+                    found.extend(cut(&mut app));
+                    for knob in [
+                        0,
+                        1,
+                        2,
+                        3,
+                        pages::FADER,
+                        pages::GAIN,
+                        pages::SHIFTED,
+                        pages::SHIFTED + 2,
+                    ] {
+                        app.popup = Some((knob, Instant::now()));
+                        found.extend(cut(&mut app));
+                    }
+                    app.popup = None;
+                }
+            }
+            app.shift = false;
+        }
+        // The REPEAT rates, each on its knob.
+        app.screen = Screen::Repeat;
+        for step in 0..8 {
+            app.set_dial(0, f64::from(step) / 7.0);
+            found.extend(cut(&mut app));
+        }
+        // Answers to keys, said on the hint line: each key, then a pad, then UNDO, on the
+        // pages people play from.
+        let keys = [
+            Key::Tap,
+            Key::Bank,
+            Key::Repeat,
+            Key::Levels,
+            Key::Notes,
+            Key::Mute,
+            Key::Erase,
+            Key::Record,
+            Key::Overdub,
+            Key::Fx,
+            Key::Auto,
+            Key::Full,
+            Key::Tc,
+            Key::Seq,
+            Key::Copy,
+            Key::Click,
+        ];
+        for page in [Screen::Home, Screen::Steps] {
+            for shift in [false, true] {
+                for key in keys {
+                    app.press(Key::Stop);
+                    app.press(Key::Back);
+                    app.press(Key::Back);
+                    app.screen = page;
+                    app.select(1);
+                    app.shift = shift;
+                    app.press(key);
+                    found.extend(cut(&mut app));
+                    app.press_pad(2, 100);
+                    found.extend(cut(&mut app));
+                    app.press(Key::Undo);
+                    found.extend(cut(&mut app));
+                }
+            }
+        }
+        found.sort();
+        found.dedup();
+        assert!(found.is_empty(), "cut short:\n{}", found.join("\n"));
     }
 }

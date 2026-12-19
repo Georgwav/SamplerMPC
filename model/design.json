@@ -112,13 +112,22 @@
       "play": "triangle"
     },
     "groups": {
-      "$comment": "Left column, top to bottom: each job in one place.",
+      "$comment": "Each column, top to bottom: each job in one place.",
       "left": [
         "volume",
         "undo / redo",
         "screens: sounds sample chop pad steps mix song + next seq",
         "this pad: pad level, copy, mute, erase",
         "shift"
+      ],
+      "right": [
+        "what the pads play: notes, soft to hard",
+        "how they play: repeat, fx pads",
+        "which and how hard: bank, always hard",
+        "tempo: tap tempo, metronome",
+        "select",
+        "recording: knob rec, snap",
+        "transport"
       ]
     }
   },
@@ -201,7 +210,7 @@
       "inset": 0.9
     },
     "foot": {
-      "$comment": "Rubber feet shaped like a keycap: a soft rounded square, narrower at the table, near each corner so the body visibly stands on them.",
+      "$comment": "Rubber feet shaped like a keycap: a soft rounded square, narrower at the table, near each corner so the body visibly stands on them. Large enough to read from below.",
       "size": 1.9,
       "corner": 0.42,
       "height": 0.37,
@@ -213,8 +222,8 @@
     "engraveBold": 0.03,
     "rimMark": 0.26,
     "signature": {
-      "$comment": "The maker's signature, engraved left of the SAMPLER MPC logo with its baseline on the logo's. The image is drawn once and kept in device/signature.png; baseline is where the name sits, from the image's top.",
-      "image": "signature.png",
+      "$comment": "The maker's signature, engraved left of the SAMPLER MPC logo with its baseline on the logo's. The image is drawn once and kept in assets/device/signature.png; baseline is where the name sits, from the image's top.",
+      "image": "../assets/device/signature.png",
       "width": 4.6,
       "aspect": 0.3483,
       "baseline": 0.6553,
@@ -320,32 +329,35 @@
       "inset": 0.04
     },
     "underside": {
-      "$comment": "A dark machined cover: a sample's waveform drawn across it in drilled dots filled red, the name along the front, rubber feet in the corners. cm.",
+      "$comment": "The cover: a halftone of drilled dots, the sides' dots again, growing from a clean soft square in the middle (the keys' shape) to full size at the rim, the name on the clean square in the screen's 5 by 7 dot type, dark keycap feet in the corners. cm; clear/full are how far out (0 middle, 1 edge) the dots start and reach full size.",
       "coverDrop": 0.1,
       "deep": {
         "redTrim": 0.14
       },
-      "wave": {
-        "columns": 37,
-        "rows": 25,
+      "halftone": {
         "pitch": 0.5,
         "radius": 0.15,
-        "depth": 0.06,
-        "lift": 0.4,
+        "depth": 0.08,
+        "squareness": 4,
+        "clear": 0.32,
+        "full": 0.75,
+        "smallest": 0.23,
         "wall": 0.7,
-        "seed": 7,
-        "nameSize": 0.42
+        "footClear": 0.3,
+        "namePitch": 0.16,
+        "nameDot": 0.06
       }
     },
     "settings": {
-      "$comment": "The settings on the front wall: five accent knobs packed towards the right end, each with a tall grip bar across its face, a ring of dots lit as far as it is turned, the name beside it and what its two ends mean below. cm, columns in grid steps.",
+      "$comment": "The settings on the front wall: five accent knobs packed towards the right end, sunk into the wall so they barely stand proud of it and never show from above, each with a tall grip bar across its face, a ring of dots lit as far as it is turned, the name beside it and what its two ends mean below. cm, columns in grid steps.",
       "firstColumn": 8.1,
       "spacing": 2.75,
       "radius": 0.44,
-      "out": 0.42,
+      "out": 0.02,
+      "recess": 0.4,
       "edge": 0.07,
       "ridge": 0.2,
-      "ridgeHeight": 0.2,
+      "ridgeHeight": 0.07,
       "seat": 0.035,
       "dots": 7,
       "dotRadius": 0.046,
@@ -399,8 +411,9 @@
     "glass": {
       "roughness": 0.35,
       "coat": 0.15,
-      "$comment": "The screen's cover glass: reflection is how strongly it mirrors the studio (by Fresnel, so mostly at glancing angles); the panel under it stays black.",
-      "reflection": 0.6
+      "$comment": "The screen's cover glass: reflection is how strongly it mirrors the studio (by Fresnel, so mostly at glancing angles); the panel under it stays black. glow is how much of the panel's light blooms past its pixels, as a backlit panel's does.",
+      "reflection": 0.6,
+      "glow": 0.3
     },
     "table": {
       "$comment": "Poured concrete, painted by the shader: tile is how many metres before the pattern repeats; tone its mean grey; clouds and mottle how strongly the large and middle patches show. Kept quiet, so it reads as stone at low angles rather than rippling.",

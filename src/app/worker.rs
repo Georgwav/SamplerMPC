@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -33,6 +33,7 @@ pub enum Job {
         folder: PathBuf,
         name: String,
         origin: Origin,
+        to: Goes,
     },
     Analyse {
         sound: SoundId,
@@ -58,6 +59,14 @@ pub enum Job {
         inserts: Vec<Effect>,
         rate: u32,
     },
+    /// The start of a sound tuned as the knobs say, to hear once; only the latest is made.
+    Preview {
+        ticket: u64,
+        audio: Arc<Audio>,
+        frames: usize,
+        layer: Layer,
+        rate: u32,
+    },
 }
 
 pub struct Export {
@@ -81,8 +90,14 @@ pub struct Export {
 /// Where a file brought in goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Goes {
-    /// Onto the next empty pad: one file on its own.
+    /// Onto the pad pressed next: one file on its own.
     Pad,
+    /// A take: onto the pad pressed next, or thrown away.
+    Take,
+    /// Saved as it sounds: onto the pad pressed next, played as it is.
+    Edit,
+    /// Onto this pad of the 128.
+    At(usize),
     /// Only into Sounds: one of many.
     Sounds,
     /// In place of a sound whose file went missing.
@@ -107,6 +122,7 @@ pub enum Done {
     Read(SoundId, Result<Arc<Audio>, String>),
     Heard(PathBuf, Result<Arc<Audio>, String>),
     Clip(String, Arc<Clip>),
+    Preview(u64, Arc<Clip>),
 }
 
 pub struct Worker {
@@ -115,18 +131,22 @@ pub struct Worker {
     done: Receiver<Done>,
     /// Clips still needed; older versions of a turning knob are skipped.
     wanted: Arc<Mutex<HashSet<String>>>,
+    /// The latest preview asked for; older ones are skipped.
+    preview: Arc<AtomicU64>,
 }
 
 impl Worker {
     pub fn new(wake: &Wake) -> Self {
         let (results, done) = channel();
         let wanted = Arc::new(Mutex::new(HashSet::new()));
+        let preview = Arc::new(AtomicU64::new(0));
         let start = || {
             let (sender, jobs) = channel::<Job>();
             let (results, wake, wanted) = (results.clone(), Arc::clone(wake), Arc::clone(&wanted));
+            let preview = Arc::clone(&preview);
             std::thread::spawn(move || {
                 for job in jobs {
-                    if let Some(done) = run(job, &wanted) {
+                    if let Some(done) = run(job, &wanted, &preview) {
                         if results.send(done).is_err() {
                             return;
                         }
@@ -141,6 +161,7 @@ impl Worker {
             clips: start(),
             done,
             wanted,
+            preview,
         }
     }
 
@@ -149,7 +170,10 @@ impl Worker {
     }
 
     pub fn send(&self, job: Job) {
-        let queue = if matches!(job, Job::Clip { .. }) {
+        if let Job::Preview { ticket, .. } = &job {
+            self.preview.store(*ticket, Relaxed);
+        }
+        let queue = if matches!(job, Job::Clip { .. } | Job::Preview { .. }) {
             &self.clips
         } else {
             &self.files
@@ -163,7 +187,7 @@ impl Worker {
     }
 }
 
-fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
+fn run(job: Job, wanted: &Mutex<HashSet<String>>, preview: &AtomicU64) -> Option<Done> {
     Some(match job {
         Job::Add { path, folder, to } => Done::Added(to, add(&path, &folder, to)),
         Job::Keep {
@@ -172,7 +196,8 @@ fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
             folder,
             name,
             origin,
-        } => Done::Added(Goes::Pad, keep(frames, rate, &folder, &name, origin)),
+            to,
+        } => Done::Added(to, keep(frames, rate, &folder, &name, origin, to)),
         Job::Analyse { sound, audio } => {
             let mono = audio.mono();
             Done::Analysed(
@@ -204,6 +229,20 @@ fn run(job: Job, wanted: &Mutex<HashSet<String>>) -> Option<Done> {
             }
             let clip = clip::render(&audio.frames, audio.rate, &layer, &inserts, rate);
             Done::Clip(key, Arc::new(clip))
+        }
+        Job::Preview {
+            ticket,
+            audio,
+            frames,
+            layer,
+            rate,
+        } => {
+            if preview.load(Relaxed) != ticket {
+                return None;
+            }
+            let start = &audio.frames[..frames.min(audio.frames.len())];
+            let heard = clip::render_once(start, audio.rate, &layer, &[], rate);
+            Done::Preview(ticket, Arc::new(Clip::new(heard)))
         }
     })
 }
@@ -240,6 +279,7 @@ fn keep(
     folder: &Path,
     name: &str,
     origin: Origin,
+    to: Goes,
 ) -> Result<Added, String> {
     // A name that is also a file name: no slashes or colons from a sound's name.
     let name: String = name
@@ -256,7 +296,7 @@ fn keep(
         .map_err(|error| format!("{name} can't be saved: {error}"))?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     Ok(Added {
-        to: Goes::Pad,
+        to,
         origin,
         name: path
             .file_stem()

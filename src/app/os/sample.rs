@@ -110,8 +110,17 @@ impl App {
                 self.trim_snapped(end, self.unzoom(along.across(x)));
             }
             Spot::Chop(way) => {
-                self.parts = way.min(PARTS.len() - 1);
-                self.marks = None;
+                // Cuts by hand are asked about first: the same key again replaces them.
+                let way = way.min(PARTS.len() - 1);
+                let sure = self.chop_way_asked() == Some(way);
+                self.choose_chop_way(way, sure);
+                if !sure && let Some(way) = self.chop_way_asked() {
+                    let cuts = self.cuts().len().saturating_sub(1);
+                    self.say(format!(
+                        "Your {cuts} cuts by hand stay. Press it again to chop {} instead",
+                        crate::app::rows::way_words(way)
+                    ));
+                }
             }
             Spot::CutAdd { wave } => {
                 let along = Hit { rect: wave, ..hit };
@@ -442,7 +451,8 @@ impl App {
         self.trim(end, share.clamp(0.0, 1.0).into());
     }
 
-    /// Saves the part that plays, as it sounds, as a sound of its own on the next empty pad.
+    /// Saves the part that plays, as it sounds, as a sound of its own, then waits for the pad
+    /// it should go on.
     pub(in crate::app) fn keep_edit(&mut self) {
         let Some(layer) = self.selection.layer_of(&self.project).cloned() else {
             return;
@@ -463,6 +473,7 @@ impl App {
             folder: self.folder.clone(),
             name: format!("{} edit", sound.name),
             origin: crate::project::model::Origin::File,
+            to: crate::app::worker::Goes::Edit,
         });
         self.say(format!("Saving {} as a new sound", sound.name));
     }
@@ -633,9 +644,9 @@ mod tests {
             rate: 48_000,
         });
         app.added(
-            crate::app::worker::Goes::Pad,
+            crate::app::worker::Goes::At(16),
             Ok(crate::app::worker::Added {
-                to: crate::app::worker::Goes::Pad,
+                to: crate::app::worker::Goes::At(16),
                 origin: crate::project::model::Origin::File,
                 name: "Tone".into(),
                 file: "tone.wav".into(),
@@ -663,14 +674,15 @@ mod tests {
         assert_eq!(app.cuts().len(), 3);
         app.remove_cut(0);
         assert_eq!(app.cuts().len(), 2);
-        // A way of chopping clears what was done by hand.
-        app.sample_press(
-            Hit {
-                rect: [0.0; 4],
-                spot: Spot::Chop(4),
-            },
-            0.0,
-        );
+        // A way of chopping replaces what was done by hand, but only when pressed again.
+        let chop = Hit {
+            rect: [0.0; 4],
+            spot: Spot::Chop(4),
+        };
+        app.sample_press(chop, 0.0);
+        assert_eq!(app.cuts().len(), 2, "the cuts by hand stay");
+        assert!(app.page().hint.contains("again"), "{}", app.page().hint);
+        app.sample_press(chop, 0.0);
         assert_eq!(app.cuts().len(), 4);
     }
 
@@ -824,9 +836,9 @@ mod tests {
         let frames = vec![[0.1f32; 2]; 48_000 * 5];
         app.select(20);
         app.added(
-            crate::app::worker::Goes::Pad,
+            crate::app::worker::Goes::Take,
             Ok(crate::app::worker::Added {
-                to: crate::app::worker::Goes::Pad,
+                to: crate::app::worker::Goes::Take,
                 origin: crate::project::model::Origin::Take,
                 name: "Take".into(),
                 file: "take.wav".into(),
@@ -836,11 +848,11 @@ mod tests {
                 }),
             }),
         );
+        // A take waits for the pad pressed.
+        assert!(app.banner().is_some());
+        app.press_pad(4, 100);
         let take = app.selection.layer_of(&app.project).unwrap().clone();
-        assert_eq!(
-            app.selection.pad, 20,
-            "a new sound goes on the empty pad you chose"
-        );
+        assert_eq!(app.selection.pad, 20, "a take goes on the pad pressed");
         assert_eq!(app.os_sample(&take).unwrap().stems, Stems::Can);
     }
 
@@ -863,9 +875,10 @@ mod tests {
         app.press_pad(6, 100);
         assert!(app.pads()[at].layers.iter().any(|one| one.sound == id));
         assert_eq!(app.selection.pad, at);
+        // SOUNDS stays open with SELECT where it was, for the next sound of the kit.
+        assert_eq!(app.screen, Screen::Sounds);
+        assert_eq!(app.row, 1);
         // Turned to on SOUNDS, a press on an empty pad puts it there: no push needed.
-        app.press(Key::Open(Screen::Sounds));
-        app.row = 1;
         assert_eq!(app.pad_light(10).0, 3, "empty pads glow on SOUNDS");
         app.press_pad(10, 100);
         let ten = app.bank * PADS_PER_BANK + 10;
@@ -882,7 +895,7 @@ mod tests {
         let mut app = with_tone();
         assert!(app.banner().is_none());
         app.press(Key::Levels);
-        assert!(app.banner().unwrap().0.starts_with("16 Levels"));
+        assert!(app.banner().unwrap().0.starts_with("Soft to hard"));
         app.leave_mode();
         assert!(!app.levels && app.banner().is_none());
         app.press(Key::Notes);

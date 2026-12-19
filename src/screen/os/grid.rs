@@ -39,15 +39,50 @@ pub struct Grid {
     pub swing: f64,
 }
 
-/// What the lane under the grid can show and set for the selected pad's hits.
-pub const LANES: [&str; 3] = ["How hard", "Chance", "Repeats"];
+/// What the lane under the grid can show and set for the selected pad's hits,
+/// named as the STEPS page names them.
+pub const LANES: [&str; 4] = ["Strength", "Chance", "Roll", "Length"];
 
-/// A lane value as words: velocity, percent or times.
+/// How long a hit can last, in sixteenths: the Length knob's choices and the Length lane's.
+pub const NOTE_LENGTHS: [u32; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
+
+/// Where a hit `sixteenths` long stands in the Length lane: the shortest is a low bar, never none.
+pub fn length_level(sixteenths: u32) -> f32 {
+    let at = NOTE_LENGTHS
+        .iter()
+        .position(|one| *one >= sixteenths)
+        .unwrap_or(NOTE_LENGTHS.len() - 1);
+    (at + 1) as f32 / NOTE_LENGTHS.len() as f32
+}
+
+/// The length, in sixteenths, at a level of the Length lane.
+pub fn length_at(level: f32) -> u32 {
+    let count = NOTE_LENGTHS.len();
+    let at = (level * count as f32).round().clamp(1.0, count as f32) as usize;
+    NOTE_LENGTHS[at - 1]
+}
+
+/// A length in sixteenths as a musician says it: "1/16", "1/8", "3/16" ... "1 bar".
+pub fn length_words(sixteenths: u32) -> String {
+    if sixteenths == 16 {
+        return "1 bar".into();
+    }
+    let mut over = 16;
+    let mut part = sixteenths.max(1);
+    while part.is_multiple_of(2) && over > 1 {
+        part /= 2;
+        over /= 2;
+    }
+    format!("{part}/{over}")
+}
+
+/// A lane value as words: strength, percent, times or sixteenths.
 pub fn lane_words(kind: usize, level: f32) -> String {
     match kind {
         1 => format!("{:.0}%", level * 100.0),
         2 => format!("{}x", (level * 8.0).round().max(1.0)),
-        _ => format!("{:.0}", level * 127.0),
+        3 => length_words(length_at(level)),
+        _ => format!("{:.0}%", level * 100.0),
     }
 }
 
@@ -180,18 +215,14 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
                 if pad.used { color } else { ui.inks.line },
             );
             let label = format!(
-                "{:02} {}",
-                index + 1,
+                "{} {}",
+                crate::app::App::label_of(view.bank * crate::project::model::PADS_PER_BANK + index),
                 if pad.used { pad.name.as_str() } else { "" }
             );
             ui.text(&label, x + 18.0, base, size, ink, 0.0, names - 48.0);
             // A muted pad says so where its play mark goes.
-            // A muted pad says so where its play mark goes; otherwise the key that plays it.
             if pad.mute && !over {
                 ui.text("M", x + names - 22.0, base, size * 0.9, ink, 0.5, 14.0);
-            } else if !over && let Some((_, key)) = crate::keys::PADS.get(index) {
-                let dim = if chosen { ink } else { ui.inks.dim };
-                ui.text(key, x + names - 22.0, base, size * 0.9, dim, 0.5, 14.0);
             }
             ui.hit(name_rect, Spot::Row(index));
             (false, ink)
@@ -278,7 +309,18 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             let sx = cells[0] + step as f32 * step_w + 1.5;
             let run = (length * step_w - 3.0).min(cells[0] + cells[2] - sx);
             let fill = mix(ui.inks.back, color, 0.4 + 0.6 * level);
-            ui.fill([sx, ry + 1.5, run, row - 3.0], radius, fill);
+            if keys.is_some() {
+                ui.fill([sx, ry + 1.5, run, row - 3.0], radius, fill);
+            } else {
+                // A pad's hit keeps its cell; how long it rings on is a bar through the cells after.
+                let from = sx + step_w - 4.5;
+                let thin = (row * 0.24).max(3.0);
+                ui.fill(
+                    [from, ry + (row - thin) / 2.0, sx + run - from, thin],
+                    thin / 2.0,
+                    fill,
+                );
+            }
         }
     }
     // A line at the start of every bar.
@@ -433,17 +475,11 @@ fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     let base = y + h / 2.0 + size * 0.36;
     ui.text("Snap", x, base, size, ui.inks.dim, 0.0, 44.0);
     let each = if w < 720.0 { 40.0 } else { 52.0 };
-    let mut left = x + 44.0;
-    for (index, name) in SNAP_NAMES.iter().enumerate() {
-        let rect = [left, y, each - 4.0, h];
-        let on = index == grid.snap;
-        let ink = ui.face(rect, on);
-        ui.label(name, rect, size, ink);
-        if !on {
-            ui.hit(rect, Spot::Snap(index));
-        }
-        left += each;
-    }
+    let snaps = [x + 44.0, y, each * SNAP_NAMES.len() as f32, h];
+    ui.segments(snaps, &SNAP_NAMES, grid.snap, (true, size), |index| {
+        Some(Spot::Snap(index))
+    });
+    let mut left = snaps[0] + snaps[2];
     left += GAP;
     let has = grid.pad_hits > 0;
     let keys: [(&str, bool, GridTool); 5] = [
@@ -455,7 +491,7 @@ fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
             has && grid.snap + 1 < SNAP_NAMES.len(),
             GridTool::FixTiming,
         ),
-        ("Double", grid.can_double, GridTool::Double),
+        ("Double beat", grid.can_double, GridTool::Double),
     ];
     // The pad's name says whose hits the first four keys change.
     let whose = if view.chosen.name.is_empty() {
@@ -467,24 +503,19 @@ fn tools(ui: &mut Ui, view: &View, [x, y, w]: [f32; 3]) {
     let room = x + w - left - named;
     let wide = (room / 5.0).min(110.0);
     let start = x + w - wide * 5.0;
+    // Right against the keys it names.
     ui.text(
         &whose,
-        start - named,
+        start - 10.0,
         base,
         size,
         ui.inks.dim,
-        0.0,
+        1.0,
         named - 8.0,
     );
     for (index, (name, enabled, tool)) in keys.into_iter().enumerate() {
         let rect = [start + index as f32 * wide, y, wide - 4.0, h];
-        if enabled {
-            let ink = ui.face(rect, false);
-            ui.label(name, rect, size, ink);
-            ui.hit(rect, Spot::Tool(tool));
-        } else {
-            ui.off_key(rect, name);
-        }
+        ui.key(rect, name, enabled, Spot::Tool(tool));
     }
 }
 
@@ -500,21 +531,22 @@ fn stepper(
     ui.stepper(rect, words, paging, (down, lower), (up, higher));
 }
 
-/// The selected pad's hits, one value each: how hard, how likely, or how many times it plays.
-/// Three keys on the left say which; each hit is a bar with a handle on top to pull it up or
+/// The selected pad's hits, one value each: how hard, how likely, how many times it plays,
+/// or how long. Four keys on the left say which; each hit is a bar with a handle on top to pull it up or
 /// down, and the value under the pointer is written above it.
 fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2]) {
     let grid = &view.grid;
     let [lx, ly, lw, lh] = lane;
     let step_w = lw / grid.steps.max(1) as f32;
     ui.outline(lane, RADIUS.medium, ui.inks.line, 1.5);
-    let each = (lh - 8.0) / LANES.len() as f32;
+    // Two by two, so each key stays big enough to tap.
+    let (wide, tall) = ((names - 16.0) / 2.0, (lh - 4.0) / 2.0);
     for (index, name) in LANES.iter().enumerate() {
         let rect = [
-            x,
-            ly + index as f32 * (each + 4.0),
-            names - 12.0,
-            each - 4.0,
+            x + (index % 2) as f32 * (wide + 4.0),
+            ly + (index / 2) as f32 * (tall + 4.0),
+            wide,
+            tall,
         ];
         let on = index == grid.lane_kind;
         let ink = ui.face(rect, on);
@@ -571,8 +603,10 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
             knob,
             color,
         );
-        if over {
-            let words = lane_words(grid.lane_kind, *level);
+        // A length always shows where there is room, so a tap that steps it is read at once.
+        let words = lane_words(grid.lane_kind, *level);
+        let length_room = grid.lane_kind == 3 && measure(&TEXT, &words, 11.5) < step_w - 2.0;
+        if over || length_room {
             ui.text(&words, cx, head - knob - 4.0, 12.0, ui.inks.ink, 0.5, 60.0);
         }
     }

@@ -21,6 +21,8 @@ pub struct Browser {
     pub splitting: Option<(f32, String)>,
     /// The selected pad, for "Add as a layer of A01".
     pub pad: String,
+    /// The sound on the selected pad, if it has one.
+    pub pad_sound: Option<String>,
     /// The selected pad holds as many layers as a pad can.
     pub pad_full: bool,
     /// The selected pad plays the chosen sound and nothing else.
@@ -45,6 +47,8 @@ pub struct Browser {
     pub library: bool,
     /// The samples folder shown in the Library, if one is chosen.
     pub samples: Option<String>,
+    /// Remove was pressed once on a sound that is on pads: those pads, by name.
+    pub removing: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,7 +56,7 @@ pub struct SoundRow {
     pub name: String,
     pub kind: &'static str,
     pub seconds: f64,
-    /// The pad it is on, if any.
+    /// The pads it is on, as "A01 A06", if any.
     pub pad: Option<String>,
     /// Its file is not where the project says.
     pub missing: bool,
@@ -158,7 +162,10 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
         if on || over {
             play_mark(ui, lx + 16.0, ry + (ROW - 4.0) / 2.0, 5.5, ink);
         }
-        let tag_w = if row.pad.is_some() { 48.0 } else { 0.0 };
+        let tag_w = row
+            .pad
+            .as_ref()
+            .map_or(0.0, |pads| measure(&TEXT, pads, 12.0).min(lw * 0.3) + 20.0);
         let detail = if row.missing {
             "Missing".to_owned()
         } else if let Some(from) = &row.from {
@@ -199,9 +206,9 @@ fn list(ui: &mut Ui, browser: &Browser, [lx, y, lw, h]: [f32; 4]) {
             1.0,
             lw * 0.42 - tag_w,
         );
-        // Which pad it is on, as a small tag in the pad's place.
+        // Which pads it is on, as a small tag in the pad's place.
         if let Some(pad) = &row.pad {
-            let tag = [lx + lw - 8.0 - 44.0, ry + 7.0, 44.0, ROW - 18.0];
+            let tag = [lx + lw - 4.0 - tag_w, ry + 7.0, tag_w - 4.0, ROW - 18.0];
             ui.outline(tag, RADIUS.small, dim, 1.5);
             ui.label(pad, tag, 12.0, ink);
         }
@@ -319,10 +326,15 @@ fn manage(ui: &mut Ui, browser: &Browser, [ax, y, about_w]: [f32; 3]) {
     let renaming = browser.renaming.is_some();
     let words = if renaming { "Keep the name" } else { "Rename" };
     ui.button([ax, y, half, KEY_H.medium], words, renaming, Spot::Rename);
+    // On pads, Remove asks first: pressed again it takes the sound off them too.
+    let (words, asking) = match &browser.removing {
+        Some(pads) => (format!("Again: also off {pads}"), true),
+        None => ("Remove".to_owned(), false),
+    };
     ui.button(
         [ax + half + 8.0, y, half, KEY_H.medium],
-        "Remove",
-        false,
+        &words,
+        asking,
         Spot::Remove,
     );
 }
@@ -435,15 +447,27 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
         _ => ui.off_key(put, "Put on a pad"),
     }
     by += KEY_H.medium + 8.0;
+    // The pad the two keys below act on, and how to pick another, so it is never a guess.
+    let target = match &browser.pad_sound {
+        Some(sound) => format!(
+            "Pad {}: {sound}. Pick a pad on the Main tab or press a device pad",
+            browser.pad
+        ),
+        None => format!(
+            "Pad {} is empty. Pick a pad on the Main tab or press a device pad",
+            browser.pad
+        ),
+    };
+    ui.text(&target, ax, by + 14.0, 13.0, ui.inks.dim, 0.0, about_w);
+    by += 24.0;
     // On the selected pad: in place of its sound, or on top of it.
     let replace = [ax, by, about_w, KEY_H.medium];
     if live && !browser.pad_is_chosen {
-        ui.button(
-            replace,
-            &format!("Replace the sound on {}", browser.pad),
-            false,
-            Spot::Replace,
-        );
+        let words = match &browser.pad_sound {
+            Some(sound) => format!("Replace {sound} on {}", browser.pad),
+            None => format!("Put it on {}", browser.pad),
+        };
+        ui.button(replace, &words, false, Spot::Replace);
     } else if live {
         ui.off_key(replace, &format!("{} plays this sound", browser.pad));
     } else {

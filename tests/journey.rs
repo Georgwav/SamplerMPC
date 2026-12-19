@@ -2190,3 +2190,38 @@ fn copy_ends_on_a_page_key_and_erase_stays_until_pressed_again() {
     assert!(player.app.page().banner.is_none());
     std::fs::remove_dir_all(&player.home).unwrap();
 }
+
+#[test]
+fn export_warns_of_muted_pads_and_next_seq_says_how_to_make_one() {
+    let mut player = Player::new("export-muted");
+    // One sequence: NEXT SEQ says how to make another instead of doing nothing.
+    player.app.press(Key::Seq);
+    assert!(player.app.page().hint.contains("SHIFT + NEXT SEQ"));
+    // A hit, then the kick muted: EXPORT says it won't be in the file, and its own hint shows.
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 120);
+    player.app.release_pad(0);
+    player.app.select(1);
+    player.app.press_pad(4, 120);
+    player.app.release_pad(4);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press(Key::Mute);
+    player.app.press_pad(0, 120);
+    player.app.press(Key::Mute);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Song));
+    player.app.turn_select(2);
+    player.app.push_select();
+    let page = player.app.page();
+    assert_eq!(page.title, "EXPORT");
+    assert!(
+        page.hint.starts_with("Push SELECT: export"),
+        "{}",
+        page.hint
+    );
+    let Body::Words { small, .. } = page.body else {
+        panic!("EXPORT says what it writes")
+    };
+    assert!(small.contains("1 pad is muted"), "{small}");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}

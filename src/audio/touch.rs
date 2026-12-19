@@ -29,12 +29,19 @@ pub enum Touch {
     Land,
     /// The feet coming off the table.
     Lift,
+    /// A fingertip on the screen's glass.
+    Glass,
+    /// A socket on the back wall, touched: metal, small and hard.
+    Jack,
 }
 
 /// How far a control at the very edge of the device leans to its side.
 const LEAN: f32 = 0.25;
 /// No two touches are alike: how far pitch, level and the brightness of the contact stray.
-const STRAY: (f32, f32, f32) = (0.03, 0.1, 0.2);
+/// One switch keeps its pitch closely; it is the finger that varies.
+const STRAY: (f32, f32, f32) = (0.012, 0.12, 0.2);
+/// No two controls are alike either: how far one's pitch lies from the next one's, for good.
+const TUNE: f32 = 0.05;
 
 /// A strike and the friction with it; either may be silent.
 struct Voice {
@@ -94,6 +101,9 @@ fn voice(touch: Touch, force: f32) -> Voice {
             rub: (150.0, 700.0, 0.11, 0.008),
             ..strike(120.0, 90.0, 0.08, 0.012)
         },
+        // Skin on glass is a dull, short tap; a jack's sleeve is a bright tick.
+        Touch::Glass => strike(420.0, 420.0, 0.15, 0.03),
+        Touch::Jack => strike(1900.0, 520.0, 0.7, 0.05),
     }
 }
 
@@ -112,10 +122,11 @@ impl Touches {
     }
 
     /// The sound of one touch: done with this much force (0 to 1), this far to the left (-1)
-    /// or right (1) of the middle of the device.
-    pub fn get(&mut self, touch: Touch, force: f32, side: f32) -> Arc<Clip> {
+    /// or right (1) of the middle of the device, by a control tuned this far below (-1) or
+    /// above (1) its kind.
+    pub fn get(&mut self, touch: Touch, force: f32, side: f32, tune: f32) -> Arc<Clip> {
         let mut voice = voice(touch, force);
-        voice.hertz *= 1.0 + STRAY.0 * self.dice.roll();
+        voice.hertz *= (1.0 + TUNE * tune.clamp(-1.0, 1.0)) * (1.0 + STRAY.0 * self.dice.roll());
         let level = 1.0 + STRAY.1 * self.dice.roll();
         voice.contact *= 1.0 + STRAY.2 * self.dice.roll();
         let mut sound = struck(self.rate, &voice);
@@ -200,7 +211,7 @@ fn rubbed(rate: u32, rub: (f32, f32, f32, f32), dice: &mut Dice) -> Vec<f32> {
 mod tests {
     use super::*;
 
-    const ALL: [Touch; 14] = [
+    const ALL: [Touch; 16] = [
         Touch::KeyDown,
         Touch::KeyUp,
         Touch::CapDown,
@@ -215,6 +226,8 @@ mod tests {
         Touch::Stop,
         Touch::Land,
         Touch::Lift,
+        Touch::Glass,
+        Touch::Jack,
     ];
 
     fn peak(clip: &Clip) -> f32 {
@@ -240,20 +253,44 @@ mod tests {
     #[test]
     fn two_presses_of_the_same_key_never_sound_quite_the_same() {
         let mut touches = Touches::new(48_000);
-        let first = touches.get(Touch::KeyDown, 1.0, 0.0);
-        let second = touches.get(Touch::KeyDown, 1.0, 0.0);
+        let first = touches.get(Touch::KeyDown, 1.0, 0.0, 0.0);
+        let second = touches.get(Touch::KeyDown, 1.0, 0.0, 0.0);
         assert_ne!(first.0, second.0);
         // But they are the same key: neither is more than a couple of decibels off the other.
         let ratio = peak(&first) / peak(&second);
         assert!((0.7..1.4).contains(&ratio), "{ratio}");
     }
 
+    /// How much of a sound lies at one pitch.
+    fn at_pitch(clip: &Clip, hertz: f32, rate: f32) -> f32 {
+        let (mut sine, mut cosine) = (0.0, 0.0);
+        for (i, frame) in clip.0.iter().enumerate() {
+            let turn = i as f32 / rate * hertz * TAU;
+            sine += frame[0] * turn.sin();
+            cosine += frame[0] * turn.cos();
+        }
+        sine * sine + cosine * cosine
+    }
+
+    #[test]
+    fn each_control_keeps_a_pitch_of_its_own() {
+        let mut touches = Touches::new(48_000);
+        let body = voice(Touch::KeyDown, 1.0).hertz;
+        let (below, above) = (body * (1.0 - TUNE), body * (1.0 + TUNE));
+        for _ in 0..20 {
+            let low = touches.get(Touch::KeyDown, 1.0, 0.0, -1.0);
+            assert!(at_pitch(&low, below, 48_000.0) > at_pitch(&low, above, 48_000.0));
+            let high = touches.get(Touch::KeyDown, 1.0, 0.0, 1.0);
+            assert!(at_pitch(&high, above, 48_000.0) > at_pitch(&high, below, 48_000.0));
+        }
+    }
+
     #[test]
     fn a_hard_pad_hit_is_louder_and_brighter_than_a_soft_one() {
         let mut touches = Touches::new(48_000);
         for _ in 0..20 {
-            let soft = touches.get(Touch::PadDown, 0.1, 0.0);
-            let hard = touches.get(Touch::PadDown, 1.0, 0.0);
+            let soft = touches.get(Touch::PadDown, 0.1, 0.0, 0.0);
+            let hard = touches.get(Touch::PadDown, 1.0, 0.0, 0.0);
             assert!(energy(&hard, 0) > energy(&soft, 0) * 2.0);
             assert!(brightness(&hard) > brightness(&soft));
         }
@@ -262,12 +299,12 @@ mod tests {
     #[test]
     fn a_key_on_the_left_leans_left_but_only_gently() {
         let mut touches = Touches::new(48_000);
-        let left = touches.get(Touch::KeyDown, 1.0, -1.0);
+        let left = touches.get(Touch::KeyDown, 1.0, -1.0, 0.0);
         let ratio = (energy(&left, 1) / energy(&left, 0)).sqrt();
         assert!((ratio - (1.0 - LEAN)).abs() < 1e-3, "{ratio}");
-        let right = touches.get(Touch::KeyDown, 1.0, 0.6);
+        let right = touches.get(Touch::KeyDown, 1.0, 0.6, 0.0);
         assert!(energy(&right, 1) > energy(&right, 0));
-        let middle = touches.get(Touch::KeyDown, 1.0, 0.0);
+        let middle = touches.get(Touch::KeyDown, 1.0, 0.0, 0.0);
         assert_eq!(energy(&middle, 0), energy(&middle, 1));
     }
 
@@ -275,12 +312,12 @@ mod tests {
     fn no_touch_is_ever_louder_than_a_key_by_much_or_anywhere_near_full_scale() {
         let mut touches = Touches::new(48_000);
         let key = (0..50)
-            .map(|_| peak(&touches.get(Touch::KeyDown, 1.0, 0.0)))
+            .map(|_| peak(&touches.get(Touch::KeyDown, 1.0, 0.0, 0.0)))
             .fold(0.0, f32::max);
         for touch in ALL {
             for round in 0..50 {
                 let force = round as f32 / 49.0;
-                let clip = touches.get(touch, force, force * 2.0 - 1.0);
+                let clip = touches.get(touch, force, force * 2.0 - 1.0, 0.0);
                 assert!(!clip.0.is_empty(), "{touch:?}");
                 // Within 3 dB of the loudest key, and far from clipping.
                 assert!(peak(&clip) < key * 1.41, "{touch:?}");
@@ -294,7 +331,7 @@ mod tests {
         let mut touches = Touches::new(48_000);
         let mut pitch = |touch| {
             (0..20)
-                .map(|_| brightness(&touches.get(touch, 1.0, 0.0)))
+                .map(|_| brightness(&touches.get(touch, 1.0, 0.0, 0.0)))
                 .sum::<f32>()
                 / 20.0
         };
@@ -311,15 +348,15 @@ mod tests {
     #[test]
     fn friction_and_the_body_on_the_table_sit_well_below_a_key_click() {
         let mut touches = Touches::new(48_000);
-        let key = peak(&touches.get(Touch::KeyDown, 1.0, 0.0));
+        let key = peak(&touches.get(Touch::KeyDown, 1.0, 0.0, 0.0));
         for _ in 0..50 {
             // Friction at its fastest is at least 20 dB under a key; lifting, 12 dB.
-            assert!(peak(&touches.get(Touch::Slide, 1.0, 0.0)) < key * 0.1);
-            assert!(peak(&touches.get(Touch::Lift, 1.0, 0.0)) < key * 0.25);
-            assert!(peak(&touches.get(Touch::Land, 1.0, 0.0)) < key * 0.5);
+            assert!(peak(&touches.get(Touch::Slide, 1.0, 0.0, 0.0)) < key * 0.1);
+            assert!(peak(&touches.get(Touch::Lift, 1.0, 0.0, 0.0)) < key * 0.25);
+            assert!(peak(&touches.get(Touch::Land, 1.0, 0.0, 0.0)) < key * 0.5);
         }
-        let slow = touches.get(Touch::Slide, 0.1, 0.0);
-        let fast = touches.get(Touch::Slide, 1.0, 0.0);
+        let slow = touches.get(Touch::Slide, 0.1, 0.0, 0.0);
+        let fast = touches.get(Touch::Slide, 1.0, 0.0, 0.0);
         assert!(energy(&fast, 0) > energy(&slow, 0) * 2.0);
     }
 
@@ -327,7 +364,7 @@ mod tests {
     fn every_sound_starts_and_ends_at_rest() {
         let mut touches = Touches::new(44_100);
         for touch in ALL {
-            let clip = touches.get(touch, 1.0, 0.0);
+            let clip = touches.get(touch, 1.0, 0.0, 0.0);
             let loudest = peak(&clip);
             let last = clip.0.last().unwrap()[0].abs();
             assert!(clip.0[0][0].abs() < loudest * 0.05, "{touch:?}");

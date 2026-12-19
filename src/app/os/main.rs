@@ -3,9 +3,73 @@
 use super::*;
 use crate::app::Field;
 use crate::app::pages::METERS;
-use crate::project::model::PadMode;
+use crate::audio::engine::Frame;
+use crate::project::model::{Layer, PadMode};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// How many points the small outline on a pad's face has.
+const WAVE_POINTS: usize = 28;
+/// How many frames are looked at for each point: enough for its shape, quick for any length.
+const WAVE_PROBES: usize = 256;
+
+/// What a pad's outline was made from: the audio itself, the frames of it the pad plays, and
+/// whether it plays backwards.
+type WaveOf = (usize, u64, u64, bool);
+
+/// The small outlines on the pads' faces, by pad. Each is made once and kept until the pad's
+/// sound, start or end changes, so drawing the pads never reads the audio again.
+#[derive(Default)]
+pub(in crate::app) struct PadWaves(HashMap<usize, (WaveOf, Arc<Vec<f32>>)>);
+
+/// The outline of the frames a pad plays, as it is heard: the loudest of each of a few parts,
+/// the loudest of all as 1.
+fn small_outline(frames: &[Frame], reverse: bool) -> Vec<f32> {
+    let points = WAVE_POINTS.min(frames.len());
+    let mut wave: Vec<f32> = (0..points)
+        .map(|point| {
+            let part = &frames[point * frames.len() / points..(point + 1) * frames.len() / points];
+            part.iter()
+                .step_by((part.len() / WAVE_PROBES).max(1))
+                .flatten()
+                .fold(0.0f32, |peak, x| peak.max(x.abs()))
+        })
+        .collect();
+    let loudest = wave.iter().copied().fold(0.001, f32::max);
+    wave.iter_mut().for_each(|peak| *peak /= loudest);
+    if reverse {
+        wave.reverse();
+    }
+    wave
+}
 
 impl App {
+    /// The small outline of what a pad plays, for its face. Empty for a pad with no sound, and
+    /// until its audio has been read: the pads never wait for it.
+    pub(super) fn pad_wave(&mut self, index: usize, layer: Option<&Layer>) -> Arc<Vec<f32>> {
+        let Some(layer) = layer else {
+            self.pad_waves.0.remove(&index);
+            return Arc::default();
+        };
+        let Some(audio) = self.audio.get(&layer.sound) else {
+            return Arc::default();
+        };
+        let end = layer.end.min(audio.frames.len() as u64);
+        let start = layer.start.min(end);
+        let of = (Arc::as_ptr(audio) as usize, start, end, layer.reverse);
+        if let Some((kept, wave)) = self.pad_waves.0.get(&index)
+            && *kept == of
+        {
+            return Arc::clone(wave);
+        }
+        let wave = Arc::new(small_outline(
+            &audio.frames[start as usize..end as usize],
+            layer.reverse,
+        ));
+        self.pad_waves.0.insert(index, (of, Arc::clone(&wave)));
+        wave
+    }
+
     /// A press on the Main tab. True if it was one of its own.
     pub(super) fn main_press(&mut self, hit: Hit) -> bool {
         match hit.spot {
@@ -93,5 +157,85 @@ impl App {
         self.show_sequence(next);
         self.send_pattern();
         self.say(format!("{name} is deleted. Undo brings it back"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::app;
+    use super::*;
+    use crate::screen::os::Tab;
+
+    #[test]
+    fn a_small_outline_follows_the_sound_and_turns_with_it() {
+        // Loud at the start, fading to nothing: a drum hit.
+        let frames: Vec<Frame> = (0..4_800).map(|n| [1.0 - n as f32 / 4_800.0; 2]).collect();
+        let wave = small_outline(&frames, false);
+        assert_eq!(wave.len(), WAVE_POINTS);
+        assert!(
+            (wave[0] - 1.0).abs() < 1e-6,
+            "the loudest part is full height"
+        );
+        assert!(wave.windows(2).all(|pair| pair[0] >= pair[1]), "{wave:?}");
+        let backwards = small_outline(&frames, true);
+        assert!((backwards[WAVE_POINTS - 1] - 1.0).abs() < 1e-6);
+        // A sound of a few frames has a point for each, and silence stays flat.
+        assert_eq!(small_outline(&frames[..3], false).len(), 3);
+        assert!(
+            small_outline(&[[0.0; 2]; 64], false)
+                .iter()
+                .all(|peak| *peak == 0.0)
+        );
+    }
+
+    #[test]
+    fn a_pad_s_outline_is_made_once_and_only_on_the_main_tab() {
+        let mut app = app();
+        app.open_os();
+        app.os = Some(Tab::Main);
+        let first = app.os_view().pads[0].wave.clone();
+        let again = app.os_view().pads[0].wave.clone();
+        if !first.is_empty() {
+            assert!(Arc::ptr_eq(&first, &again), "kept, not made again");
+        }
+        app.os = Some(Tab::Grid);
+        assert!(app.os_view().pads.iter().all(|pad| pad.wave.is_empty()));
+    }
+
+    #[test]
+    fn what_was_said_leaves_with_the_tab_it_was_said_on() {
+        let mut app = app();
+        app.open_os();
+        app.os = Some(Tab::Main);
+        app.say("Added 6 sounds");
+        assert_eq!(app.os_view().hint, "Added 6 sounds");
+        assert_eq!(
+            app.os_view().hint,
+            "Added 6 sounds",
+            "it stays while the tab does"
+        );
+        app.os = Some(Tab::Grid);
+        assert_eq!(app.os_view().hint, "");
+        app.os = Some(Tab::Main);
+        assert_eq!(app.os_view().hint, "", "and does not come back");
+    }
+
+    #[test]
+    fn the_touch_screen_names_no_key_of_the_device() {
+        assert_eq!(
+            said_on_touch("Loop is in SOUNDS. BACK: it stays there"),
+            "Loop is in SOUNDS"
+        );
+        assert_eq!(said_on_touch("Hit erased"), "Hit erased");
+        assert_eq!(
+            without_keys("Pads play Kick higher and lower. NOTES again: off"),
+            "Pads play Kick higher and lower. Leave: off"
+        );
+        let mut app = app();
+        app.open_os();
+        app.press(Key::Mute);
+        let (what, leave) = app.os_view().banner.expect("Mute is named");
+        assert_eq!(what, "Mute");
+        assert_eq!(leave, "Tap pads to mute them. Leave: off");
     }
 }

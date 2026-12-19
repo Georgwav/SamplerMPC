@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use super::{App, Screen};
+use crate::project::model::{Origin, SoundId};
 
 /// The slowest and fastest tempo a sequence can have.
 pub const SLOWEST: f64 = 40.0;
@@ -65,6 +66,53 @@ impl App {
             .checked_sub(Duration::from_secs_f64(done * by))
             .unwrap_or(start);
         self.record_pass = Some((start, start + Duration::from_secs_f64(stretched)));
+    }
+
+    /// A loop just went on a pad. With nothing recorded yet the beat takes the loop's tempo,
+    /// as its own UNDO step; with hits it stays, and MATCH is named. Said after what was said
+    /// about the pad.
+    pub(super) fn follow_loop(&mut self, id: SoundId) {
+        let Some(sound) = self.project.sounds.get(&id) else {
+            return;
+        };
+        // Takes and the kit are no loops, whatever beat they seem to have.
+        let Some(bpm) = sound
+            .bpm
+            .filter(|_| !matches!(sound.origin, Origin::Take | Origin::Kit))
+        else {
+            return;
+        };
+        let (bpm, tempo) = (tidy(bpm), self.sequence().tempo);
+        if (bpm - tempo).abs() < 0.05 || self.following_clock() {
+            return;
+        }
+        let empty = (self.project.sequences.iter())
+            .all(|one| one.tracks.iter().all(|track| track.events.is_empty()));
+        let said = self
+            .message
+            .as_ref()
+            .map_or_else(String::new, |(words, _)| {
+                let words = words.trim_end_matches(". Play it, or press REC to record it");
+                format!("{words}. ")
+            });
+        if empty {
+            self.edit("loop tempo", |project, _| {
+                for sequence in &mut project.sequences {
+                    sequence.tempo = bpm;
+                }
+            });
+            self.say(format!(
+                "{said}Beat set to {} BPM, the loop's tempo. UNDO: {} again",
+                bpm_words(bpm),
+                bpm_words(tempo)
+            ));
+        } else if (crate::media::tempo::fit_speed(bpm, tempo) - 1.0).abs() > 0.005 {
+            self.say(format!(
+                "{said}Loop is {} BPM, the beat {}. SHIFT + TAP TEMPO (MATCH) fits it",
+                bpm_words(bpm),
+                bpm_words(tempo)
+            ));
+        }
     }
 
     /// Pushing SELECT on the Tempo page: RECORD from stop clicks one bar first, or not.

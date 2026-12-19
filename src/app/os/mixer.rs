@@ -144,11 +144,7 @@ impl App {
             .map(|index| {
                 let pad: Pad = pads.get(index).cloned().unwrap_or_default();
                 MixStrip {
-                    name: pad
-                        .layers
-                        .first()
-                        .and_then(|layer| self.project.sounds.get(&layer.sound))
-                        .map_or_else(String::new, |sound| sound.name.clone()),
+                    name: self.project.pad_name(&pad).unwrap_or_default(),
                     color: pad.color,
                     used: !pad.layers.is_empty(),
                     level: pad.level,

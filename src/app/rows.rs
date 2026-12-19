@@ -11,7 +11,7 @@ use crate::screen::os::{GridTool, NOTE_LENGTHS as LENGTHS, length_words};
 
 /// The rows of the CHOP page, and what a push does on each.
 pub(super) const CHOP_ROWS: [(&str, &str); 4] = [
-    ("Chop", "Push SELECT, then a pad: part 1 goes there"),
+    ("Chop", "Pads play slices. Push SELECT: put on pads"),
     ("Trim", "Push SELECT to hear it"),
     (
         "New sound",
@@ -56,6 +56,11 @@ const FEEL_KNOBS: Mapped = [("Start", 0, 3), ("Dynamics", 1, 3), ("Hits", 5, 3)]
 const REPEAT_KNOBS: [(&str, usize, usize); 2] =
     [("Rate", TIMING_CARD, 0), ("Let go", TIMING_CARD, 1)];
 
+/// Whether a way of chopping is into equal parts, by a count.
+fn by_count(way: usize) -> bool {
+    (1..=5).contains(&way)
+}
+
 /// A touch-screen value in a knob's room: triplets as "1/16T"; the Arpeggio's wait for
 /// REPEAT is said on the NOTES hint instead.
 fn knob_words(value: &str) -> String {
@@ -78,7 +83,7 @@ pub(super) fn way_words(way: usize) -> String {
         0 => "at the hits".to_owned(),
         super::pages::BY_BEAT => "by the beat".to_owned(),
         super::pages::BY_BAR => "by the bar".to_owned(),
-        parts => format!("into {parts} parts"),
+        parts => format!("into {parts} slices"),
     }
 }
 
@@ -267,7 +272,7 @@ impl App {
         let time = |frame: u64| format!("{:.2}", frame as f64 / f64::from(rate));
         let Some(layer) = layer else {
             let names = match self.row {
-                0 => ["Parts", "Sense", "Part"],
+                0 => ["Slices", "Sensitivity", "Slice"],
                 1 => ["Start", "End", "Snap"],
                 2 => ["Reverse", "Normalise", "Gain"],
                 _ => ["Place", "Fine", "Cuts"],
@@ -292,21 +297,21 @@ impl App {
                 };
                 // Cuts by hand win: how sensitive the hits are means nothing then.
                 let sense = if self.marks.is_some() {
-                    dial("Sense", "-", self.sense.into())
+                    dial("Sensitivity", "-", self.sense.into())
                 } else {
-                    dial("Sense", percent(self.sense), self.sense.into())
+                    dial("Sensitivity", percent(self.sense), self.sense.into())
                 };
                 let count = self.cuts().len().max(1);
                 let at = self.part_at.min(count - 1);
                 [
                     dial(
-                        "Parts",
+                        "Slices",
                         parts,
                         share_of(self.parts, super::pages::PARTS.len()),
                     ),
                     sense,
                     dial(
-                        "Part",
+                        "Slice",
                         format!("{} of {count}", at + 1),
                         share_of(at, count),
                     ),
@@ -349,7 +354,17 @@ impl App {
                 self.trim_snapped(index == 1, share as f32);
             }
             (1, _) => self.snap = share > 0.5,
-            (0, 0) => self.choose_chop_way(choice(share, super::pages::PARTS.len()), false),
+            (0, 0) => {
+                // Each way has as much of the knob's turn as the next.
+                let count = super::pages::PARTS.len();
+                let mut way = ((share * count as f64).floor() as usize).min(count - 1);
+                // The first click on from the hits lands on 8 parts, the usual; 2 and 4 are
+                // a click back from there.
+                if !self.pending.counted && self.parts == 0 && way == 1 {
+                    way = super::pages::FIRST_COUNT;
+                }
+                self.choose_chop_way(way, false);
+            }
             (0, 1) => {
                 self.sense = (share as f32 * 20.0).round() / 20.0;
                 self.part_at = 0;
@@ -409,6 +424,7 @@ impl App {
         }
         let replaced = self.marks.is_some();
         self.pending.chop_way = None;
+        self.pending.counted |= by_count(way);
         self.parts = way;
         self.marks = None;
         self.part_at = 0;
@@ -478,7 +494,7 @@ impl App {
                 let before = self.cuts().len();
                 self.add_cut(share);
                 if self.cuts().len() > before {
-                    self.say(format!("Cut: {} parts", self.cuts().len()));
+                    self.say(format!("Cut: {} slices", self.cuts().len()));
                 } else {
                     self.say("Too near the edge or another cut");
                 }
@@ -689,8 +705,8 @@ impl App {
             "Arpeggio" => count(NOTES_CARD, 3),
             "Repeat" | "Rate" => count(TIMING_CARD, 0),
             "Let go" | "Start" | "Hits" | "Snap" | "Reverse" | "Normalise" => Some(1.0),
-            "Dynamics" | "Sense" => Some(20.0),
-            "Part" => Some(self.cuts().len().max(2) as f64 - 1.0),
+            "Dynamics" | "Sensitivity" => Some(20.0),
+            "Slice" => Some(self.cuts().len().max(2) as f64 - 1.0),
             "Cuts" => Some(self.inner_cuts().len().max(2) as f64 - 1.0),
             "From" => Some(
                 self.inputs
@@ -879,7 +895,7 @@ mod tests {
         let mut app = app_with_sound();
         app.press(Key::Open(Screen::Chop));
         for (row, names) in [
-            ["Parts", "Sense", "Part"],
+            ["Slices", "Sensitivity", "Slice"],
             ["Start", "End", "Snap"],
             ["Reverse", "Normalise", "Gain"],
             ["Place", "Fine", "Cuts"],
@@ -890,10 +906,10 @@ mod tests {
             app.row = row;
             let shown: Vec<_> = app.dials().iter().map(|dial| dial.name).collect();
             assert_eq!(shown, names);
-            // Start, End, Parts and Gain step as they always did.
+            // Start, End, Slices and Gain step as they always did.
             for name in names
                 .into_iter()
-                .filter(|name| !["Start", "End", "Parts", "Gain"].contains(name))
+                .filter(|name| !["Start", "End", "Slices", "Gain"].contains(name))
             {
                 assert!(app.dial_steps(name).is_some(), "{name}");
             }

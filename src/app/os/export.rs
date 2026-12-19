@@ -83,16 +83,13 @@ impl App {
         }
         // "A01 Kick": the pad first, so the files sort as the pads do.
         let names = self.pads().iter().enumerate().map(|(index, pad)| {
-            let sound = pad
-                .layers
-                .first()
-                .and_then(|layer| self.project.sounds.get(&layer.sound));
+            let sound = self.project.pad_name(pad);
             let label = format!(
                 "{}{:02}",
                 char::from(b'A' + (index / PADS_PER_BANK) as u8),
                 index % PADS_PER_BANK + 1
             );
-            sound.map_or(label.clone(), |sound| format!("{label} {}", sound.name))
+            sound.map_or(label.clone(), |sound| format!("{label} {sound}"))
         });
         let progress = Arc::new(AtomicU32::new(0));
         let export = Export {

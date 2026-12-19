@@ -40,6 +40,12 @@ const PUSH: (Feel, f64, f64) = (
     0.0018,
     0.5,
 );
+/// How far a pad tips toward the edge it is hit on, at full depth (radians): silicone gives
+/// more under the finger than across the pad.
+const LEAN: f32 = 0.045;
+/// How deep the softest and the hardest hit go, as shares of a pad's full travel.
+const SOFT_HIT: f64 = 0.55;
+const HARD_HIT: f64 = 1.1;
 /// How much brighter a knob's ring or the fader's dots glow while held.
 const HELD_GLOW: f32 = 1.6;
 const TURN: Feel = Feel {
@@ -145,6 +151,9 @@ pub struct Stage {
     parts: Vec<Part>,
     targets: Vec<Target>,
     presses: HashMap<usize, Press>,
+    /// Where each pad was last hit, from its middle (-0.5 to 0.5 across and down), and the
+    /// middle it tips round, in its own frame.
+    leans: HashMap<usize, (Vec2, Vec3)>,
     turns: [Spring; 6],
     /// How far round each setting knob is, 0 off to 1 on.
     twists: [Spring; SETTINGS.len()],
@@ -368,6 +377,22 @@ impl Stage {
                 Some((target.part, Press::new(feel, depth, kick, TAP)))
             })
             .collect();
+        let leans = {
+            let mut resting: Vec<Mat4> = Vec::with_capacity(parts.len());
+            for part in &parts {
+                let above = part.parent.map_or(Mat4::IDENTITY, |parent| resting[parent]);
+                resting.push(above * part.rest);
+            }
+            targets
+                .iter()
+                .filter(|target| matches!(target.control, Control::Pad(_)))
+                .map(|target| {
+                    let middle = (target.min + target.max) / 2.0;
+                    let centre = resting[target.part].inverse().transform_point3(middle);
+                    (target.part, (Vec2::ZERO, centre))
+                })
+                .collect()
+        };
         let lights = parts
             .iter()
             .enumerate()
@@ -406,6 +431,7 @@ impl Stage {
             parts,
             targets,
             presses,
+            leans,
             turns: [Spring::default(); 6],
             twists: [Spring::default(); SETTINGS.len()],
             bright: true,
@@ -614,6 +640,24 @@ impl Stage {
         }
     }
 
+    /// A pad struck at `at` (0 to 1 across and down) with `strength` (0 soft to 1 hard): it goes
+    /// down as far as it was hit and tips toward where the finger landed.
+    pub fn hit(&mut self, control: Control, at: Vec2, strength: f32, now: f64) {
+        let share = SOFT_HIT + (HARD_HIT - SOFT_HIT) * f64::from(strength.clamp(0.0, 1.0));
+        for target in self
+            .targets
+            .iter()
+            .filter(|target| target.control == control)
+        {
+            if let Some(press) = self.presses.get_mut(&target.part) {
+                press.press_by(now, share);
+            }
+            if let Some((lean, _)) = self.leans.get_mut(&target.part) {
+                *lean = (at - Vec2::splat(0.5)).clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
+            }
+        }
+    }
+
     fn light(&mut self, name: &str, color: Vec3, level: f32) {
         if let Some(light) = self.lights.get_mut(name) {
             light.color = color;
@@ -743,6 +787,14 @@ impl Stage {
                         * Mat4::from_rotation_z(PI / 2.0 - points)
                         * Mat4::from_translation(-centre)
                         * part.rest
+                } else if let Some((lean, centre)) = self.leans.get(&index) {
+                    // Down, and tipped toward where it was hit as far as it has gone down.
+                    let tip = LEAN * press.down() as f32 * 2.0;
+                    world
+                        * Mat4::from_translation(Vec3::Y * travel + *centre)
+                        * Mat4::from_rotation_x(lean.y * tip)
+                        * Mat4::from_rotation_z(-lean.x * tip)
+                        * Mat4::from_translation(-*centre)
                 } else {
                     world * Mat4::from_translation(Vec3::Y * travel)
                 };
@@ -1015,5 +1067,41 @@ mod tests {
             .take_while(|f| stage.step(f64::from(*f) / 60.0, 1.0 / 60.0))
             .count();
         assert!((3..60).contains(&frames), "{frames}");
+    }
+
+    #[test]
+    fn a_pad_tips_toward_where_it_is_hit_and_goes_as_deep_as_it_is_hit() {
+        let stage = Stage::new(&Model::load().unwrap());
+        let pad = stage
+            .parts
+            .iter()
+            .position(|part| part.name == "pad-5")
+            .unwrap();
+        let (min, max) = (stage.parts[pad].min, stage.parts[pad].max);
+        let middle = (min + max) / 2.0;
+        let (left, right) = (
+            Vec3::new(min.x, max.y, middle.z),
+            Vec3::new(max.x, max.y, middle.z),
+        );
+        // Where the top of the pad is at its left and right edges, at its deepest.
+        let deepest = |at: Vec2, strength: f32| {
+            let mut stage = Stage::new(&Model::load().unwrap());
+            stage.hit(Control::Pad(5), at, strength, 0.0);
+            let rest = stage.states()[pad].world.inverse();
+            (1..30)
+                .map(|frame| {
+                    stage.step(f64::from(frame) / 240.0, 1.0 / 240.0);
+                    let now = stage.states()[pad].world * rest;
+                    (now.transform_point3(left).y, now.transform_point3(right).y)
+                })
+                .fold((0.0f32, 0.0f32), |low, (l, r)| {
+                    (low.0.min(l - left.y), low.1.min(r - right.y))
+                })
+        };
+        let (left_drop, right_drop) = deepest(Vec2::new(0.95, 0.5), 1.0);
+        assert!(right_drop < left_drop - 0.0003, "{left_drop} {right_drop}");
+        let (soft, _) = deepest(Vec2::splat(0.5), 0.0);
+        let (hard, _) = deepest(Vec2::splat(0.5), 1.0);
+        assert!(hard < soft - 0.0008, "{soft} {hard}");
     }
 }

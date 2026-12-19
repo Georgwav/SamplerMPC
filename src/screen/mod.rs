@@ -617,16 +617,11 @@ fn banner(canvas: &mut Canvas, what: &str, leave: &str, inks: &Inks) {
     let (x, wide) = (EDGE - 18.0, NOTE_FROM - EDGE);
     canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
     let room = wide - 36.0;
-    canvas.write(
-        &DOTS,
-        &what.to_uppercase(),
-        (EDGE, 52.0),
-        44.0,
-        on,
-        0.0,
-        room,
-    );
-    canvas.text(leave, (EDGE, 88.0), 28.0, on, 0.0, room);
+    let what = what.to_uppercase();
+    let size = fitting(&DOTS, &what, 44.0, room);
+    canvas.write(&DOTS, &what, (EDGE, 52.0), size, on, 0.0, room);
+    let size = fitting(&TEXT, leave, 28.0, room);
+    canvas.text(leave, (EDGE, 88.0), size, on, 0.0, room);
 }
 
 /// The page's rows on the left when it has several, then the next step to take.

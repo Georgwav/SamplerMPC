@@ -358,9 +358,7 @@ impl App {
                         Self::label_of(pad),
                         self.sound_on(pad).unwrap_or_default()
                     ),
-                    None => {
-                        "Press a pad, then again, to take its sound off. SHIFT + ERASE: off".into()
-                    }
+                    None => "Press a pad twice to take its sound off. SHIFT + ERASE: off".into(),
                 },
             ),
             PadRole::EraseStep => (
@@ -398,13 +396,16 @@ impl App {
             ),
             PadRole::Notes(scale) => (
                 format!(
-                    "Notes: {} in {} {}{}",
+                    "Notes: {}, {} {}",
                     self.name(),
                     ROOTS[self.root],
-                    SCALES[scale].0,
-                    self.repeat_words()
+                    SCALES[scale].0
                 ),
-                format!("Pad 9 plays it as it is. {}", off("NOTES")),
+                format!(
+                    "{}Pad 9 plays it as it is. {}",
+                    self.repeat_words(),
+                    off("NOTES")
+                ),
             ),
             PadRole::Levels => {
                 let how = match self.levels_of {
@@ -413,14 +414,14 @@ impl App {
                     LevelsOf::Filter | LevelsOf::Length => "Pad 1 to 16, least to most",
                 };
                 (
+                    format!("Soft to hard: {} {}", self.name(), self.levels_of.name()),
+                    // With REPEAT on, its rate takes the place of how the pads go.
                     format!(
-                        "Soft to hard: {} {}{}",
-                        self.name(),
-                        self.levels_of.name(),
-                        self.repeat_words()
-                    ),
-                    format!(
-                        "{how}. {}. SHIFT + it: {}",
+                        "{}. {}. SHIFT + it: {}",
+                        match self.repeat_words() {
+                            words if words.is_empty() => how.to_owned(),
+                            words => words.trim_end_matches(". ").to_owned(),
+                        },
                         off("SOFT TO HARD"),
                         self.next_levels().name().to_lowercase()
                     ),
@@ -438,7 +439,7 @@ impl App {
                 )
             }
             PadRole::Put(_) | PadRole::Play if self.latch && !self.latched.is_empty() => (
-                format!("Repeat{} · latched", self.repeat_words()),
+                self.repeat_words().trim_end_matches(". ").to_owned(),
                 format!(
                     "Press a pad again to stop it. {}",
                     off("SHIFT + REPEAT").replace(": off", ": all off")
@@ -500,11 +501,12 @@ impl App {
         Some(words.to_owned())
     }
 
-    /// With REPEAT on, how often, after a dot: " · 1/16", and whether let-go pads keep going.
+    /// With REPEAT on, a sentence on how often, and whether let-go pads keep going:
+    /// "Repeat 1/16. ", or nothing.
     fn repeat_words(&self) -> String {
         match self.repeat {
-            Some(repeat) if self.latch => format!(" · {} latched", super::REPEATS[repeat].0),
-            Some(repeat) => format!(" · repeat {}", super::REPEATS[repeat].0),
+            Some(repeat) if self.latch => format!("Repeat {} latched. ", super::rate_words(repeat)),
+            Some(repeat) => format!("Repeat {}. ", super::rate_words(repeat)),
             None => String::new(),
         }
     }

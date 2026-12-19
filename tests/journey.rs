@@ -148,6 +148,28 @@ fn master_knob_moves_are_recorded_played_back_and_erased() {
 }
 
 #[test]
+fn swing_from_snap_s_print_then_the_tempo_again() {
+    let mut player = Player::new("swing");
+    let tempo = player.app.sequence().tempo;
+    // SHIFT + SNAP, printed SWING: TEMPO opens with SELECT on Swing, nothing changed yet.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Tc);
+    let page = player.app.page();
+    assert_eq!(page.title, "TEMPO");
+    assert_eq!(page.focus, Some(1));
+    assert_eq!(player.app.sequence().swing, 0.5);
+    player.app.turn_select(6);
+    assert!((player.app.sequence().swing - 0.56).abs() < 1e-9);
+    // SHIFT + METRONOME: SELECT on the tempo again, the swing kept.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Click);
+    player.app.turn_select(-3);
+    assert_eq!(player.app.sequence().tempo, tempo - 3.0);
+    assert!((player.app.sequence().swing - 0.56).abs() < 1e-9);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn the_whole_mix_opens_where_it_was_left() {
     let mut player = Player::new("whole-mix");
     player.app.press(Key::Shift);
@@ -585,9 +607,12 @@ fn the_extra_keys_do_their_jobs() {
         player.app.press(Key::Tc);
     }
     assert!(!lit(&player, "led-tc"));
+    // SHIFT + TC (SWING) opens TEMPO with SELECT on Swing, and changes nothing by itself.
     player.app.press(Key::Shift);
     player.app.press(Key::Tc);
-    assert!((player.app.sequence().swing - 0.54).abs() < 1e-9);
+    assert_eq!(player.app.sequence().swing, 0.5);
+    assert!(player.app.swing_selected());
+    player.app.press(Key::Back);
     // Full level and 16 levels take turns.
     player.app.press(Key::Full);
     player.app.press(Key::Levels);
@@ -1199,7 +1224,8 @@ fn the_tempo_page_steps_whole_bpm_tenths_with_shift_and_sets_the_count_in() {
     player.app.press(Key::Shift);
     player.app.press(Key::Click);
     let page = player.app.page();
-    assert!(page.hint.contains("SHIFT+turn: 0.1 BPM"), "{}", page.hint);
+    assert!(page.hint.contains("(SHIFT: 0.1)"), "{}", page.hint);
+    assert!(page.hint.contains("Push: count-in on/off"), "{}", page.hint);
     assert!(!page.hint.contains("arrow") && !page.hint.contains("Type"));
     let tempo = player.app.sequence().tempo;
     player.app.turn_select(-28);
@@ -1264,13 +1290,13 @@ fn the_pan_knob_turns_both_ways_and_rests_at_mid() {
     player.app.press(Key::Open(Screen::Mix));
     assert_eq!(player.app.page().dials[1].name, "Pan");
     player.app.nudge(1, 1.0);
-    assert_eq!(player.app.page().dials[1].value, "R 5");
+    assert_eq!(player.app.page().dials[1].value, "R 2");
     player.app.nudge(1, 1.0);
-    assert_eq!(player.app.page().dials[1].value, "R 10");
+    assert_eq!(player.app.page().dials[1].value, "R 4");
     for _ in 0..3 {
         player.app.nudge(1, -1.0);
     }
-    assert_eq!(player.app.page().dials[1].value, "L 5");
+    assert_eq!(player.app.page().dials[1].value, "L 2");
     player.app.nudge(1, 1.0);
     assert_eq!(player.app.page().dials[1].value, "Mid");
     // The knob's big value goes with the page it was turned on.

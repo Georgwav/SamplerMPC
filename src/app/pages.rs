@@ -181,7 +181,7 @@ impl App {
             Screen::Sample => self.sample_page(),
             Screen::Master => {
                 let hint = if self.row == 0 {
-                    "Effects on everything. SELECT: their moves, echo time. Volume: VOLUME knob"
+                    "Effects on everything. SELECT: moves, echo time"
                 } else {
                     "Turn a knob down to clear its moves. Push SELECT: clear all"
                 };
@@ -207,11 +207,12 @@ impl App {
                 let play = summary(self.notes_dials());
                 self.row = row;
                 let rows = vec![("Notes".to_owned(), notes), ("Play".to_owned(), play)];
-                (
-                    "NOTES".into(),
-                    Body::List { rows, at: self.row },
-                    "Turn SELECT for a row; its three values are below. NOTES again: off",
-                )
+                let hint = if self.row == 1 && self.arp_waits() {
+                    "The arpeggio plays while REPEAT is on. NOTES again: off"
+                } else {
+                    "Turn SELECT for a row; its three values are below. NOTES again: off"
+                };
+                ("NOTES".into(), Body::List { rows, at: self.row }, hint)
             }
             Screen::Repeat => {
                 let every = self.repeat.map_or("Off".to_owned(), |rate| {
@@ -812,7 +813,15 @@ impl App {
         };
         let body = Body::Words {
             big: format!("{what} · {length}"),
-            small: format!("{files}, {}", depth_words(choice.depth)),
+            small: format!(
+                "{files}, {}{}",
+                depth_words(choice.depth),
+                if has_song {
+                    ""
+                } else {
+                    ". No song yet: SONG makes one"
+                }
+            ),
         };
         (
             "EXPORT".into(),
@@ -1056,7 +1065,7 @@ impl App {
                 let what = match (song, has_song) {
                     (true, _) => "Song",
                     (false, true) => "Sequence",
-                    (false, false) => "Sequence (no song yet)",
+                    (false, false) => "Sequence",
                 };
                 [
                     dial("What", what, f64::from(u8::from(!song))),
@@ -1150,9 +1159,10 @@ impl App {
                             format!("{} of {count}", at + 1),
                             share_of(at, count),
                         ),
+                        // By number: a name would not fit by the knob. The list names it.
                         dial(
                             "Sequence",
-                            self.project.sequences[place].name.clone(),
+                            (place + 1).to_string(),
                             share_of(place, self.project.sequences.len()),
                         ),
                     ]
@@ -1369,6 +1379,7 @@ impl App {
         let swing = 0.5 + (share * 25.0).round() / 100.0;
         let bars = 1 << choice(share, BAR_CHOICES);
         if self.shift && !matches!(self.screen, Screen::Sounds | Screen::Export) {
+            self.shift_turned();
             match index {
                 0 => self.set_tempo(tempo),
                 1 => self.edit_sequence("swing", |one| one.swing = swing),
@@ -1516,6 +1527,7 @@ impl App {
         if dial.name == "Tempo" {
             // A BPM a step; on the Tempo page SHIFT makes it 0.1 BPM.
             let fine = self.screen == Screen::Tempo && self.fine_tempo();
+            self.shift_turned();
             return self.step_tempo(by.signum() as i32, fine);
         }
         let steps = match dial.name {
@@ -1536,8 +1548,8 @@ impl App {
             "Tempo" => 200.0,
             "Swing" => 25.0,
             // Levels, pan and amounts: a percent a click.
-            "Pad level" | "Pan" | "Space" | "Chorus" | "Crunch" | "Punch" | "Sound gain" | "Gain"
-            | "Filter" | "Tilt" => 100.0,
+            "Pad level" | "Pan" | "Space" | "Chorus" | "Crunch" | "Punch" | "Sound gain"
+            | "Gain" | "Filter" | "Tilt" => 100.0,
             _ => 40.0,
         };
         let share = f64::from(dial.share) + by / steps;
@@ -1675,7 +1687,7 @@ impl App {
         }
     }
 
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         match self.screen {
             Screen::Pad => PAD_PAGES.len() + 1,
             Screen::Chop | Screen::Master | Screen::Notes => self.rows_here().map_or(0, <[_]>::len),
@@ -1688,6 +1700,7 @@ impl App {
     }
 
     pub fn turn_select(&mut self, steps: i32) {
+        self.spend_shift();
         self.changed = true;
         self.copy_offer = None;
         if self.screen == Screen::Tempo {
@@ -1755,6 +1768,7 @@ impl App {
 
     /// Pushes Select. True if a file should be chosen.
     pub fn push_select(&mut self) -> bool {
+        self.spend_shift();
         let choose = self.push_select_here();
         // A tapped SHIFT works once, as it does with the keys.
         self.shift &= self.shift_held;

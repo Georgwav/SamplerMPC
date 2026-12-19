@@ -167,6 +167,13 @@ pub(crate) const REPEATS: [(&str, u32); 7] = [
     ("1/32", PPQ / 8),
     ("1/32 triplet", PPQ / 12),
 ];
+/// A REPEAT rate in a knob's room: "1/16T" for a triplet, as drum machines print it.
+pub(crate) fn rate_words(repeat: usize) -> String {
+    REPEATS[repeat.min(REPEATS.len() - 1)]
+        .0
+        .replace(" triplet", "T")
+}
+
 /// REPEAT comes on at 1/16 the first time.
 const KEY_REPEAT: usize = 3;
 /// What the grid's cells and recorded hits snap to, coarse to fine, as the Grid tab
@@ -412,6 +419,9 @@ pub struct App {
     shift: bool,
     /// Held on the keyboard, so it stays on until it is let go.
     shift_held: bool,
+    /// A tapped SHIFT turned a knob's SHIFT value: it keeps doing so while the knob turns,
+    /// and is done at the next key, pad or push.
+    shift_spent: bool,
     /// The map of the pads SHIFT shows at HOME has been seen, so the hint stops pointing at it.
     pad_map_seen: bool,
     mute: bool,
@@ -622,6 +632,7 @@ impl App {
             row: 0,
             shift: false,
             shift_held: false,
+            shift_spent: false,
             pad_map_seen: false,
             mute: false,
             erase: false,
@@ -1592,6 +1603,7 @@ impl App {
     /// Presses one of the device's sixteen pads: what it does is what `pad_role` says, the same
     /// answer the pad lights and the banner give.
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
+        self.spend_shift();
         let index = self.bank * PADS_PER_BANK + pad;
         self.changed = true;
         match self.pad_role() {
@@ -2040,6 +2052,7 @@ impl App {
 
     pub fn press(&mut self, key: Key) {
         self.changed = true;
+        self.spend_shift();
         // A knob's big value belongs to the page and pads it was turned on; a key between two
         // presses on a pad to clear means the second is not coming; and any other key moves on
         // from the offer to copy a new sequence: a key ends all three.
@@ -2703,6 +2716,19 @@ impl App {
     pub fn set_shift(&mut self, on: bool) {
         self.changed |= self.shift != on;
         (self.shift, self.shift_held) = (on, on);
+        self.shift_spent = false;
+    }
+
+    /// A tapped SHIFT that already turned a knob is done: what comes next is without it.
+    pub(super) fn spend_shift(&mut self) {
+        if std::mem::take(&mut self.shift_spent) {
+            self.shift = self.shift_held;
+        }
+    }
+
+    /// A knob turned its SHIFT value: a tapped SHIFT is done once the hand moves on.
+    pub(super) fn shift_turned(&mut self) {
+        self.shift_spent |= self.shift && !self.shift_held;
     }
 
     /// Before recording, so one undo takes all of it back.
@@ -2833,7 +2859,11 @@ impl App {
         let (track, pad) = (self.selection.track, self.selection.pad);
         let hits = &self.sequence().tracks[track].events;
         let pad_hits = hits.iter().any(|event| usize::from(event.pad) == pad);
-        let any_hits = self.sequence().tracks.iter().any(|one| !one.events.is_empty());
+        let any_hits = self
+            .sequence()
+            .tracks
+            .iter()
+            .any(|one| !one.events.is_empty());
         let now = words(self.grid);
         // A push snaps what was played onto the grid: this pad's hits, or with SHIFT every pad's.
         self.say(match (self.grid > 0, pad_hits, any_hits) {
@@ -3101,7 +3131,7 @@ impl App {
             // SHIFT + MUTE: the soloed pads pulse bright, the rest stay faint.
             PadRole::Solo => {
                 return if self.solo.contains(&index) {
-                    (2, if blink() { 1.0 } else { 0.5 })
+                    (2, if blink() { 1.0 } else { 0.8 })
                 } else {
                     (found.color, if empty { 0.0 } else { 0.1 })
                 };
@@ -3542,6 +3572,24 @@ mod light_tests {
     }
 
     #[test]
+    fn a_tapped_shift_spent_on_a_knob_leaves_the_next_pad_alone() {
+        let mut app = app();
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Shift);
+        app.press_pad(3, 100);
+        assert_eq!(app.selection.pad, 3, "SHIFT + pad picks the sound");
+        // Tap SHIFT, turn Bars, then press a pad: a step, the sound stays the one edited.
+        app.press(Key::Shift);
+        app.nudge(2, 1.0);
+        app.nudge(2, 1.0);
+        assert!(app.shift, "the knob keeps its SHIFT value while it turns");
+        app.press_pad(12, 100);
+        assert_eq!(app.selection.pad, 3);
+        assert!(!app.shift);
+        assert!(app.page().note.starts_with("A04"));
+    }
+
+    #[test]
     fn snap_and_a_push_fix_one_pad_and_shift_push_every_pad_at_once() {
         let mut app = app();
         let late = |pad| Event {
@@ -3569,7 +3617,10 @@ mod light_tests {
             .iter()
             .map(|event| (event.pad, event.tick))
             .collect();
-        assert!(ticks.contains(&(1, 0)) && ticks.contains(&(2, 7)), "{ticks:?}");
+        assert!(
+            ticks.contains(&(1, 0)) && ticks.contains(&(2, 7)),
+            "{ticks:?}"
+        );
         app.undo(true);
         app.press(Key::Back);
         app.say("Something else");
@@ -3858,5 +3909,159 @@ mod undo_tests {
         app.undo(true);
         assert_eq!(app.page().hint, "Undone: new sequence");
         assert_eq!(app.project.sequences.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+    use crate::project::model::Event;
+
+    fn app() -> App {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-fit-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: worker::Wake = Arc::new(|| {});
+        App::new(&home, None, 48_000, &wake)
+    }
+
+    /// Every words line of the page that is cut short: hint, knob names and values, the big
+    /// value, the banner and the header. A sound's long name in a list may be cut; these not.
+    fn cut(app: &mut App) -> Vec<String> {
+        let page = app.page();
+        let mut words: Vec<String> = vec![page.hint.clone(), page.title.clone(), page.note.clone()];
+        for dial in &page.dials {
+            words.push(dial.name.to_owned());
+            words.push(dial.value.clone());
+        }
+        if let Some(popup) = &page.popup {
+            words.push(popup.name.clone());
+            words.push(popup.value.clone());
+        }
+        if let Some((what, leave)) = &page.banner {
+            words.push(what.to_uppercase());
+            words.push(leave.clone());
+        }
+        crate::screen::cut_words(&page)
+            .into_iter()
+            .filter(|one| words.contains(one))
+            .map(|one| format!("{:?}: {one}", app.screen))
+            .collect()
+    }
+
+    #[test]
+    fn no_page_cuts_its_words_short() {
+        let mut app = app();
+        // A beat with hits on five pads, two sequences and a song.
+        let hit = |pad, tick| Event {
+            tick,
+            pad,
+            velocity: 100,
+            tune: 0,
+            length: PPQ / 4,
+            chance: 100,
+            ratchet: 1,
+            shape: Default::default(),
+        };
+        app.sequence_mut_for_test().tracks[0].events =
+            (0..5).map(|pad| hit(pad, u32::from(pad) * PPQ)).collect();
+        app.press(Key::Shift);
+        app.press(Key::Seq);
+        app.push_select();
+        // Two parts in the song.
+        app.press(Key::Open(Screen::Song));
+        app.push_select();
+        app.push_select();
+        app.press(Key::Back);
+        assert!(!app.project.song.is_empty());
+        let mut found = Vec::new();
+        let screens = [
+            Screen::Home,
+            Screen::Sounds,
+            Screen::Sample,
+            Screen::Chop,
+            Screen::Pad,
+            Screen::Steps,
+            Screen::Mix,
+            Screen::Song,
+            Screen::Master,
+            Screen::Tempo,
+            Screen::Notes,
+            Screen::Repeat,
+            Screen::Export,
+            Screen::Beats,
+        ];
+        for screen in screens {
+            app.screen = screen;
+            app.row = 0;
+            if screen == Screen::Notes {
+                app.scale = Some(0);
+            }
+            let rows = app.count().clamp(1, 24);
+            for row in 0..rows {
+                app.row = row;
+                for shift in [false, true] {
+                    app.shift = shift;
+                    app.message = None;
+                    found.extend(cut(&mut app));
+                    for knob in [0, 1, 2, pages::FADER, pages::GAIN, 9] {
+                        app.popup = Some((knob, Instant::now()));
+                        found.extend(cut(&mut app));
+                    }
+                    app.popup = None;
+                }
+            }
+            app.shift = false;
+        }
+        // The REPEAT rates, each on its knob.
+        app.screen = Screen::Repeat;
+        for step in 0..8 {
+            app.set_dial(0, f64::from(step) / 7.0);
+            found.extend(cut(&mut app));
+        }
+        // Answers to keys, said on the hint line: each key, then a pad, then UNDO, on the
+        // pages people play from.
+        let keys = [
+            Key::Tap,
+            Key::Bank,
+            Key::Repeat,
+            Key::Levels,
+            Key::Notes,
+            Key::Mute,
+            Key::Erase,
+            Key::Record,
+            Key::Overdub,
+            Key::Fx,
+            Key::Auto,
+            Key::Full,
+            Key::Tc,
+            Key::Seq,
+            Key::Copy,
+            Key::Click,
+        ];
+        for page in [Screen::Home, Screen::Steps] {
+            for shift in [false, true] {
+                for key in keys {
+                    app.press(Key::Stop);
+                    app.press(Key::Back);
+                    app.press(Key::Back);
+                    app.screen = page;
+                    app.select(1);
+                    app.shift = shift;
+                    app.press(key);
+                    found.extend(cut(&mut app));
+                    app.press_pad(2, 100);
+                    found.extend(cut(&mut app));
+                    app.press(Key::Undo);
+                    found.extend(cut(&mut app));
+                }
+            }
+        }
+        found.sort();
+        found.dedup();
+        assert!(found.is_empty(), "cut short:\n{}", found.join("\n"));
     }
 }

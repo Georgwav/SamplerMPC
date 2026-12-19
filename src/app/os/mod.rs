@@ -221,7 +221,7 @@ impl App {
             pad: (self.selection.pad / PADS_PER_BANK == self.bank)
                 .then_some(self.selection.pad % PADS_PER_BANK),
             repeat: self.repeat.map(|repeat| {
-                let rate = crate::app::REPEATS[repeat].0.replace(" triplet", "T");
+                let rate = crate::app::rate_words(repeat);
                 if self.latch {
                     format!("{rate} kept")
                 } else {

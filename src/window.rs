@@ -426,8 +426,7 @@ impl ApplicationHandler<Event> for Desk {
                 // The viewer leans toward what they reach for, unless the touch screen covers it.
                 let covered = self.app.os.is_some() && self.app.big_screen;
                 if let Some((size, _, _)) = self.view() {
-                    self.stage
-                        .point((!covered).then_some(self.pointer / size));
+                    self.stage.point((!covered).then_some(self.pointer / size));
                 }
                 self.drag();
             }

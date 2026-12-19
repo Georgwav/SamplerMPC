@@ -94,7 +94,8 @@ impl Pose {
     pub fn swung(self, pivot: Vec3, right: f32, up: f32) -> Self {
         let ahead = (self.target - self.eye).normalize();
         let side = ahead.cross(self.up).normalize();
-        let turn = Quat::from_axis_angle(side.cross(ahead), right) * Quat::from_axis_angle(side, -up);
+        let turn =
+            Quat::from_axis_angle(side.cross(ahead), right) * Quat::from_axis_angle(side, -up);
         Self {
             eye: pivot + turn * (self.eye - pivot),
             target: pivot + turn * (self.target - pivot),

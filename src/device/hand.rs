@@ -285,7 +285,10 @@ mod tests {
             assert!(heights.len() < 240, "about a second, as it always took");
         }
         let lowest = heights.iter().copied().fold(0.0, f32::min);
-        assert!((-0.001..-0.0001).contains(&lowest), "the feet give: {lowest}");
+        assert!(
+            (-0.001..-0.0001).contains(&lowest),
+            "the feet give: {lowest}"
+        );
         let landed = heights.iter().position(|height| *height <= 0.0).unwrap();
         let rebound = heights[landed..].iter().copied().fold(0.0, f32::max);
         assert!(rebound < 0.0001, "it does not bounce: {rebound}");
@@ -357,7 +360,10 @@ mod tests {
                 moving
             })
             .count();
-        assert!(frames < 72, "at rest within three tenths of a second: {frames}");
+        assert!(
+            frames < 72,
+            "at rest within three tenths of a second: {frames}"
+        );
         assert!((-0.0004..-0.0001).contains(&lowest), "{lowest}");
         assert!(tipped > 0.0005 && tipped < 0.004, "{tipped}");
         assert_eq!(hand.height(size), 0.0);
@@ -365,7 +371,11 @@ mod tests {
         hand.grab();
         hand.lift = Spring::at(1.0);
         hand.push(0.018, Vec3::X);
-        assert_eq!(hand.attitude(), hand.orientation, "in the hand the feet touch nothing");
+        assert_eq!(
+            hand.attitude(),
+            hand.orientation,
+            "in the hand the feet touch nothing"
+        );
     }
 
     #[test]

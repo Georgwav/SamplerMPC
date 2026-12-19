@@ -735,9 +735,13 @@ impl Stage {
         }
         // Held in the hand, a hit tips the whole device a little round where it landed.
         if let Some(spin) = self.toward(control) {
-            self.hand.nudge(self.hand.orientation * spin * KNOCK * strength);
+            self.hand
+                .nudge(self.hand.orientation * spin * KNOCK * strength);
         }
-        self.thud(control, ((strength - THUD_FROM) / (1.0 - THUD_FROM)).max(0.0));
+        self.thud(
+            control,
+            ((strength - THUD_FROM) / (1.0 - THUD_FROM)).max(0.0),
+        );
     }
 
     /// The spin that tips the device toward a control, per metre it is from the middle.
@@ -1077,11 +1081,20 @@ mod tests {
             assert_eq!(straight, stage.pose(view, 1.6));
             stage.point(Some(Vec2::new(0.9, 0.5)));
             stage.step(0.0, 1.0 / 60.0);
-            assert_ne!(stage.camera(1.6), straight, "it starts on the very next frame");
-            assert!(settle(&mut stage) < 90, "the pointer at rest needs no frames");
+            assert_ne!(
+                stage.camera(1.6),
+                straight,
+                "it starts on the very next frame"
+            );
+            assert!(
+                settle(&mut stage) < 90,
+                "the pointer at rest needs no frames"
+            );
             let leaning = stage.camera(1.6);
             assert_eq!(leaning, stage.camera(1.6));
-            let right = (straight.target - straight.eye).cross(straight.up).normalize();
+            let right = (straight.target - straight.eye)
+                .cross(straight.up)
+                .normalize();
             let moved = (leaning.eye - straight.eye).dot(right);
             assert!(moved > 0.005 && moved < 0.08, "{view:?} {moved}");
             stage.point(None);
@@ -1125,7 +1138,15 @@ mod tests {
         let mut stage = Stage::new(&Model::load().unwrap());
         for aspect in [0.8, 1.6, 2.4] {
             let straight = stage.pose(View::Top, aspect);
-            for name in ["pad-0", "pad-15", "key-play", "key-undo", "knob-speed", "knob-volume", "fader-cap"] {
+            for name in [
+                "pad-0",
+                "pad-15",
+                "key-play",
+                "key-undo",
+                "knob-speed",
+                "knob-volume",
+                "fader-cap",
+            ] {
                 let wanted = control(name).unwrap();
                 let point = stage.find(name, &straight, aspect).unwrap();
                 stage.point(Some(point));
@@ -1167,7 +1188,11 @@ mod tests {
         let corner = (low + high) / 2.0;
         stage.hit(Control::Pad(3), Vec2::splat(0.5), 0.3, 0.0);
         stage.step(0.01, 0.01);
-        assert_eq!(stage.placement().world, rest, "a soft tap moves only the pad");
+        assert_eq!(
+            stage.placement().world,
+            rest,
+            "a soft tap moves only the pad"
+        );
         stage.press(Control::Pad(3), false, 0.02);
         settle(&mut stage);
         let dip = |stage: &mut Stage| {
@@ -1180,7 +1205,10 @@ mod tests {
         };
         stage.hit(Control::Pad(3), Vec2::splat(0.5), 1.0, 0.0);
         let hard = dip(&mut stage);
-        assert!((-0.0008..-0.0001).contains(&hard), "under the hit it dips: {hard}");
+        assert!(
+            (-0.0008..-0.0001).contains(&hard),
+            "under the hit it dips: {hard}"
+        );
         stage.press(Control::Pad(3), false, 0.2);
         assert!(settle(&mut stage) < 30);
         assert_eq!(stage.placement().world, rest);

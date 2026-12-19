@@ -7,8 +7,9 @@
 use super::record::{record_button, record_page, record_settings};
 use super::*;
 
-/// Ways to chop, in the order of the app's own list: by the hits it hears, or in equal parts.
-const CHOP_WAYS: [&str; 8] = ["Each hit", "Beats", "Bars", "2", "4", "8", "16", "32"];
+/// Ways to chop, in the order of the app's own list: by the hits it hears, in equal parts, or
+/// by beats or bars.
+const CHOP_WAYS: [&str; 8] = ["Each hit", "2", "4", "8", "16", "32", "Beats", "Bars"];
 
 /// `chop` when the cuts were placed by hand, so no way of chopping is lit.
 pub const BY_HAND: usize = usize::MAX;

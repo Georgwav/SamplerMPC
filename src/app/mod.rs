@@ -938,6 +938,15 @@ impl App {
 
     /// UNDO, or REDO when not `back`: it says what it took back, and where.
     pub fn undo(&mut self, back: bool) {
+        // While something waits for a pad, UNDO first stops the wait and takes nothing back.
+        // A sound just brought in is what came last: UNDO takes it back, as it always did.
+        if back
+            && let Some(placing) = &self.placing
+            && self.fresh_for(placing).is_none()
+        {
+            self.cancel_placing();
+            return;
+        }
         let old_pads = self.pads().to_vec();
         let old_sequences = self.project.sequences.clone();
         line_up(&self.past, &mut self.past_what);
@@ -1235,6 +1244,7 @@ impl App {
             }
             self.sync();
         }
+        self.follow_audition();
         self.follow_split();
         self.follow_take();
         self.follow_moves();
@@ -1554,12 +1564,11 @@ impl App {
             .get(index)
             .is_some_and(|pad| pad.layers.is_empty());
         match self.pad_role() {
-            PadRole::Place => {
-                if let Some(placing) = self.placing.take() {
-                    self.put(placing, index);
-                }
+            PadRole::Place => self.place_on(index),
+            PadRole::Put(id) if empty => {
+                self.put(placing::Placing::Sound(id), index);
+                self.hear_placed(index);
             }
-            PadRole::Put(id) if empty => self.put(placing::Placing::Sound(id), index),
             PadRole::Bring(at) if empty => self.bring_in_to(at, index),
             PadRole::Part => self.hear_part_pad(pad),
             PadRole::Copy { from } => self.copy_to(from, index),

@@ -394,10 +394,12 @@ fn a_dropped_folder_of_drums_is_a_kit_on_the_first_empty_bank() {
     drop_and_wait(&mut player, vec![drums], "My Drums");
     assert_eq!(
         player.app.page().hint,
-        "My Drums: 6 sounds on bank B, pads 1-6. UNDO takes them off (1 could not be read)"
+        "My Drums on bank B: Kick on 1, Snare on 2, Clap on 3 … 6 sounds, pads 1-6. \
+         UNDO takes them off (1 could not be read)"
     );
     assert_eq!(player.app.project.sounds.len(), sounds + 6);
-    // Bank A keeps the starter kit; bank B has them A to Z from pad 1, and shows.
+    // Bank A keeps the starter kit; bank B has them from pad 1 as a drum machine would, kick
+    // first, and shows.
     assert_eq!(player.app.bank(), 1);
     assert_eq!(player.app.selection.pad, 16);
     let name_on = |player: &Player, pad: usize| {
@@ -405,10 +407,10 @@ fn a_dropped_folder_of_drums_is_a_kit_on_the_first_empty_bank() {
         layer.map(|layer| player.app.project.sounds[&layer.sound].name.clone())
     };
     let kit: Vec<_> = (16..22).filter_map(|pad| name_on(&player, pad)).collect();
-    assert_eq!(kit, ["808", "Clap", "Hat", "Kick", "Open Hat", "Snare"]);
+    assert_eq!(kit, ["Kick", "Snare", "Clap", "Hat", "Open Hat", "808"]);
     assert!(pad_of(&player, 22).layers.is_empty());
     player.until(|player| player.tap(0) > 0.02);
-    // SOUNDS lists the newest first: the six read A to Z.
+    // SOUNDS lists the newest first: the six read as on the pads.
     let listed: Vec<_> = (player.app.project.sounds.values().rev().take(6))
         .map(|sound| sound.name.clone())
         .collect();
@@ -435,7 +437,7 @@ fn a_kit_takes_a_run_of_empty_pads_or_stays_in_sounds() {
     drop_and_wait(&mut player, vec![pack.clone()], "Pack");
     assert_eq!(
         player.app.page().hint,
-        "Pack: 3 sounds on bank C, pads 7-9. UNDO takes them off"
+        "Pack on bank C: a on 7, b on 8, c on 9. UNDO takes them off"
     );
     assert_eq!(player.app.bank(), 2);
     // No three empty pads in a row anywhere: SOUNDS only, and it says so.
@@ -1324,7 +1326,7 @@ fn chop_pads_play_parts_and_hand_cuts_are_kept_until_you_say() {
     player.app.press_pad(0, 100);
     player.app.press(Key::Open(Screen::Chop));
     // Four equal parts: pads 1 to 4 play them, the rest stay dark.
-    player.app.set_dial(0, 4.5 / 8.0);
+    player.app.set_dial(0, 2.5 / 8.0);
     assert_eq!(player.app.page().subject, "4 parts");
     player.app.press_pad(2, 100);
     player.app.release_pad(2);
@@ -1344,7 +1346,7 @@ fn chop_pads_play_parts_and_hand_cuts_are_kept_until_you_say() {
     player.app.turn_select(-3);
     assert_eq!(player.app.page().dials[0].value, "By hand");
     assert_eq!(player.app.page().dials[1].value, "-");
-    player.app.set_dial(0, 5.5 / 8.0);
+    player.app.set_dial(0, 3.5 / 8.0);
     assert_eq!(
         player.app.page().subject,
         "5 parts",
@@ -1569,7 +1571,7 @@ fn chops_are_named_by_number_and_the_chop_page_says_how_to_keep_them() {
     let mut player = Player::new("chop-names");
     loop_on_b1(&mut player);
     player.app.press(Key::Open(Screen::Chop));
-    player.app.set_dial(0, 4.5 / 8.0);
+    player.app.set_dial(0, 2.5 / 8.0);
     let page = player.app.page();
     assert_eq!(page.subject, "4 parts");
     assert!(
@@ -1634,25 +1636,30 @@ fn chops_are_named_by_number_and_the_chop_page_says_how_to_keep_them() {
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
-/// 32 parts from B1 take two banks: said while it waits, and when they are on.
+/// 32 parts of the loop on B1 take two banks: bank C shows, as B has no room for sixteen in a
+/// row. Said while it waits, and when they are on.
 #[test]
 fn chops_past_the_bank_say_where_they_went() {
     let mut player = Player::new("chop-spill");
     loop_on_b1(&mut player);
     player.app.press(Key::Open(Screen::Chop));
-    player.app.set_dial(0, 7.5 / 8.0);
+    player.app.set_dial(0, 5.5 / 8.0);
     assert_eq!(player.app.page().subject, "32 parts");
     player.app.push_select();
     let page = player.app.page();
     assert_eq!(page.banner.unwrap().0, "Press a pad: 32 parts, on 32 pads");
-    assert!(page.hint.contains("into the next bank"), "{}", page.hint);
+    assert_eq!(player.app.bank(), 2);
+    assert_eq!(
+        page.hint,
+        "Bank C has room: press a blinking pad for part 1 of 32, on into the next bank"
+    );
     player.app.press_pad(0, 100);
     assert_eq!(
         player.app.page().hint,
-        "32 parts are on pads B1 to C16. Press BANK for bank C"
+        "32 parts are on pads C1 to D16. Press BANK for bank D"
     );
     assert_eq!(
-        player.app.project.pad_name(&pad_of(&player, 47)).as_deref(),
+        player.app.project.pad_name(&pad_of(&player, 63)).as_deref(),
         Some("Soul Loop 90bpm 32")
     );
     std::fs::remove_dir_all(&player.home).unwrap();
@@ -1676,7 +1683,7 @@ fn a_loop_sets_the_tempo_of_an_empty_beat() {
     // Its chops, on an empty beat, set it again.
     player.app.select(16);
     player.app.press(Key::Open(Screen::Chop));
-    player.app.set_dial(0, 4.5 / 8.0);
+    player.app.set_dial(0, 2.5 / 8.0);
     player.app.push_select();
     player.app.press_pad(1, 100);
     assert_eq!(player.app.sequence().tempo, 90.0);
@@ -1703,5 +1710,116 @@ fn a_loop_sets_the_tempo_of_an_empty_beat() {
         "{}",
         player.app.page().hint
     );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// Lets time pass for a while; the loudest moment.
+fn listen(player: &mut Player, seconds: f64) -> f32 {
+    let start = Instant::now();
+    let mut peak = 0.0f32;
+    while start.elapsed() < Duration::from_secs_f64(seconds) {
+        peak = peak.max(player.run(0.01));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    peak
+}
+
+/// The press that puts a sound or its chops on a pad plays it, and records nothing.
+#[test]
+fn the_press_that_places_a_sound_plays_it() {
+    let mut player = Player::new("place-heard");
+    let file = soul_loop(&player);
+    player.app.add_file(file);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().banner.is_some()
+    });
+    player.app.press_pad(0, 100);
+    player.app.release_pad(0);
+    assert!(listen(&mut player, 1.0) > 0.02, "the loop is heard");
+    player.app.press(Key::Stop);
+    player.run(1.0);
+    player.app.press(Key::Open(Screen::Chop));
+    player.app.set_dial(0, 2.5 / 8.0);
+    player.app.push_select();
+    player.app.press_pad(1, 100);
+    player.app.release_pad(1);
+    assert!(listen(&mut player, 1.0) > 0.02, "part 1 is heard");
+    assert!(player.events().is_empty(), "placing records nothing");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// Parts waiting for a pad never land on a used one at the first press; UNDO stops the wait
+/// and takes nothing else back.
+#[test]
+fn parts_ask_before_a_used_pad_and_undo_stops_the_wait() {
+    let mut player = Player::new("parts-used");
+    loop_on_b1(&mut player);
+    assert_eq!(player.app.sequence().tempo, 90.0);
+    player.app.press(Key::Open(Screen::Chop));
+    player.app.set_dial(0, 2.5 / 8.0);
+    player.app.push_select();
+    assert_eq!(player.app.bank(), 1, "bank B has room for four");
+    player.app.press_pad(0, 100);
+    assert_eq!(
+        player.app.page().hint,
+        "B1 has Soul Loop 90bpm. Press it again to replace it, or press a blinking pad"
+    );
+    assert_eq!(pad_of(&player, 16).layers[0].part, None, "the loop stays");
+    assert!(player.app.page().banner.is_some(), "the parts still wait");
+    // UNDO first stops the wait; the next one undoes as ever.
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.page().hint, "Nothing was put on a pad");
+    assert!(player.app.page().banner.is_none());
+    assert_eq!(player.app.sequence().tempo, 90.0);
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.sequence().tempo, 120.0);
+    // Pressed twice, the used pad takes them, and UNDO gives the loop back.
+    player.app.push_select();
+    player.app.press_pad(0, 100);
+    player.app.press_pad(0, 100);
+    assert_eq!(pad_of(&player, 16).layers[0].part, Some(1));
+    assert_eq!(pad_of(&player, 19).layers[0].part, Some(4));
+    // The tempo the chops set, then the chops.
+    player.app.press(Key::Undo);
+    player.app.press(Key::Undo);
+    assert_eq!(pad_of(&player, 16).layers[0].part, None);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// The Parts knob: every way has as much of the turn, and one click on from Hits is 8.
+#[test]
+fn the_parts_knob_is_even_and_one_click_from_hits_is_eight() {
+    let mut player = Player::new("parts-knob");
+    loop_on_b1(&mut player);
+    player.app.press(Key::Open(Screen::Chop));
+    fn parts(player: &mut Player) -> String {
+        player.app.page().dials[0].value.clone()
+    }
+    assert_eq!(parts(&mut player), "Hits");
+    player.app.nudge(0, 1.0);
+    assert_eq!(parts(&mut player), "8");
+    assert_eq!(player.app.page().subject, "8 parts");
+    player.app.nudge(0, -1.0);
+    assert_eq!(parts(&mut player), "4");
+    player.app.nudge(0, -1.0);
+    player.app.nudge(0, -1.0);
+    assert_eq!(parts(&mut player), "Hits");
+    player.app.nudge(0, 1.0);
+    assert_eq!(
+        parts(&mut player),
+        "2",
+        "after the first time, the clicks go in order"
+    );
+    let at = |player: &mut Player, share: f64| {
+        player.app.set_dial(0, share);
+        parts(player)
+    };
+    let turned: Vec<_> = (0..8)
+        .map(|way| at(&mut player, (way as f64 + 0.5) / 8.0))
+        .collect();
+    assert_eq!(turned, ["Hits", "2", "4", "8", "16", "32", "Beats", "Bars"]);
+    assert_eq!(at(&mut player, 0.5), "16");
+    assert_eq!(at(&mut player, 1.0), "Bars");
     std::fs::remove_dir_all(&player.home).unwrap();
 }

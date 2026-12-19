@@ -85,6 +85,7 @@ impl App {
             _ => "Press the pad to put it on. Lit pads are empty".to_owned(),
         };
         self.placing = Some(placing);
+        self.pending.replace_at = None;
         if self.os.is_some() {
             self.os = Some(Tab::Main);
         }
@@ -129,7 +130,51 @@ impl App {
         false
     }
 
+    /// A pad pressed while something waits for one. Parts never land on a used pad at the
+    /// first press: it says what is there, and a second press on it replaces it. What lands
+    /// plays, so the press is heard.
+    pub(super) fn place_on(&mut self, index: usize) {
+        if let (Some(Placing::Parts { .. }), Some(name)) = (&self.placing, self.sound_on(index))
+            && self.pending.replace_at != Some(index)
+        {
+            self.pending.replace_at = Some(index);
+            self.say(format!(
+                "{} has {name}. Press it again to replace it, or press a blinking pad",
+                super::pages::short_label(index)
+            ));
+            self.changed = true;
+            return;
+        }
+        self.pending.replace_at = None;
+        if let Some(placing) = self.placing.take() {
+            self.put(placing, index);
+            self.hear_placed(index);
+        }
+    }
+
+    /// Plays pad `index` once, as soon as its audio is ready: it may still be on its way.
+    /// Only heard, never recorded.
+    pub(super) fn hear_placed(&mut self, index: usize) {
+        self.pending.audition = Some((index, std::time::Instant::now()));
+        self.follow_audition();
+    }
+
+    /// The pad waiting to be heard plays once its audio is ready. A sound that takes longer
+    /// than a moment is not played late, out of nowhere.
+    pub(super) fn follow_audition(&mut self) {
+        let Some((index, since)) = self.pending.audition else {
+            return;
+        };
+        if since.elapsed() > std::time::Duration::from_millis(1500) {
+            self.pending.audition = None;
+        } else if let Some(clip) = self.last.get(&(index, 0)).cloned() {
+            self.pending.audition = None;
+            self.send(super::Command::Preview(clip));
+        }
+    }
+
     pub(super) fn cancel_placing(&mut self) {
+        self.pending.replace_at = None;
         if self.leave_fresh() {
             return;
         }

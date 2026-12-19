@@ -1223,25 +1223,30 @@ fn the_tempo_page_steps_whole_bpm_tenths_with_shift_and_sets_the_count_in() {
     player.app.press(Key::Click);
     let page = player.app.page();
     assert!(page.hint.contains("(SHIFT: 0.1)"), "{}", page.hint);
-    assert!(page.hint.contains("Push: count-in on/off"), "{}", page.hint);
+    assert!(
+        page.hint.contains("SHIFT + push: count-in"),
+        "{}",
+        page.hint
+    );
     assert!(!page.hint.contains("arrow") && !page.hint.contains("Type"));
     let tempo = player.app.sequence().tempo;
     player.app.turn_select(-28);
     assert_eq!(player.app.sequence().tempo, tempo - 28.0);
-    // Pushing SELECT to confirm never leaves the tempo at tenths.
-    player.app.push_select();
-    player.app.turn_select(1);
-    assert_eq!(player.app.sequence().tempo, tempo - 27.0);
     player.app.set_shift(true);
     player.app.turn_select(3);
     player.app.set_shift(false);
-    assert!((player.app.sequence().tempo - (tempo - 26.7)).abs() < 0.01);
-    // That push set the count-in, and the page says so.
+    assert!((player.app.sequence().tempo - (tempo - 27.7)).abs() < 0.01);
+    // SHIFT + push sets the count-in, and the page says so.
+    player.app.set_shift(true);
+    player.app.push_select();
+    player.app.set_shift(false);
     let Body::Words { small, .. } = player.app.page().body else {
         panic!("TEMPO shows the BPM in words");
     };
     assert!(small.contains("count-in 1 bar"), "{small}");
-    player.app.press(Key::Back);
+    // A plain push confirms: done, back HOME.
+    player.app.push_select();
+    assert_eq!(player.app.screen, Screen::Home);
     player.app.press(Key::Record);
     let (_, words) = player.app.record_progress().expect("it counts in");
     assert!(words.starts_with("Count-in"), "{words}");
@@ -2223,5 +2228,16 @@ fn export_warns_of_muted_pads_and_next_seq_says_how_to_make_one() {
         panic!("EXPORT says what it writes")
     };
     assert!(small.contains("1 pad is muted"), "{small}");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn one_click_of_space_turns_the_reverb_on() {
+    let mut player = Player::new("space-click");
+    assert_eq!(player.app.page().dials[2].name, "Space");
+    player.app.nudge(2, 1.0);
+    assert_eq!(player.app.page().dials[2].value, "1%");
+    player.app.nudge(2, 5.0);
+    assert_ne!(player.app.page().dials[2].value, "0%");
     std::fs::remove_dir_all(&player.home).unwrap();
 }

@@ -312,10 +312,16 @@ mod tests {
     fn a_push_on_the_tempo_page_sets_the_count_in_and_a_click_on_the_bpm_starts_typing() {
         let mut app = app();
         app.screen = super::super::Screen::Tempo;
-        // The device has no digits: its push sets the count-in, never tenths or typing.
+        // The device has no digits: SHIFT + push sets the count-in, never tenths or typing.
+        app.shift = true;
         app.push_select();
+        app.shift = false;
         assert_eq!(app.typed_tempo(), None);
         assert!(app.count_first && !app.fine_tempo());
+        // A plain push is done: back HOME.
+        app.push_select();
+        assert_eq!(app.screen, super::super::Screen::Home);
+        app.screen = super::super::Screen::Tempo;
         app.shift = true;
         assert!(app.fine_tempo(), "SHIFT + turn steps 0.1 BPM");
         app.shift = false;

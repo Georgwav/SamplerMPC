@@ -6,6 +6,9 @@ use super::{App, Screen};
 
 /// The slowest and fastest tempo a sequence can have.
 pub const SLOWEST: f64 = 40.0;
+/// What the touch screen's footer says while a BPM is typed there: its own keys, not the
+/// computer's, and only while typing lasts.
+pub const TOUCH_TEMPO_HINT: &str = "Type a tempo or tap a key under it. Tap outside: done";
 pub const FASTEST: f64 = 240.0;
 
 /// A held tempo minus or plus: the wait before it repeats, how often it then steps,

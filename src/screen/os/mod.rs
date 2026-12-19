@@ -1236,6 +1236,19 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) -> (Option<(&'static str, [f32; 
         }
         right -= 48.0;
     }
+    // The beat: save it, export it, start or open another. Named as the device's SAVE, and
+    // plain to see beside the transport, where a person looks for it.
+    let words = "Save · Export";
+    let w = measure(&TEXT, words, KEY_TEXT) + 36.0;
+    let beat = [right - 12.0 - w, y, w, h];
+    if beat[0] >= x + 8.0 {
+        ui.button(
+            beat,
+            words,
+            view.project.is_some(),
+            Spot::Project(ProjectSpot::Show),
+        );
+    }
     (tip, number)
 }
 

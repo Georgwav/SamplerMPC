@@ -181,7 +181,7 @@ impl App {
                             self.set_hit(pad, step, tune, false);
                             self.say("Hit erased. ERASE again: off");
                         }
-                        self.os_paint = Some(false);
+                        self.os_paint = Some((false, (row, step)));
                         return true;
                     }
                     // In the piano roll a note is drawn by dragging right, and pressing
@@ -203,7 +203,7 @@ impl App {
                         Some(tune) if on => {
                             self.os_stretch = Some((step as u32 * self.cell_ticks(), tune));
                         }
-                        _ => self.os_paint = Some(on),
+                        _ => self.os_paint = Some((on, (row, step))),
                     }
                 }
             }
@@ -259,11 +259,16 @@ impl App {
                 }
             }
             Spot::Cells { .. } => {
-                if let (Some(on), Some((row, step))) = (self.os_paint, hit.cell(x, y)) {
-                    let (pad, tune) = self.cell_at(row);
-                    if self.has_hit(pad, step, tune) != on {
-                        self.set_hit(pad, step, tune, on);
+                if let (Some((on, last)), Some(now)) = (self.os_paint, hit.cell(x, y)) {
+                    // Every cell between the last one and this, so a quick swipe leaves no
+                    // gaps however few moves it sends.
+                    for (row, step) in cells_between(last, now) {
+                        let (pad, tune) = self.cell_at(row);
+                        if self.has_hit(pad, step, tune) != on {
+                            self.set_hit(pad, step, tune, on);
+                        }
                     }
+                    self.os_paint = Some((on, now));
                 }
             }
             Spot::Lane { .. } => self.set_lane(hit, x, y, false),
@@ -476,7 +481,7 @@ impl App {
                 snap_onto(&mut track.events, snap, ticks, |_| true);
             }
         });
-        self.say("Every pad's hits are on the grid. UNDO takes it back");
+        self.say("Every pad's hits are on the grid. Undo takes it back");
     }
 
     pub(in crate::app) fn grid_tool(&mut self, tool: GridTool) {
@@ -570,6 +575,21 @@ fn snap_onto(events: &mut Vec<Event>, snap: u32, ticks: u32, which: impl Fn(&Eve
     events.sort_by_key(|event| event.tick);
 }
 
+/// The cells a straight line from one cell to another crosses, the first left out: what a
+/// drag went over between two moves.
+fn cells_between(from: (usize, usize), to: (usize, usize)) -> Vec<(usize, usize)> {
+    let (rows, steps) = (to.0 as i64 - from.0 as i64, to.1 as i64 - from.1 as i64);
+    let count = rows.abs().max(steps.abs());
+    (1..=count)
+        .map(|at| {
+            let along = |start: usize, by: i64| {
+                (start as f64 + by as f64 * at as f64 / count as f64).round() as usize
+            };
+            (along(from.0, rows), along(from.1, steps))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod erase_tests {
     use super::super::tests::{app, find_on};
@@ -599,6 +619,30 @@ mod erase_tests {
         app.os_press(cells, (x + step_w * 2.5, row_y));
         app.os_release(cells);
         assert!(!app.has_hit(pad, 2, None), "and not put back");
+    }
+
+    /// A quick swipe along a row lights every step it crosses, even when the pointer jumps
+    /// several cells between two moves.
+    #[test]
+    fn a_swipe_along_a_row_paints_every_step_it_crosses() {
+        let mut app = app();
+        let cells = find_on(&mut app, Tab::Grid, |spot| {
+            matches!(spot, Spot::Cells { .. })
+        });
+        let [x, y, w, h] = cells.rect;
+        let steps = app.os_view().grid.steps;
+        let (row_y, step_w) = (y + h / 16.0 * 7.5, w / steps as f32);
+        let pad = app.bank * PADS_PER_BANK + 7;
+        app.sequence_mut_for_test().tracks[0].events.clear();
+        app.os_press(cells, (x + step_w * 0.5, row_y));
+        for at in [3.5, 7.5, 15.5] {
+            app.os_drag(cells, (x + step_w * at, row_y), (step_w * (at - 0.5), 0.0));
+        }
+        app.os_release(cells);
+        for step in 0..16 {
+            assert!(app.has_hit(pad, step, None), "step {step} is lit");
+        }
+        assert_eq!(cells_between((0, 0), (2, 4)).len(), 4);
     }
 
     /// A tap anywhere in a step's column of the Strength lane sets that hit, high or low,

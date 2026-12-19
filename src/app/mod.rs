@@ -178,7 +178,6 @@ pub(crate) const TIMINGS: [(&str, u32); 5] = [
     ("1/32", PPQ / 8),
     ("as played", 0),
 ];
-const SWINGS: [f64; 5] = [0.5, 0.54, 0.58, 0.62, 0.66];
 
 /// The waveform last drawn: of which sound, from where to where.
 type Outline = ((SoundId, u64, u64), Arc<Vec<f32>>);
@@ -209,8 +208,10 @@ pub(crate) const MIDDLE_PAD: usize = 8;
 /// How long a pad pressed once to take its sound off waits for the second press.
 const CLEAR_WAIT: Duration = Duration::from_secs(4);
 
-/// How bright a muted pad lights: a faint blue, dimmer than any pad that plays.
+/// How bright a muted pad lights: faint, dimmer than any pad that plays.
 const MUTED: f32 = 0.12;
+/// A muted pad lights red, as the keys that take something out do.
+const MUTED_COLOR: u8 = 0;
 
 /// A note's name, with the sound as recorded as C3.
 pub(crate) fn note_name(tune: i8) -> String {
@@ -518,6 +519,8 @@ pub struct App {
     count_first: bool,
     /// When SNAP last showed its value: presses while it shows change it.
     snap_shown: Option<Instant>,
+    /// SHIFT + SNAP put SELECT on Swing on the TEMPO page, instead of on the tempo.
+    swing_focus: bool,
     /// The scale and repeat speed NOTES and REPEAT come back on with.
     kept_scale: usize,
     kept_repeat: usize,
@@ -680,6 +683,7 @@ impl App {
             typing_tempo: None,
             count_first: false,
             snap_shown: None,
+            swing_focus: false,
             kept_scale: 0,
             kept_repeat: KEY_REPEAT,
             part_at: 0,
@@ -1229,6 +1233,10 @@ impl App {
             self.typing_tempo = None;
             self.changed = true;
         }
+        // SELECT is on Swing only while the TEMPO page stays up.
+        if self.screen != Screen::Tempo {
+            self.swing_focus = false;
+        }
         self.follow_midi();
         while let Some(done) = self.worker.next() {
             match done {
@@ -1555,6 +1563,17 @@ impl App {
         }
     }
 
+    /// MUTE just changed a pad: says which, and how many are muted now.
+    fn say_muted(&mut self, index: usize) {
+        let muted = self.pads().iter().filter(|pad| pad.mute).count();
+        let now = if self.pads()[index].mute {
+            "muted"
+        } else {
+            "plays again"
+        };
+        self.say(format!("{} {now} ({muted} muted)", self.name()));
+    }
+
     /// Presses one of the device's sixteen pads: what it does is what `pad_role` says, the same
     /// answer the pad lights and the banner give.
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
@@ -1582,6 +1601,7 @@ impl App {
             PadRole::Mute => {
                 self.select(index);
                 self.edit_pad("mute", |pad| pad.mute = !pad.mute);
+                self.say_muted(index);
             }
             PadRole::Clear => self.clear_or_ask(index),
             PadRole::EraseStep => self.erase_step(pad),
@@ -2088,18 +2108,15 @@ impl App {
                 }
                 self.show_snap();
             }
+            // SHIFT + SNAP, printed SWING: TEMPO with SELECT on Swing; again, back on tempo.
             (Key::Tc, true) => {
-                let now = self.sequence().swing;
-                let swing = SWINGS
-                    .iter()
-                    .copied()
-                    .find(|swing| *swing > now + 0.001)
-                    .unwrap_or(SWINGS[0]);
-                self.edit_sequence("swing", |one| one.swing = swing);
-                self.say(format!(
-                    "Swing {:.0}% for the whole beat, as on TEMPO",
-                    swing * 100.0
-                ));
+                if self.swing_selected() {
+                    self.select_tempo();
+                } else {
+                    self.screen = Screen::Tempo;
+                    self.swing_focus = true;
+                    self.say("SELECT turns swing now. SHIFT+SNAP again: tempo");
+                }
             }
             (Key::Seq, false) => {
                 let next = (self.selection.sequence + 1) % self.project.sequences.len();
@@ -2137,19 +2154,25 @@ impl App {
                     self.say(format!("Press the pad to copy {} to{off}", self.name()));
                 }
             }
+            // SHIFT + METRONOME, printed TEMPO: the TEMPO page; on it, SELECT back on the tempo
+            // first, then away.
             (Key::Click, true) => {
-                self.screen = if self.screen == Screen::Tempo {
-                    Screen::Home
+                if self.swing_selected() {
+                    self.select_tempo();
                 } else {
-                    Screen::Tempo
-                };
+                    self.screen = if self.screen == Screen::Tempo {
+                        Screen::Home
+                    } else {
+                        Screen::Tempo
+                    };
+                }
             }
             (Key::Click, false) => {
                 self.click = !self.click;
                 self.say(if self.click {
-                    "The click is on while you record or overdub"
+                    "Click on. SHIFT+METRONOME: tempo, swing, count-in"
                 } else {
-                    "The click is off"
+                    "Click off. SHIFT+METRONOME: tempo, swing, count-in"
                 });
                 self.send_pattern();
             }
@@ -2785,20 +2808,22 @@ impl App {
         let now = TIMINGS.iter().position(|(_, grid)| *grid == self.grid);
         let next = TIMINGS[(now.unwrap_or(0) + 1) % TIMINGS.len()].1;
         let (track, pad) = (self.selection.track, self.selection.pad);
-        let has_hits = self.sequence().tracks[track]
-            .events
-            .iter()
-            .any(|event| usize::from(event.pad) == pad);
-        let fix = if self.grid > 0 && has_hits {
-            format!(". Push SELECT: snap {}'s hits", self.pad_name())
-        } else {
-            String::new()
-        };
-        self.say(format!(
-            "Snap {}. SNAP again: {}{fix}",
-            words(self.grid),
-            words(next)
-        ));
+        let hits = &self.sequence().tracks[track].events;
+        let pad_hits = hits.iter().any(|event| usize::from(event.pad) == pad);
+        let any_hits = self.sequence().tracks.iter().any(|one| !one.events.is_empty());
+        let now = words(self.grid);
+        // A push snaps what was played onto the grid: this pad's hits, or with SHIFT every pad's.
+        self.say(match (self.grid > 0, pad_hits, any_hits) {
+            (true, true, _) => format!(
+                "Snap {now}. Push SELECT: snap {}'s hits. SHIFT + push: every pad",
+                self.pad_name()
+            ),
+            (true, false, true) => format!(
+                "Snap {now}. SNAP again: {}. SHIFT + push: snap every pad",
+                words(next)
+            ),
+            _ => format!("Snap {now}. SNAP again: {}", words(next)),
+        });
         self.snap_shown = self.message.as_ref().map(|(_, since)| *since);
     }
 
@@ -3050,9 +3075,10 @@ impl App {
             PadRole::Copy { from } if from == index => {
                 return (3, if blink() { 0.9 } else { 0.15 });
             }
+            // SHIFT + MUTE: the soloed pads pulse bright, the rest stay faint.
             PadRole::Solo => {
                 return if self.solo.contains(&index) {
-                    (2, 0.9)
+                    (2, if blink() { 1.0 } else { 0.5 })
                 } else {
                     (found.color, if empty { 0.0 } else { 0.1 })
                 };
@@ -3064,14 +3090,16 @@ impl App {
                 return (0, if blink() { 1.0 } else { 0.2 });
             }
             PadRole::Clear => return (0, if empty { 0.0 } else { 0.6 }),
-            // MUTE: the pads that play stay lit; a muted one goes down to a faint blue.
-            PadRole::Mute if found.mute => return (2, MUTED),
+            // MUTE: the pads that play light up in their colour; a muted one goes down to a
+            // faint red, the colour of what is taken out.
+            PadRole::Mute if found.mute => return (MUTED_COLOR, MUTED),
+            PadRole::Mute if !empty => return (found.color, if selected { 1.0 } else { 0.7 }),
             _ => {}
         }
         let level = match (empty, found.mute, selected) {
-            // A muted pad keeps a faint blue, dimmer than any pad that plays, so it reads as
+            // A muted pad keeps a faint red, dimmer than any pad that plays, so it reads as
             // quiet yet never looks empty.
-            (false, true, _) => return (2, if selected { 0.25 } else { MUTED }),
+            (false, true, _) => return (MUTED_COLOR, if selected { 0.25 } else { MUTED }),
             (true, _, false) => 0.0,
             (true, _, true) => 0.3,
             (false, _, false) => 0.35,
@@ -3318,14 +3346,35 @@ mod light_tests {
         app.press_pad(2, 100);
         assert_eq!(
             app.pad_light(2),
-            (2, MUTED),
+            (MUTED_COLOR, MUTED),
             "muted, in MUTE: dimmer than the rest"
         );
-        assert!(app.pad_light(3).1 > MUTED);
+        assert!(
+            app.pad_light(3).1 >= 0.5,
+            "the pads that play are clearly brighter"
+        );
+        let name = app.pads()[3].layers[0].sound;
+        let name = app.project.sounds[&name].name.clone();
+        app.press_pad(3, 100);
+        assert_eq!(app.page().hint, format!("{name} muted (2 muted)"));
+        app.press_pad(3, 100);
+        assert_eq!(app.page().hint, format!("{name} plays again (1 muted)"));
         app.press(Key::Mute);
         let (color, level) = app.pad_light(2);
-        assert_eq!(color, 2);
+        assert_eq!(color, MUTED_COLOR);
         assert!(level > 0.0, "still shows once MUTE is off");
+    }
+
+    #[test]
+    fn soloed_pads_pulse_bright_and_stand_out() {
+        let mut app = app();
+        app.press(Key::Shift);
+        app.press(Key::Mute);
+        app.press_pad(4, 100);
+        let soloed = app.pad_light(4).1;
+        assert!(soloed >= 0.5, "a soloed pad is bright: {soloed}");
+        assert!(app.pad_light(5).1 <= 0.1, "the rest stay faint");
+        assert_ne!(app.pad_light(4).0, MUTED_COLOR, "solo never looks muted");
     }
 
     #[test]
@@ -3424,6 +3473,103 @@ mod light_tests {
         app.say("Something else");
         app.press(Key::Tc);
         assert_eq!(app.grid, 0);
+    }
+
+    #[test]
+    fn shift_snap_puts_select_on_swing_without_changing_it() {
+        let mut app = app();
+        let (tempo, swing) = (app.sequence().tempo, app.sequence().swing);
+        app.press(Key::Shift);
+        app.press(Key::Tc);
+        assert_eq!(app.screen, Screen::Tempo);
+        assert_eq!(app.sequence().swing, swing, "opening it changes nothing");
+        let page = app.page();
+        assert_eq!(page.focus, Some(1), "Swing is framed");
+        assert!(page.hint.contains("SELECT turns swing"), "{}", page.hint);
+        app.turn_select(3);
+        assert!((app.sequence().swing - (swing + 0.03)).abs() < 1e-9);
+        assert_eq!(app.sequence().tempo, tempo, "SELECT leaves the tempo alone");
+        app.message = None;
+        assert!(app.page().hint.starts_with("SELECT: swing"));
+        // SHIFT + SNAP again, or SHIFT + METRONOME: SELECT back on the tempo.
+        app.press(Key::Shift);
+        app.press(Key::Tc);
+        assert_eq!(app.screen, Screen::Tempo);
+        assert_eq!(app.page().focus, None);
+        app.turn_select(2);
+        assert_eq!(app.sequence().tempo, tempo + 2.0);
+        app.press(Key::Shift);
+        app.press(Key::Tc);
+        app.press(Key::Shift);
+        app.press(Key::Click);
+        assert_eq!(app.screen, Screen::Tempo);
+        assert!(!app.swing_selected());
+        // Swing stays from straight to 75%.
+        app.press(Key::Shift);
+        app.press(Key::Tc);
+        app.turn_select(-90);
+        assert_eq!(app.sequence().swing, 0.5);
+        app.turn_select(90);
+        assert_eq!(app.sequence().swing, 0.75);
+        // Leaving the page lets go of Swing.
+        app.press(Key::Back);
+        app.tick();
+        app.press(Key::Tap);
+        assert!(!app.swing_selected());
+    }
+
+    #[test]
+    fn snap_and_a_push_fix_one_pad_and_shift_push_every_pad_at_once() {
+        let mut app = app();
+        let late = |pad| Event {
+            tick: 7,
+            pad,
+            velocity: 100,
+            tune: 0,
+            length: PPQ / 4,
+            chance: 100,
+            ratchet: 1,
+            shape: Default::default(),
+        };
+        app.select(1);
+        app.sequence_mut_for_test().tracks[0].events = vec![late(1), late(2)];
+        app.press(Key::Tc);
+        let hint = app.page().hint;
+        assert_eq!(
+            hint,
+            "Snap 1/16. Push SELECT: snap A02's hits. SHIFT + push: every pad"
+        );
+        assert!(crate::screen::fits_hint(&hint));
+        app.push_select();
+        let ticks: Vec<_> = app.sequence().tracks[0]
+            .events
+            .iter()
+            .map(|event| (event.pad, event.tick))
+            .collect();
+        assert!(ticks.contains(&(1, 0)) && ticks.contains(&(2, 7)), "{ticks:?}");
+        app.undo(true);
+        app.press(Key::Back);
+        app.say("Something else");
+        app.press(Key::Tc);
+        app.set_shift(true);
+        app.push_select();
+        app.set_shift(false);
+        assert!(
+            app.sequence().tracks[0]
+                .events
+                .iter()
+                .all(|event| event.tick == 0),
+            "every pad's hits snap"
+        );
+        assert!(app.page().hint.contains("Every pad"));
+        app.undo(true);
+        assert!(
+            app.sequence().tracks[0]
+                .events
+                .iter()
+                .all(|event| event.tick == 7),
+            "one UNDO takes it all back"
+        );
     }
 
     #[test]
@@ -3566,8 +3712,8 @@ mod swarm_tests {
         let mut app = app();
         app.set_fader(0.5);
         let popup = app.page().popup.unwrap();
-        assert_eq!(popup.name, "Pad A01 level");
-        assert_eq!(popup.value, "50% (main volume 100%)");
+        assert_eq!(popup.name, "Pad A01 level (main volume 100%)");
+        assert_eq!(popup.value, "50%");
     }
 }
 

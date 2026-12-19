@@ -665,7 +665,10 @@ mod pad_role_tests {
         // The pads, the banner and the press all follow MUTE.
         app.press_pad(2, 100);
         assert!(app.pads()[2].mute);
-        assert_eq!(app.pad_light(2), (2, super::super::MUTED));
+        assert_eq!(
+            app.pad_light(2),
+            (super::super::MUTED_COLOR, super::super::MUTED)
+        );
         app.press(Key::Back);
         assert_eq!(app.pad_role(), PadRole::Play);
         assert!(app.banner().is_none());

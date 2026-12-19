@@ -315,10 +315,15 @@ impl App {
             }
             Screen::Tempo => {
                 let sequence = self.sequence();
+                // The big line is what SELECT turns; the other one reads here with the rest.
+                let other = if self.swing_selected() {
+                    format!("{} BPM", bpm_words(sequence.tempo))
+                } else {
+                    format!("swing {:.0}%", sequence.swing * 100.0)
+                };
                 let small = format!(
-                    "{}, swing {:.0}%, click {}, count-in {}",
+                    "{}, {other}, click {}, count-in {}",
                     self.length_words(),
-                    sequence.swing * 100.0,
                     if self.click { "on" } else { "off" },
                     if self.count_first { "1 bar" } else { "off" }
                 );
@@ -327,9 +332,13 @@ impl App {
                         format!("{typed}_ BPM"),
                         "Type the BPM. Enter sets it, Esc cancels",
                     ),
+                    None if self.swing_selected() => (
+                        format!("Swing {:.0}%", sequence.swing * 100.0),
+                        "SELECT: swing. SHIFT+SNAP: tempo. Push: count-in on/off",
+                    ),
                     None => (
                         format!("{} BPM", bpm_words(sequence.tempo)),
-                        "Turn SELECT: BPM. SHIFT+turn: 0.1 BPM. Push: count-in",
+                        "SELECT: BPM (SHIFT: 0.1). Push: count-in on/off",
                     ),
                 };
                 ("TEMPO".into(), Body::Words { big, small }, hint)
@@ -411,6 +420,7 @@ impl App {
             zoomed: self.zoomed,
             pointer: self.pointer,
             banner: self.banner(),
+            focus: self.swing_selected().then_some(1),
         }
     }
 
@@ -475,15 +485,12 @@ impl App {
             Some(dial) => (dial.name.to_owned(), dial.value.clone(), dial.share),
             None if knob == FADER => (
                 format!(
-                    "Pad {}{:02} level",
+                    "Pad {}{:02} level (main volume {})",
                     bank_letter(self.selection.pad / PADS_PER_BANK),
-                    self.selection.pad % PADS_PER_BANK + 1
-                ),
-                format!(
-                    "{} (main volume {})",
-                    percent(self.level()),
+                    self.selection.pad % PADS_PER_BANK + 1,
                     percent(self.volume)
                 ),
+                percent(self.level()),
                 self.level(),
             ),
             None if knob == GAIN => (
@@ -1673,8 +1680,12 @@ impl App {
         self.changed = true;
         self.copy_offer = None;
         if self.screen == Screen::Tempo {
-            // SELECT steps the tempo here, a BPM a turn; with SHIFT held, 0.1 BPM.
+            // SELECT steps the tempo here, a BPM a turn; with SHIFT held, 0.1 BPM. After
+            // SHIFT + SNAP it steps the swing, a percent a turn.
             self.typing_tempo = None;
+            if self.swing_selected() {
+                return self.step_swing(steps);
+            }
             return self.step_tempo(steps, self.fine_tempo());
         }
         // On STEPS, SHIFT + SELECT turns a whole bar at a time.
@@ -1744,10 +1755,15 @@ impl App {
         if self.take_copy_offer() {
             return false;
         }
-        // SNAP shows its value: a push snaps the selected pad's hits to it, as Fix timing.
+        // SNAP shows its value: a push snaps the selected pad's hits to it, as Fix timing;
+        // with SHIFT, every pad's.
         if self.snap_showing() && self.grid > 0 {
             self.snap_shown = None;
-            self.grid_tool(crate::screen::os::GridTool::FixTiming);
+            if self.shift {
+                self.snap_every_hit();
+            } else {
+                self.grid_tool(crate::screen::os::GridTool::FixTiming);
+            }
             return false;
         }
         match self.screen {

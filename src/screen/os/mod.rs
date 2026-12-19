@@ -816,6 +816,7 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     let mut ui = Ui {
         canvas: Canvas {
             pixels: Pixmap::new(size.0.max(1), size.1.max(1)).expect("the screen has a size"),
+            cut: Vec::new(),
         },
         scale,
         pointer: view.pointer,

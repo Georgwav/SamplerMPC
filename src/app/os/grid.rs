@@ -422,6 +422,20 @@ impl App {
     }
 
     /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
+    /// Every pad's hits in the sequence move onto SNAP's grid, as one change UNDO takes back.
+    pub(in crate::app) fn snap_every_hit(&mut self) {
+        let (snap, ticks) = (self.grid, self.sequence().ticks().max(1));
+        if snap == 0 {
+            return;
+        }
+        self.edit_sequence("fix timing", |sequence| {
+            for track in &mut sequence.tracks {
+                snap_onto(&mut track.events, snap, ticks, |_| true);
+            }
+        });
+        self.say("Every pad's hits are on the grid. UNDO takes it back");
+    }
+
     pub(in crate::app) fn grid_tool(&mut self, tool: GridTool) {
         let (track, pad) = (self.selection.track, self.selection.pad as u8);
         let (cell, snap) = (self.cell_ticks(), self.grid);
@@ -453,15 +467,7 @@ impl App {
             GridTool::FixTiming if snap > 0 => {
                 self.edit_sequence("fix timing", |sequence| {
                     let events = &mut sequence.tracks[track].events;
-                    for event in events.iter_mut().filter(|event| event.pad == pad) {
-                        event.tick = crate::project::pattern::quantize(event.tick, snap, ticks);
-                    }
-                    // Two hits pulled onto the same line become one, the harder one.
-                    events.sort_by_key(|event| {
-                        (event.pad, event.tune, event.tick, u8::MAX - event.velocity)
-                    });
-                    events.dedup_by_key(|event| (event.pad, event.tune, event.tick));
-                    events.sort_by_key(|event| event.tick);
+                    snap_onto(events, snap, ticks, |event| event.pad == pad);
                 });
                 self.say(format!("{name}'s hits are on the grid"));
             }
@@ -504,6 +510,17 @@ impl App {
             }
         }
     }
+}
+
+/// Moves the hits `which` picks onto the nearest line of a `snap`-tick grid. Two hits pulled
+/// onto the same line become one, the harder one.
+fn snap_onto(events: &mut Vec<Event>, snap: u32, ticks: u32, which: impl Fn(&Event) -> bool) {
+    for event in events.iter_mut().filter(|event| which(event)) {
+        event.tick = crate::project::pattern::quantize(event.tick, snap, ticks);
+    }
+    events.sort_by_key(|event| (event.pad, event.tune, event.tick, u8::MAX - event.velocity));
+    events.dedup_by_key(|event| (event.pad, event.tune, event.tick));
+    events.sort_by_key(|event| event.tick);
 }
 
 #[cfg(test)]

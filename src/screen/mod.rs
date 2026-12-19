@@ -60,6 +60,8 @@ pub struct Page {
     /// A mode that changes what the pads do is on: what it is, and how to leave it. Shown in the
     /// accent colour over the title, so nobody plays on in it without knowing.
     pub banner: Option<(String, String)>,
+    /// The value SELECT turns, when it is one of the three knobs' values: framed.
+    pub focus: Option<usize>,
 }
 
 /// What the sequence is doing, shown next to the tempo.
@@ -231,6 +233,8 @@ fn font(bytes: &'static [u8], settings: &[(&[u8; 4], f32)]) -> FontVec {
 
 struct Canvas {
     pixels: Pixmap,
+    /// Words that had to be cut short to fit, as they were meant to read.
+    cut: Vec<String>,
 }
 
 impl Canvas {
@@ -379,6 +383,7 @@ impl Canvas {
         };
         let mut words = words.to_owned();
         if wide(&words) > room {
+            self.cut.push(words.clone());
             while !words.is_empty() && wide(&words) + wide("...") > room {
                 words.pop();
             }
@@ -424,6 +429,16 @@ pub fn fits_hint(words: &str) -> bool {
     measure(&TEXT, words, 36.0) <= WIDTH - EDGE * 2.0
 }
 
+/// The size a line is drawn at to fit its room: as big as `size`, down to two thirds of it.
+fn fitting(font: &FontVec, words: &str, size: f32, room: f32) -> f32 {
+    let wide = measure(font, words, size);
+    if wide <= room {
+        size
+    } else {
+        (size * room / wide).max(size * 2.0 / 3.0)
+    }
+}
+
 /// How wide a line of text is at a size, in the same units.
 fn measure(font: &FontVec, words: &str, size: f32) -> f32 {
     let scaled = font.as_scaled(PxScale::from(size));
@@ -435,9 +450,19 @@ fn measure(font: &FontVec, words: &str, size: f32) -> f32 {
 
 /// The page as straight RGBA, ready for the device.
 pub fn draw(page: &Page) -> Vec<u8> {
+    paint(page).pixels.take()
+}
+
+/// Every line the page cuts short with dots to fit, as it was meant to read.
+pub fn cut_words(page: &Page) -> Vec<String> {
+    paint(page).cut
+}
+
+fn paint(page: &Page) -> Canvas {
     let inks = inks(page.light);
     let mut canvas = Canvas {
         pixels: Pixmap::new(WIDTH as u32, HEIGHT as u32).expect("the screen has a size"),
+        cut: Vec::new(),
     };
     canvas.pixels.fill(inks.back);
     let hover = page.pointer.and_then(|(x, y)| spot(page, x, y));
@@ -481,22 +506,32 @@ pub fn draw(page: &Page) -> Vec<u8> {
             dial_color(index, inks.light),
             None,
         );
+        if page.focus == Some(index) {
+            canvas.rounded(
+                [x - 14.0, 500.0, room + 28.0, 84.0],
+                16.0,
+                dial_color(index, inks.light),
+                Some(3.0),
+            );
+        }
         // The knobs mean something else on most pages, so their names read first.
         let name = if page.shift { inks.accent } else { inks.ink };
         // A long name takes what a short value leaves, never less than half.
         let name_room = (room - measure(&DOTS, &dial.value, 56.0) - 20.0).max(room * 0.5);
         canvas.text(dial.name, (x, 552.0), 42.0, name, 0.0, name_room);
+        // A value a little too long for what the name leaves is drawn smaller, not cut.
+        let value_room = room - measure(&TEXT, dial.name, 42.0).min(name_room) - 20.0;
         canvas.write(
             &DOTS,
             &dial.value,
             (x + room, 554.0),
-            56.0,
+            fitting(&DOTS, &dial.value, 56.0, value_room),
             inks.ink,
             1.0,
-            room - measure(&TEXT, dial.name, 42.0).min(name_room) - 20.0,
+            value_room,
         );
     }
-    canvas.pixels.take()
+    canvas
 }
 
 /// The title in dot type with what it is about after it; the transport and tempo on the right.
@@ -660,22 +695,17 @@ fn popup(canvas: &mut Canvas, popup: &Popup, inks: &Inks) {
     canvas.rounded(frame, 22.0, color, Some(4.0));
     let inside = wide - 40.0;
     let x = EDGE + 20.0;
-    canvas.text(
-        &popup.name,
-        (x, TOP + 62.0),
-        44.0,
-        inks.dim,
-        0.0,
-        inside * 0.4,
-    );
+    canvas.text(&popup.name, (x, TOP + 62.0), 44.0, inks.dim, 0.0, inside);
+    // A long value is drawn smaller rather than cut short.
+    let size = fitting(&DOTS, &popup.value, 150.0, inside);
     canvas.write(
         &DOTS,
         &popup.value,
         (x + inside, TOP + 170.0),
-        150.0,
+        size,
         inks.ink,
         1.0,
-        inside * 0.75,
+        inside,
     );
     let bar = TOP + 212.0;
     canvas.rounded([x, bar, inside, 16.0], 8.0, inks.line, None);
@@ -1185,6 +1215,7 @@ mod tests {
             zoomed: false,
             pointer: Some((0.5, 0.5)),
             banner: None,
+            focus: None,
         }
     }
 

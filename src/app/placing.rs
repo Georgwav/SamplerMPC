@@ -247,6 +247,10 @@ impl App {
 
     pub(crate) fn pad_role(&self) -> PadRole {
         let notes_or_levels = self.scale.is_some() || self.levels;
+        // On STEPS, SHIFT + pad picks the sound to edit, as its hint says, even while ERASE is
+        // on: ERASE's own SHIFT layer, CLEAR PAD, is SHIFT + ERASE there.
+        let steps_pick = self.shift && self.screen == Screen::Steps && !self.clearing;
+        let erasing = self.erase && !steps_pick;
         if self.placing.is_some() {
             PadRole::Place
         } else if self.copy {
@@ -257,11 +261,11 @@ impl App {
             PadRole::Solo
         } else if self.mute {
             PadRole::Mute
-        } else if self.erase && (self.clearing || self.shift || self.clear_asked().is_some()) {
+        } else if erasing && (self.clearing || self.shift || self.clear_asked().is_some()) {
             PadRole::Clear
-        } else if self.erase && self.screen == Screen::Steps {
+        } else if erasing && self.screen == Screen::Steps {
             PadRole::EraseStep
-        } else if self.erase {
+        } else if erasing {
             PadRole::Erase
         } else if self.xy {
             PadRole::Fx
@@ -555,12 +559,14 @@ impl App {
             }
             Takes::Mute => {
                 self.mute = false;
-                // Like solo: leaving the keys doesn't unmute anything, so say what stays muted.
-                let muted = self.muted_pads().len();
-                match muted {
+                // Leaving the keys doesn't unmute anything, so it says which pads stay muted.
+                let pads: Vec<_> = (self.muted_pads().into_iter())
+                    .map(Self::label_of)
+                    .collect();
+                match pads.len() {
                     0 => self.say("Mute is off"),
-                    1 => self.say("Mute keys off. The muted pad stays muted"),
-                    _ => self.say(format!("Mute keys off. The {muted} muted pads stay muted")),
+                    1..=4 => self.say(format!("Mute keys off. Still muted: {}", pads.join(" "))),
+                    many => self.say(format!("Mute keys off. {many} pads stay muted")),
                 }
             }
             Takes::Erase => {

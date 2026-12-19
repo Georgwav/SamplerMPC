@@ -411,6 +411,9 @@ pub struct App {
     /// A new empty sequence just made with SHIFT + NEXT SEQ: for a moment, a push on SELECT
     /// makes it a copy of the one it came after instead.
     copy_offer: Option<CopyOffer>,
+    /// ERASE is down: whether a pad was pressed while it was. Then letting it go ends erasing,
+    /// as an MPC's held ERASE does; a press and let go alone keeps it on until pressed again.
+    erase_key: Option<bool>,
     /// When NEXT SEQ last changed the sequence: its number on the screen lights up a moment.
     sequence_flash: Option<Instant>,
     /// When SELECT was last turned: STEPS follows the playing bar only once it is left alone.
@@ -655,6 +658,7 @@ impl App {
             beats_ask: None,
             beat_from: Screen::Home,
             copy_offer: None,
+            erase_key: None,
             sequence_flash: None,
             select_turned: None,
             last_edit: None,
@@ -1688,6 +1692,11 @@ impl App {
     /// answer the pad lights and the banner give.
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
         self.spend_shift();
+        if self.erase
+            && let Some(used) = &mut self.erase_key
+        {
+            *used = true;
+        }
         let index = self.bank * PADS_PER_BANK + pad;
         self.changed = true;
         match self.pad_role() {
@@ -2280,6 +2289,18 @@ impl App {
 
     // ---------- keys ----------
 
+    /// A device key let go. Only ERASE cares: held while pads were pressed, it was a hold, and
+    /// letting go ends it.
+    pub fn let_go(&mut self, key: Key) {
+        if key != Key::Erase {
+            return;
+        }
+        if self.erase_key.take() == Some(true) && self.erase {
+            self.changed = true;
+            self.mode_off(placing::Takes::Erase);
+        }
+    }
+
     pub fn press(&mut self, key: Key) {
         self.changed = true;
         self.spend_shift();
@@ -2616,6 +2637,7 @@ impl App {
                 } else {
                     let off = self.take_pads(placing::Takes::Erase);
                     (self.erase, self.clearing) = (true, clear);
+                    self.erase_key = Some(false);
                     let words = if clear {
                         "CLEAR PAD: press a pad to take its sound off"
                     } else if self.screen == Screen::Steps {
@@ -2628,8 +2650,23 @@ impl App {
                     self.say(format!("{words}{off}"));
                 }
             }
-            // On SAMPLE, REC records a sample, as a push of SELECT does. SHIFT + REC: a sequence.
+            // On SAMPLE, REC records a sample, as a push of SELECT does.
             (Key::Record, false) if self.screen == Screen::Sample => self.toggle_take(),
+            // SHIFT + RECORD, printed COUNT-IN: a bar of clicks, then it records.
+            // From stop it records after a bar of clicks, whatever the TEMPO page's count-in.
+            (Key::Record, true)
+                if !self.playing()
+                    && !self.song
+                    && !self.overdub
+                    && self.recording == Recording::Off =>
+            {
+                self.live_from_steps(|app| {
+                    app.press_record();
+                    if app.recording == Recording::Armed {
+                        app.count_in();
+                    }
+                })
+            }
             (Key::Record, _) => self.live_from_steps(Self::press_record),
             (Key::Overdub, _) => self.live_from_steps(Self::press_overdub),
             (Key::Stop, _) => self.stop(),
@@ -4176,7 +4213,60 @@ mod swarm_tests {
             (popup.name.as_str(), popup.value.as_str()),
             ("Tempo", "110")
         );
+        // A click of the knob, as the device turns it, says so too.
+        app.shift = true;
+        app.nudge(0, -1.0);
+        app.shift = false;
+        let popup = app.page().popup.unwrap();
+        assert_eq!(popup.value, "109");
         assert_eq!(popup.knob, 0, "the first knob's colour");
+    }
+
+    #[test]
+    fn erase_held_while_pads_are_pressed_ends_when_let_go_and_a_tap_keeps_it_on() {
+        let mut app = app();
+        app.press(Key::Erase);
+        app.let_go(Key::Erase);
+        assert!(app.erase, "pressed and let go alone: it stays on");
+        app.press(Key::Erase);
+        assert!(!app.erase, "pressed again: off");
+        app.press(Key::Erase);
+        app.press_pad(0, 100);
+        app.release_pad(0);
+        assert!(app.erase, "still held");
+        app.let_go(Key::Erase);
+        assert!(!app.erase, "held while a pad was pressed: let go, it ends");
+    }
+
+    #[test]
+    fn shift_record_records_after_a_count_in_whatever_the_setting() {
+        let mut app = app();
+        app.count_first = false;
+        app.press(Key::Shift);
+        app.press(Key::Record);
+        assert_eq!(app.recording, Recording::On);
+        assert!(app.counting_in(), "a bar of clicks first");
+        assert!(!app.count_first, "the TEMPO page's setting stays");
+    }
+
+    #[test]
+    fn shift_pad_on_steps_picks_the_sound_even_while_erase_is_on() {
+        let mut app = app();
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Erase);
+        app.press(Key::Shift);
+        assert_ne!(
+            app.pad_role(),
+            PadRole::Clear,
+            "SHIFT + pad on STEPS never clears"
+        );
+        app.press_pad(1, 100);
+        assert_eq!(
+            app.selection.pad % PADS_PER_BANK,
+            1,
+            "it picked the pad's sound"
+        );
+        assert!(app.erase, "ERASE stays for the steps");
     }
 
     #[test]

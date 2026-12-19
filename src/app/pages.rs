@@ -1587,6 +1587,9 @@ impl App {
         if dial.name == "Tempo" {
             // A BPM a step; on the Tempo page SHIFT makes it 0.1 BPM.
             let fine = self.screen == Screen::Tempo && self.fine_tempo();
+            // Its big value pops up as every knob's does, also once SHIFT is up.
+            let shifted = if self.shift { SHIFTED } else { 0 };
+            self.popup = Some((shifted + index.min(2), std::time::Instant::now()));
             self.shift_turned();
             return self.step_tempo(by.signum() as i32, fine);
         }
@@ -1774,7 +1777,10 @@ impl App {
         self.select_turned = Some(std::time::Instant::now());
         // Turning SELECT passes on the copy offer: its words go with it.
         if self.copy_offer.take().is_some() {
-            self.message = None;
+            self.say(format!(
+                "{} stays empty: SELECT was turned, so no copy",
+                self.sequence().name
+            ));
         }
         if self.screen == Screen::Tempo {
             // SELECT steps the tempo here, a BPM a turn; with SHIFT held, 0.1 BPM. After
@@ -2067,6 +2073,10 @@ impl App {
                 (format!("Add {} to the song", one.name), note)
             })
             .collect();
+        // The part the song is playing says so, as it plays.
+        let playing = (self.song && self.playing())
+            .then(|| crate::project::pattern::song_part(&self.project, self.rate, self.position()))
+            .flatten();
         rows.extend(self.project.song.iter().enumerate().map(|(at, step)| {
             let name = self
                 .sequence_place(step.sequence)
@@ -2075,7 +2085,11 @@ impl App {
                 });
             (
                 format!("Part {}: {name}", at + 1),
-                format!("{}x", step.repeats),
+                if playing == Some(at) {
+                    format!("{}x, playing", step.repeats)
+                } else {
+                    format!("{}x", step.repeats)
+                },
             )
         }));
         rows.push(("Make a new, empty sequence".into(), String::new()));

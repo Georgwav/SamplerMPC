@@ -1055,8 +1055,10 @@ impl Desk {
             return;
         };
         self.hold(control, false);
-        if let Control::Pad(pad) = control {
-            self.app.release_pad(pad);
+        match control {
+            Control::Pad(pad) => self.app.release_pad(pad),
+            Control::Key(key) => self.app.let_go(key),
+            _ => {}
         }
         let clicked = grip.is_some_and(|grip| grip.moved <= STILL);
         if control == Control::Knob(SELECT) && clicked && self.app.push_select() {
@@ -1262,6 +1264,8 @@ impl Desk {
             self.hold(Control::Key(key), down);
             if down {
                 self.app.press(key);
+            } else {
+                self.app.let_go(key);
             }
         }
     }

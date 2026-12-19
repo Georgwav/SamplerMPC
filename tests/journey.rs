@@ -220,7 +220,7 @@ fn knobs_always_change_the_sound_on_screen() {
         .expect("a turned knob shows its value");
     assert_eq!(
         (popup.name.as_str(), popup.value.as_str()),
-        ("Pitch", "+24")
+        ("Pitch", "+24 semitones")
     );
     player.app.popup = None;
     assert!(player.app.page().popup.is_none());
@@ -675,7 +675,7 @@ fn export_writes_the_mix_and_every_pad() {
         player.run(0.01);
         player.app.page().hint.starts_with("Exported")
     });
-    let mix = files::read(&folder.join("Mix.wav")).unwrap();
+    let mix = files::read(&folder.join("Beat.wav")).unwrap();
     let kick = files::read(&folder.join("A01 Kick.wav")).unwrap();
     // A new beat is one bar: at 120 that is two seconds.
     assert!(mix.frames.len() >= RATE as usize * 2 && mix.frames == kick.frames);
@@ -824,11 +824,12 @@ fn the_extra_keys_do_their_jobs() {
     player.app.press(Key::Fx);
     player.app.press_pad(15, 100);
     assert!(player.events().is_empty());
+    // MASTER FX is looked at without its key: a page key would leave FX PADS.
     let page = |player: &mut Player| {
-        player.app.press(Key::Shift);
-        player.app.press(Key::Open(Screen::Mix));
+        let was = player.app.screen;
+        player.app.screen = Screen::Master;
         let dials = player.app.page().dials.clone();
-        player.app.press(Key::Back);
+        player.app.screen = was;
         (dials[0].share, dials[1].share)
     };
     let held = page(&mut player);
@@ -1247,7 +1248,7 @@ fn a_take_is_always_shown_and_kept_or_thrown_away_on_purpose() {
     let files = |audio: &std::path::Path| std::fs::read_dir(audio).unwrap().count();
     let before = files(&audio);
     player.app.press(Key::Open(Screen::Sample));
-    assert!(player.app.page().hint.starts_with("REC or push SELECT"));
+    assert!(player.app.page().hint.starts_with("RECORD or push SELECT"));
     assert!(matches!(player.app.page().body, Body::Meter { .. }));
     // From this device, starting at once.
     player.app.set_dial(0, 1.0);
@@ -1485,7 +1486,10 @@ fn build_a_song_on_the_device_in_any_order() {
             .collect()
     };
     assert_eq!(song(&player), [(0, 1), (0, 1), (1, 1), (0, 1)]);
-    assert_eq!(player.app.page().hint, "Song: 1 1 2 1");
+    assert_eq!(
+        player.app.page().hint,
+        "Sequence 1 added as part 4. PLAY plays the song"
+    );
     assert_eq!(player.app.page().subject, "plays 1 1 2 1");
     // Turning over the rows points; it never changes the sequence the pads play.
     let playing = player.app.selection.sequence;
@@ -2062,7 +2066,9 @@ fn tap_tempo_opens_the_tempo_page_where_select_sets_it() {
     player.app.press(Key::Tap);
     let hint = player.app.page().hint;
     assert!(
-        hint.contains("UNDO: as it was") || hint.starts_with("No tempo found"),
+        hint.contains("UNDO: as it was")
+            || hint.starts_with("No tempo found")
+            || hint.contains("MATCH fits a loop"),
         "{hint}"
     );
     // SHIFT + METRONOME still opens and closes it, and so does a click on the BPM.
@@ -2298,7 +2304,7 @@ fn save_shows_the_beat_page_with_new_open_and_export() {
         panic!("BEAT is a list")
     };
     let names: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
-    assert_eq!(&names[..3], ["Saved", "New beat", "Export"]);
+    assert_eq!(&names[..3], ["Saved", "New beat", "Export a sound file"]);
     assert_eq!(at, 0);
     // A push on Saved saves again; Export is two turns down.
     player.app.push_select();
@@ -2340,7 +2346,7 @@ fn save_shows_the_beat_page_with_new_open_and_export() {
     let Body::List { rows, at } = player.app.page().body else {
         panic!("SONG is a list")
     };
-    assert_eq!(rows[at].0, "Beat");
+    assert_eq!(rows[at].0, "Save or export");
     player.app.push_select();
     assert_eq!(player.app.screen, Screen::Beats);
     std::fs::remove_dir_all(&player.home).unwrap();
@@ -2602,7 +2608,7 @@ fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
     assert_eq!(rows[2].0, "Make a copy of Sequence 1");
     assert_eq!(rows[3].0, "Make a new, empty sequence");
     assert_eq!(rows[4].0, "Part 1: Sequence 1");
-    assert_eq!(rows[8].0, "Beat");
+    assert_eq!(rows[8].0, "Save or export");
     // Making one is worded as such, and SELECT goes to the row that adds it.
     player.app.turn_select(3);
     assert!(
@@ -2639,36 +2645,27 @@ fn export_takes_the_song_once_it_has_parts_and_says_where_it_went() {
     player.app.press(Key::Open(Screen::Song));
     player.app.push_select();
     assert_eq!(player.app.project.song.len(), 1);
-    // SONG's last row leads to BEAT, where Export is the third row.
+    // SONG's last row leads to BEAT, where one push on Export, the third row, writes the song.
     player.app.turn_select(50);
     player.app.push_select();
     player.app.turn_select(2);
     player.app.push_select();
     let page = player.app.page();
     assert_eq!(page.title, "EXPORT");
-    assert!(
-        page.hint.starts_with("Push SELECT: export"),
-        "{}",
-        page.hint
-    );
     assert_eq!(page.dials[0].value, "Song");
-    let Body::Words { big, .. } = page.body else {
-        panic!("EXPORT says what it writes")
-    };
-    assert!(big.starts_with("The song"), "{big}");
-    player.app.push_select();
     player.until(|player| {
         player.run(0.01);
-        matches!(player.app.page().body, Body::Words { big, .. } if big == "Exported")
+        matches!(player.app.page().body, Body::Words { .. })
     });
     let Body::Words { big, small } = player.app.page().body else {
         panic!("EXPORT says what it wrote")
     };
-    assert_eq!(big, "Exported");
+    assert!(big.starts_with("Beat.wav"), "{big}");
     assert!(
-        small.starts_with("Mix.wav, in ") && small.contains("exports"),
+        small.starts_with("It is in ") && small.ends_with("exports"),
         "{small}"
     );
+    assert!(player.home.join("Beat/exports/Beat.wav").is_file());
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
@@ -2828,7 +2825,7 @@ fn export_warns_of_muted_pads_and_next_seq_says_how_to_make_one() {
     let page = player.app.page();
     assert_eq!(page.title, "EXPORT");
     assert!(
-        page.hint.starts_with("Push SELECT: export"),
+        page.hint.starts_with("Push SELECT: write it"),
         "{}",
         page.hint
     );

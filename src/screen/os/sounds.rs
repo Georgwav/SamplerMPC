@@ -448,18 +448,15 @@ fn about(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
     }
     by += KEY_H.medium + 8.0;
     // The pad the two keys below act on, and how to pick another, so it is never a guess.
+    // Two short lines: one long one was cut short in every window.
     let target = match &browser.pad_sound {
-        Some(sound) => format!(
-            "Pad {}: {sound}. Pick a pad on the Main tab or press a device pad",
-            browser.pad
-        ),
-        None => format!(
-            "Pad {} is empty. Pick a pad on the Main tab or press a device pad",
-            browser.pad
-        ),
+        Some(sound) => format!("Pad {}: {sound}", browser.pad),
+        None => format!("Pad {} is empty", browser.pad),
     };
     ui.text(&target, ax, by + 14.0, 13.0, ui.inks.dim, 0.0, about_w);
-    by += 24.0;
+    let how = "Pick another on Main, or press a pad";
+    ui.text(how, ax, by + 30.0, 13.0, ui.inks.dim, 0.0, about_w);
+    by += 40.0;
     // On the selected pad: in place of its sound, or on top of it.
     let replace = [ax, by, about_w, KEY_H.medium];
     if live && !browser.pad_is_chosen {
@@ -569,7 +566,7 @@ fn shelf(ui: &mut Ui, browser: &Browser, [ax, y, about_w, h]: [f32; 4]) {
                 );
                 ui.path(&shape, ui.inks.ink, None);
             }
-            None => ui.label("Click to hear it", wave, 13.0, ui.inks.dim),
+            None => ui.label("Tap to hear it", wave, 13.0, ui.inks.dim),
         }
         ui.hit(wave, Spot::Hear);
         let hear = [ax, by, half, KEY_H.medium];

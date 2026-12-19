@@ -168,7 +168,9 @@ impl App {
                 let low = at as usize;
                 let (a, b) = (frames[low], frames.get(low + 1).copied().unwrap_or(last));
                 let t = (at - low as f64) as f32;
+                // A broken number in a file must not reach the echo, which never recovers.
                 [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+                    .map(|x| if x.is_finite() { x } else { 0.0 })
             })
             .collect();
         self.hear(Arc::new(Clip::new(clip)));

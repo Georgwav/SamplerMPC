@@ -248,7 +248,7 @@ impl App {
                         self.pad_name()
                     ),
                     _ => format!(
-                        "{} is on pad {}. Play it, or press REC to record it",
+                        "{} is on pad {}. Play it, or press RECORD to record it",
                         self.name(),
                         self.pad_name()
                     ),
@@ -437,12 +437,42 @@ impl App {
             .collect()
     }
 
+    /// The banner of whatever has the pads, with REPEAT named too while it is on and its own
+    /// page is not what the screen shows: it is never on with only its light to say so.
     pub(crate) fn banner(&self) -> Option<(String, String)> {
+        let mode = self.mode_banner();
+        let repeat = self.repeat_words().trim_end_matches(". ").to_owned();
+        // A take and a sound waiting for its pad keep their own words: they are short-lived.
+        if repeat.is_empty() || self.take_banner().is_some() || self.placing.is_some() {
+            return mode;
+        }
+        let steps = self.pad_role() == PadRole::Steps;
+        match mode {
+            // NOTES, SOFT TO HARD and a latch already say how fast it repeats.
+            Some((what, leave)) if what.contains("Repeat") || leave.contains("Repeat") => {
+                Some((what, leave))
+            }
+            Some(mode) if steps => Some(mode),
+            Some((what, leave)) => Some((format!("{what} + {repeat}"), leave)),
+            None if self.screen == Screen::Repeat => None,
+            None if steps => Some((
+                format!("{repeat} waits"),
+                "The pads are steps here. REPEAT again: off".to_owned(),
+            )),
+            None => Some((
+                repeat,
+                "Hold a pad: it repeats. REPEAT again: off".to_owned(),
+            )),
+        }
+    }
+
+    fn mode_banner(&self) -> Option<(String, String)> {
         // A sample take runs on every page, so it is named before any pad mode.
         if let Some(take) = self.take_banner() {
             return Some(take);
         }
-        // The device has no BACK key: the banner names the printed key that leaves.
+        // The device has no BACK key: the banner names the printed key that leaves, or the
+        // "<" it keeps in sight on the screen.
         let off = |key: &str| format!("{key} again: off");
         let (what, leave) = match self.pad_role() {
             PadRole::Place => {
@@ -474,6 +504,11 @@ impl App {
                 "Solo".to_owned(),
                 "Press pads to hear only those. SHIFT + MUTE again: off".to_owned(),
             ),
+            // With pads muted, the banner gives the one press that hears them all again.
+            PadRole::Mute if !self.muted_pads().is_empty() => (
+                "Mute".to_owned(),
+                "ERASE: all pads play again. MUTE again: off".to_owned(),
+            ),
             PadRole::Mute => (
                 "Mute".to_owned(),
                 "Press pads to mute them. MUTE again: off".to_owned(),
@@ -497,7 +532,7 @@ impl App {
                 "Erase".to_owned(),
                 "Press a pad to erase its hits, or push on a sound. ERASE again: off".to_owned(),
             ),
-            PadRole::Erase if self.playing() => (
+            PadRole::Erase if self.playing() && !self.song => (
                 "Erase".to_owned(),
                 "Hold a pad: erases as it passes. ERASE again: off".to_owned(),
             ),
@@ -579,7 +614,11 @@ impl App {
                     1..=4 => format!("Muted: {}", pads.join(" ")),
                     many => format!("{many} pads muted"),
                 };
-                (what, "MUTE, then a muted pad: hear it again".to_owned())
+                let how = match pads.len() {
+                    1 => "MUTE, then a muted pad: hear it again",
+                    _ => "MUTE, then ERASE: all pads play again",
+                };
+                (what, how.to_owned())
             }
             PadRole::Put(_) | PadRole::Play if self.latch && !self.latched.is_empty() => (
                 self.repeat_words().trim_end_matches(". ").to_owned(),
@@ -700,7 +739,13 @@ impl App {
                 }
                 self.send(super::Command::Arp(super::Arp::Off));
                 self.leave(Screen::Notes);
-                self.say("Notes are off");
+                // Repeat turned up on the NOTES page goes with them.
+                if self.repeat_by_notes && self.repeat.is_some() {
+                    self.repeat_off();
+                    self.say("Notes are off, and their Repeat");
+                } else {
+                    self.say("Notes are off");
+                }
             }
             Takes::Levels => {
                 self.levels = false;
@@ -733,6 +778,9 @@ impl App {
                 } else if self.latch {
                     self.set_latch(false);
                     self.say("The latched pads stop");
+                } else if self.repeat.is_some() && self.screen != Screen::Repeat {
+                    // The banner named Repeat: leaving it turns Repeat off.
+                    self.repeat_off();
                 }
             }
             _ => {

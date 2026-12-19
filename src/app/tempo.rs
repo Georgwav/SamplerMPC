@@ -101,7 +101,7 @@ impl App {
             .message
             .as_ref()
             .map_or_else(String::new, |(words, _)| {
-                let words = words.trim_end_matches(". Play it, or press REC to record it");
+                let words = words.trim_end_matches(". Play it, or press RECORD to record it");
                 format!("{words}. ")
             });
         if empty {

@@ -999,13 +999,15 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         .iter()
         .map(|(_, name)| measure(&TEXT, name, 22.0) + 24.0)
         .sum();
+    // Never below the small text size: a page name has to stay readable at a glance.
+    let least = on_scale(&TEXT_SIZES, 13.0) / 22.0;
     let mut room = wide - left - EDGE - RIGHT_KEYS - 16.0;
-    if room < natural {
-        // The tempo's minus and plus make way first (see below).
+    // Where even that doesn't fit, the tempo's minus and plus make way first (see below).
+    let steps = room >= natural * least;
+    if !steps {
         room += TEMPO_STEPS;
     }
-    // Never below the small text size: a page name has to stay readable at a glance.
-    let fit = (room / natural).clamp(on_scale(&TEXT_SIZES, 13.0) / 22.0, 1.0);
+    let fit = (room / natural).clamp(least, 1.0);
     let mut x = left;
     for (tab, name) in TABS {
         let size = 22.0 * fit;
@@ -1089,8 +1091,6 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     right -= 62.0;
     // In a narrow window the tempo's minus and plus give way to the page names; the
     // number can still be dragged or typed, and the device has its own tempo key.
-    // They go before undo and redo do.
-    let steps = wide - EDGE - RIGHT_KEYS >= x + 8.0;
     if steps {
         let more = [right - 36.0, y, 36.0, h];
         ui.button(more, "+", false, Spot::TempoBy(1));

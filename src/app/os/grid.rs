@@ -578,10 +578,7 @@ fn snap_onto(events: &mut Vec<Event>, snap: u32, ticks: u32, which: impl Fn(&Eve
 /// The cells a straight line from one cell to another crosses, the first left out: what a
 /// drag went over between two moves.
 fn cells_between(from: (usize, usize), to: (usize, usize)) -> Vec<(usize, usize)> {
-    let (rows, steps) = (
-        to.0 as i64 - from.0 as i64,
-        to.1 as i64 - from.1 as i64,
-    );
+    let (rows, steps) = (to.0 as i64 - from.0 as i64, to.1 as i64 - from.1 as i64);
     let count = rows.abs().max(steps.abs());
     (1..=count)
         .map(|at| {

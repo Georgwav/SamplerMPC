@@ -175,7 +175,9 @@ impl App {
             .as_ref()
             .map(|(message, _)| message.clone())
             // The tempo's hint goes with the keys it names.
-            .filter(|hint| hint != crate::app::tempo::TOUCH_TEMPO_HINT || self.typing_tempo.is_some())
+            .filter(|hint| {
+                hint != crate::app::tempo::TOUCH_TEMPO_HINT || self.typing_tempo.is_some()
+            })
             .unwrap_or_default();
         View {
             tab,

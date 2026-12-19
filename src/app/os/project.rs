@@ -219,7 +219,9 @@ mod tests {
         app.os_release(tempo);
         assert_eq!(app.os_view().hint, crate::app::tempo::TOUCH_TEMPO_HINT);
         assert!(!app.os_view().hint.contains("Esc"));
-        let set = find_on(&mut app, Tab::Main, |spot| matches!(spot, Spot::TempoSet(_)));
+        let set = find_on(&mut app, Tab::Main, |spot| {
+            matches!(spot, Spot::TempoSet(_))
+        });
         app.os_press(set, middle(set));
         assert_eq!(app.os_view().hint, "");
         app.say("About the Main tab");

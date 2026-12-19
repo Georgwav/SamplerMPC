@@ -525,6 +525,18 @@ static VALUE_SIZES: LazyLock<Vec<f32>> = LazyLock::new(|| design::numbers("os.si
 
 /// The step of a scale nearest to `size`, so every page draws from the same few sizes.
 /// Bigger than the last step is a display size and stays as asked.
+/// The largest step of the type scale, no larger than `size`, at which `words` fit in `room`.
+fn fitted(words: &str, size: f32, room: f32) -> f32 {
+    let mut size = size;
+    while measure(&TEXT, words, size) > room {
+        match TEXT_SIZES.iter().rev().find(|step| **step < size) {
+            Some(step) => size = *step,
+            None => break,
+        }
+    }
+    size
+}
+
 fn on_scale(scale: &[f32], size: f32) -> f32 {
     match scale.last() {
         Some(&last) if size <= last => scale
@@ -635,8 +647,10 @@ impl Ui {
     }
 
     /// Text centred in a box.
+    /// Words too long for their box step down the type scale, to the caption size, before
+    /// they are cut short.
     fn label(&mut self, words: &str, [x, y, w, h]: [f32; 4], size: f32, color: Color) {
-        let size = on_scale(&TEXT_SIZES, size);
+        let size = fitted(words, on_scale(&TEXT_SIZES, size), w - 8.0);
         self.text(
             words,
             x + w / 2.0,

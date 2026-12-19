@@ -1239,14 +1239,15 @@ key("erase", 2.5, 18, 2.5, 2, "ERASE", light=True, second="CLEAR PAD")
 # SHIFT's name is printed in the same orange as every SHIFT function, so the two read as one.
 key("shift", 0, 20, 5, 2, "SHIFT", light=True, ink=PRINT_SHIFT)
 
-# Right block, a row per job. The top three rows all change what the pads do (while held, how hard,
-# what they play); the fourth is about recording: knob moves and timing.
-key("fx", 17, 2, 2.5, 2, "FX PADS", light=True)
-key("repeat", 19.5, 2, 2.5, 2, "REPEAT", light=True, second="LATCH")
-key("full", 17, 4, 2.5, 2, "ALWAYS HARD", light=True)
-key("levels", 19.5, 4, 2.5, 2, "SOFT TO HARD", light=True, second="LEVELS KIND")
+# Right block, a row per job, read top down. First what the pads play (notes of one sound, or one
+# sound soft to hard); then how they play (repeating, moving the effects); then which pads and how
+# hard; last, recording: knob moves and timing, right above SELECT and the transport.
+key("notes", 17, 2, 2.5, 2, "NOTES", light=True, second="CHORDS")
+key("levels", 19.5, 2, 2.5, 2, "SOFT TO HARD", light=True, second="LEVELS KIND")
+key("repeat", 17, 4, 2.5, 2, "REPEAT", light=True, second="LATCH")
+key("fx", 19.5, 4, 2.5, 2, "FX PADS", light=True)
 key("bank", 17, 6, 2.5, 2, "BANK", light=True, second="PREV")
-key("notes", 19.5, 6, 2.5, 2, "NOTES", light=True, second="CHORDS")
+key("full", 19.5, 6, 2.5, 2, "ALWAYS HARD", light=True)
 key("auto", 17, 8, 2.5, 2, "KNOB REC", light=True, second="CLEAR")
 key("tc", 19.5, 8, 2.5, 2, "SNAP", light=True, second="SWING")
 knob("select", 17, 10, 5, "SELECT · PUSH", small=True, push=True)

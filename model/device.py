@@ -29,7 +29,6 @@ scene = bpy.context.scene
 M = 0.01  # centimetres to metres
 
 G = 1.025  # grid step, cm
-GAP = 0.09  # gap between caps, cm
 COLS, ROWS = 22, 22
 FRAME = 0.9
 FRAME_BOTTOM = 1.7
@@ -252,18 +251,34 @@ def engrave(target, group, shape, fill, top=CAP_Z, depth=ENGRAVE, overlapping=Tr
     return remember(group, paint)
 
 
-def cell(c, r, w, h):
-    x0 = LEFT + c * G + GAP / 2
-    x1 = LEFT + (c + w) * G - GAP / 2
-    y1 = TOPY - r * G - GAP / 2
-    y0 = TOPY - (r + h) * G + GAP / 2
+DECK = SHAPE["deck"]
+PAD_SHAPE = SHAPE["pad"]
+DECK_Z = DECK["z"]
+# Every cap's outline, for its hole in the deck.
+cap_holes: list = []
+
+
+def cell(c, r, w, h, gap=DECK["keyGap"]):
+    x0 = LEFT + c * G + gap / 2
+    x1 = LEFT + (c + w) * G - gap / 2
+    y1 = TOPY - r * G - gap / 2
+    y0 = TOPY - (r + h) * G + gap / 2
     return x0, y0, x1, y1, (x0 + x1) / 2, (y0 + y1) / 2
 
 
-def cap(c, r, w, h, material=KEY, name="static"):
-    x0, y0, x1, y1, cx, cy = cell(c, r, w, h)
-    corner = min(SHAPE["capCorner"], (x1 - x0) / 4, (y1 - y0) / 4)
-    obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, CAP_Z, material, corner=corner, edge=min(SHAPE["capEdge"], corner * 0.9), edge_segments=8, draft=SHAPE["capDraft"])
+def cap(c, r, w, h, material=KEY, name="static", pad=False):
+    """A cap standing up through the deck. A hard key is cut: its top edge one crisp chamfer.
+    A pad is soft rubber: rounder corners and a thick rolled edge, in the pads' own bed."""
+    x0, y0, x1, y1, cx, cy = cell(c, r, w, h, gap=PAD_SHAPE["gap"] if pad else DECK["keyGap"])
+    if pad:
+        corner = PAD_SHAPE["corner"]
+        obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, CAP_Z, material, corner=corner, edge=PAD_SHAPE["edge"], edge_segments=8, draft=SHAPE["capDraft"])
+    else:
+        corner = min(SHAPE["capCorner"], (x1 - x0) / 4, (y1 - y0) / 4)
+        obj = prism(name, x0, y0, x1, y1, FLOOR_Z + 0.05, CAP_Z, material, corner=corner, edge=SHAPE["keyChamfer"], edge_segments=1, draft=SHAPE["capDraft"])
+        obj.modifiers["edge"].harden_normals = False
+        obj.modifiers["edge"].mark_sharp = True
+        cap_holes.append((x0, y0, x1, y1, corner))
     return remember(name, obj), (x0, y0, x1, y1, cx, cy)
 
 
@@ -296,8 +311,8 @@ BODY_LOW = BOTTOM + PLATE["height"]
 
 
 def body(name):
-    """The machined body: generous corners, a soft rounded top edge and a small round at the bottom."""
-    corner, top, low = SHAPE["frameCorner"], SHAPE["topFillet"], SHAPE["bottomFillet"]
+    """The machined body: generous corners, an angled top edge and a small round at the bottom."""
+    corner, chamfer, low = SHAPE["frameCorner"], SHAPE["topChamfer"], SHAPE["bottomFillet"]
 
     def ring(inset, z):
         return (rounded_outline(-W / 2 + inset, -H / 2 + inset, W / 2 - inset, H / 2 - inset, max(corner - inset, 0.02), 10), z)
@@ -307,7 +322,8 @@ def body(name):
     rings = [ring(s + low - low * math.sin(math.radians(a)), BODY_LOW + low - low * math.cos(math.radians(a))) for a in (0, 30, 60, 90)]
     # The machined step: the lower band sits in by a touch, joined to the wall by a 45° chamfer.
     rings += [ring(s, BODY_LOW + step["height"]), ring(0, BODY_LOW + step["height"] + s)]
-    rings += [ring(top - top * math.cos(math.radians(a)), RIM_Z - top + top * math.sin(math.radians(a))) for a in range(0, 91, 10)]
+    # The top edge cut at an angle: one flat machined facet all round.
+    rings += [ring(0, RIM_Z - chamfer["down"]), ring(chamfer["across"], RIM_Z)]
     mesh = bpy.data.meshes.new(name)
     bm = bmesh.new()
     loops = [[bm.verts.new((x * M, y * M, z * M)) for x, y in outline] for outline, z in rings]
@@ -581,7 +597,7 @@ def rim_mark(words, y, down, ink):
 
 # Light on the front band, which faces away from the lamps; dark on the back band, which faces them.
 rim_mark("SETTINGS", LOGO_Y, down=True, ink=PRINT_ON_METAL)
-rim_mark("PORTS", TOPY + (FRAME - SHAPE["topFillet"]) / 2, down=False, ink=PRINT)
+rim_mark("PORTS", TOPY + (FRAME - SHAPE["topChamfer"]["across"]) / 2, down=False, ink=PRINT)
 
 
 def top_screw(x, y):
@@ -600,7 +616,7 @@ def top_screw(x, y):
 
 for sx in (-1, 1):
     for sy in (-1, 1):
-        top_screw(sx * (W / 2 - 0.55), sy * (H / 2 - 0.55))
+        top_screw(sx * (W / 2 - 0.64), sy * (H / 2 - 0.64))
 
 
 def signature():
@@ -775,7 +791,7 @@ remember("frame", on_wall(prism("speaker_floor", -half_w, -half_h, half_w, half_
 # ---------- back panel: jacks, USB-C and power on the wall, named in red on the top edge ----------
 BACK = H / 2
 BACK_SPEC = SHAPE["back"]
-FLAT_LOW, FLAT_HIGH = BODY_LOW + SHAPE["bottomFillet"], RIM_Z - SHAPE["topFillet"]
+FLAT_LOW, FLAT_HIGH = BODY_LOW + SHAPE["bottomFillet"], RIM_Z - SHAPE["topChamfer"]["down"]
 PORT_Z = WALL_MID
 LABEL_FONT, LOGO_FONT = BACK_SPEC["labelFont"], BACK_SPEC["logoFont"]
 
@@ -1267,7 +1283,7 @@ for ri in range(4):
     for ci in range(4):
         pad_id = (3 - ri) * 4 + ci
         name = f"pad-{pad_id}"
-        obj, info = cap(5 + ci * 3, 10 + ri * 3, 3, 3, material=CAP, name=name)
+        obj, info = cap(5 + ci * 3, 10 + ri * 3, 3, 3, material=CAP, name=name, pad=True)
         x0, y0, x1, y1, cx, cy = info
         bpy.ops.mesh.primitive_uv_sphere_add(segments=128, ring_count=64, radius=1.0, location=(cx * M, (cy + 0.1) * M, (CAP_Z + 3.0 - 0.1) * M))
         scoop = bpy.context.object
@@ -1282,6 +1298,26 @@ for ri in range(4):
         engrave(obj, name, lambda z0, z1, k=str(pad_id + 1), x=x0 + 0.33, y=y1 - 0.45: solid_text(k, x, y, 0.26, z0, z1, align="LEFT"), PRINT_SOFT)
 
 
+
+# ---------- deck ----------
+# One milled metal panel over the whole face, every key and module up through its own hole, and the
+# pads lower down in a dark rubber bed cut out of it: hard keys on metal, soft pads in rubber.
+BED = (LEFT + 5 * G + PAD_SHAPE["gap"] / 2 - DECK["bedMargin"], TOPY - 22 * G + PAD_SHAPE["gap"] / 2 - DECK["bedMargin"], LEFT + 17 * G - PAD_SHAPE["gap"] / 2 + DECK["bedMargin"], TOPY - 10 * G - PAD_SHAPE["gap"] / 2 + DECK["bedMargin"])
+DECK_METAL = mat("deck", BODY_COLORS["deck"], rough=0.5, metal=1.0)
+deck = prism("deck", LEFT, TOPY - ROWS * G, LEFT + COLS * G, TOPY, FLOOR_Z + 0.02, DECK_Z, DECK_METAL, corner=0.3, edge=0)
+room = DECK["clearance"]
+cuts = [prism("hole", x0 - room, y0 - room, x1 + room, y1 + room, FLOOR_Z, DECK_Z + 1, MILLED, corner=corner + room, edge=0) for x0, y0, x1, y1, corner in cap_holes]
+cuts.append(prism("bed_hole", *BED, FLOOR_Z, DECK_Z + 1, MILLED, corner=DECK["bedCorner"], edge=0))
+bpy.ops.object.select_all(action="DESELECT")
+for o in cuts:
+    for poly in o.data.polygons:
+        poly.use_smooth = False
+    o.select_set(True)
+bpy.context.view_layer.objects.active = cuts[0]
+bpy.ops.object.join()
+subtract(deck, bpy.context.object)
+remember("frame", deck)
+remember("frame", prism("pad_bed", *BED, DECK_Z - DECK["bedDepth"] - 0.03, DECK_Z - DECK["bedDepth"], RUBBER, corner=DECK["bedCorner"], edge=0))
 
 # Move it all so the feet stand on the table.
 for o in list(bpy.context.scene.objects):

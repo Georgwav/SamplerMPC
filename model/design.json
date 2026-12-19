@@ -19,7 +19,8 @@
       "ring": "#F4F3EE",
       "studio": "#E7E7E5",
       "nut": "#2B2C2F",
-      "panel": "#8F9195"
+      "panel": "#8F9195",
+      "deck": "#4B4D52"
     },
     "accent": {
       "navy": "#26438F",
@@ -184,12 +185,27 @@
     "tracking": 0.08
   },
   "shape": {
-    "$comment": "Device geometry in centimetres: one grid step per module, tight even gaps, soft caps; a machined body with generous corners and a soft rounded top edge, on a red base plate and four rubber feet.",
+    "$comment": "Device geometry in centimetres: one grid step per module; hard keys cut with a crisp chamfer standing proud of a milled metal deck, soft rubber pads in a sunken dark bed; a machined body with generous corners and an angled top edge, on a red base plate and four rubber feet.",
     "grid": 1.025,
-    "gap": 0.09,
     "capCorner": 0.42,
     "capEdge": 0.26,
     "capDraft": 0.05,
+    "keyChamfer": 0.14,
+    "pad": {
+      "$comment": "The pads are the one soft thing on the device: rounder, thicker-edged rubber than any key, set apart in their own dark bed.",
+      "gap": 0.3,
+      "corner": 0.62,
+      "edge": 0.34
+    },
+    "deck": {
+      "$comment": "The milled metal panel every key comes up through, as on a real instrument: keys stand proud of it in their own holes, wide enough apart that each reads as one button. The pads sit lower, in one rubber bed cut out of the deck.",
+      "z": 1.58,
+      "keyGap": 0.26,
+      "clearance": 0.045,
+      "bedMargin": 0.12,
+      "bedDepth": 0.32,
+      "bedCorner": 0.6
+    },
     "key": {
       "$comment": "Detail on every key: a shallow dish in the top and a light window above the name. cm.",
       "dish": 0.03,
@@ -201,7 +217,11 @@
     },
     "frameCorner": 0.9,
     "frameHeight": 1.9,
-    "topFillet": 0.18,
+    "topChamfer": {
+      "$comment": "The top edge is cut at an angle, not rounded: a bright machined facet all round, as far down the wall as the old round so the walls keep their size.",
+      "across": 0.25,
+      "down": 0.18
+    },
     "bottomFillet": 0.05,
     "basePlate": {
       "$comment": "The red plate the body sits on: it shows only along the front, tucked well inside at the sides and back.",

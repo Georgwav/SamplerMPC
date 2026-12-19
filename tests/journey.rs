@@ -1866,14 +1866,23 @@ fn a_new_sequence_becomes_a_variation_with_one_push() {
     // The push turns the new empty sequence into the copy: still two, named by number.
     assert_eq!(player.app.project.sequences.len(), 2);
     assert_eq!(player.app.sequence().name, "Sequence 2");
-    assert!(player.app.page().hint.starts_with("Sequence 2 is now a copy of Sequence 1"));
+    assert!(
+        player
+            .app
+            .page()
+            .hint
+            .starts_with("Sequence 2 is now a copy of Sequence 1")
+    );
     assert_eq!(player.events(), hits, "every hit is copied");
     // SONG lists the two, and nothing that reads as a third.
     player.app.press(Key::Open(Screen::Song));
     let Body::List { rows, at } = player.app.page().body else {
         panic!("SONG is a list")
     };
-    assert_eq!(rows[at].0, "Add Sequence 2 to the song", "it opens on the shown one");
+    assert_eq!(
+        rows[at].0, "Add Sequence 2 to the song",
+        "it opens on the shown one"
+    );
     let named: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
     assert_eq!(
         named[..4],
@@ -1931,7 +1940,13 @@ fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
     assert_eq!(rows[6].0, "Make a new, empty sequence");
     // Making one is worded as such, and SELECT goes to the row that adds it.
     player.app.turn_select(6);
-    assert!(player.app.page().hint.starts_with("Push: Sequence 3, empty"));
+    assert!(
+        player
+            .app
+            .page()
+            .hint
+            .starts_with("Push: Sequence 3, empty")
+    );
     player.app.push_select();
     assert_eq!(player.app.project.sequences.len(), 3);
     assert_eq!(row(&mut player), "Add Sequence 3 to the song");
@@ -1943,7 +1958,11 @@ fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
     assert!(page.note.starts_with("SEQ 3 · "), "{}", page.note);
     player.app.press(Key::Seq);
     let page = player.app.page();
-    assert!(page.note.starts_with("SEQ 1 · ") && page.note_lit, "{}", page.note);
+    assert!(
+        page.note.starts_with("SEQ 1 · ") && page.note_lit,
+        "{}",
+        page.note
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
@@ -2014,7 +2033,11 @@ fn export_takes_the_song_once_it_has_parts_and_says_where_it_went() {
     player.app.push_select();
     let page = player.app.page();
     assert_eq!(page.title, "EXPORT");
-    assert!(page.hint.starts_with("Push SELECT: export"), "{}", page.hint);
+    assert!(
+        page.hint.starts_with("Push SELECT: export"),
+        "{}",
+        page.hint
+    );
     assert_eq!(page.dials[0].value, "Song");
     let Body::Words { big, .. } = page.body else {
         panic!("EXPORT says what it writes")
@@ -2029,7 +2052,10 @@ fn export_takes_the_song_once_it_has_parts_and_says_where_it_went() {
         panic!("EXPORT says what it wrote")
     };
     assert_eq!(big, "Exported");
-    assert!(small.starts_with("Mix.wav, in ") && small.contains("exports"), "{small}");
+    assert!(
+        small.starts_with("Mix.wav, in ") && small.contains("exports"),
+        "{small}"
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 

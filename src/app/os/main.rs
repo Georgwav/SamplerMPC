@@ -21,7 +21,9 @@ impl App {
                 // The Song tab makes it to add: its key is there, named in the hint.
                 if self.os == Some(Tab::Song) {
                     let name = self.sequence().name.clone();
-                    self.say(format!("{name} is made. Tap + {name} to add it to the song"));
+                    self.say(format!(
+                        "{name} is made. Tap + {name} to add it to the song"
+                    ));
                 }
             }
             Spot::RenameSequence => match self.typing() {

@@ -2058,7 +2058,8 @@ impl App {
                 self.project.sequences[index].name
             ),
             SongRow::Part(_) => {
-                "Knobs: repeats, place, sequence. Push: the pads edit it. ERASE + push: out".to_owned()
+                "Knobs: repeats, place, sequence. Push: the pads edit it. ERASE + push: out"
+                    .to_owned()
             }
             SongRow::New => format!("Push: {next}, empty, for the pads to fill"),
             SongRow::Copy => format!("Push: {next}, with every hit of {shown}"),

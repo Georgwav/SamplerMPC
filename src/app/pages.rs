@@ -620,9 +620,10 @@ impl App {
                 "SAMPLE".into(),
                 meter(
                     "Ready",
-                    format!("Records {from}, then you press a pad for it"),
+                    format!("Records {from}. REC GAIN on the back sets the level"),
                 ),
-                "REC or push SELECT to start. REC GAIN on the back sets the level",
+                // Someone with a file in hand presses SAMPLE too: it says where files go.
+                "REC or push SELECT to start. Have a file? Drag it onto the window",
             ),
         }
     }

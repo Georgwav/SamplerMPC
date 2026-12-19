@@ -336,6 +336,14 @@ fn a_bar_of_three_four_has_twelve_steps() {
 fn the_device_samples_itself() {
     let mut player = Player::new("sample");
     player.app.press(Key::Open(Screen::Sample));
+    // Someone with a file who pressed SAMPLE is told where files go.
+    assert!(
+        player
+            .app
+            .page()
+            .hint
+            .contains("Have a file? Drag it onto the window")
+    );
     player.app.set_dial(0, 1.0);
     player.app.push_select();
     player.run(0.3);

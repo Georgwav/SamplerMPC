@@ -20,6 +20,19 @@ const LIFT: Feel = Feel {
     stiffness: 55.0,
     damping: 13.0,
 };
+/// The rubber feet under a kilo of aluminium: stiff, and back at rest within a sixth of a second.
+const FEET: Feel = Feel {
+    stiffness: 2000.0,
+    damping: 54.0,
+};
+/// How far past the table the hand aims as it lowers the device, as a share of the way down,
+/// so it arrives with a little speed and the table stops it.
+const LOWER_PAST: f64 = 0.12;
+/// Turned further from flat than this (radians) it is held up; it comes down as it levels,
+/// so it meets the table lying flat.
+const LEVEL: f64 = 0.6;
+/// How long the hand takes to take up the weight before the device really rises (s).
+const TAKE_UP: f64 = 0.12;
 const FRICTION: f32 = 1.6;
 const MAX_SPIN: f32 = 14.0;
 /// How high it rises in the hand, in metres, and the gap kept under its lowest corner.
@@ -41,6 +54,11 @@ pub struct Hand {
     pub grip: Grip,
     /// 0 on the table, 1 in the hand.
     pub lift: Spring,
+    /// How much of its weight the hand has taken, 0 to 1.
+    taken: f64,
+    /// What the feet give on the table: how far it sinks (m, below zero is down) and how far
+    /// it tips about x and z (radians).
+    feet: [Spring; 3],
 }
 
 impl Default for Hand {
@@ -51,6 +69,8 @@ impl Default for Hand {
             spin: Vec3::ZERO,
             grip: Grip::Rest,
             lift: Spring::default(),
+            taken: 0.0,
+            feet: [Spring::default(); 3],
         }
     }
 }
@@ -95,6 +115,48 @@ impl Hand {
         }
     }
 
+    /// A push on the device where it stands on the table: `speed` straight down (m/s) and
+    /// `tip` as a spin about x and z (rad/s). The feet give and bring it back. In the hand it
+    /// changes nothing.
+    pub fn push(&mut self, speed: f32, tip: Vec3) {
+        if self.grip == Grip::Rest && self.lift.value == 0.0 {
+            self.feet[0].velocity -= f64::from(speed);
+            self.feet[1].velocity += f64::from(tip.x);
+            self.feet[2].velocity += f64::from(tip.z);
+        }
+    }
+
+    /// How it lies right now: turned by the hand, or tipped a hair on its feet.
+    pub fn attitude(&self) -> Quat {
+        self.orientation
+            * Quat::from_rotation_x(self.feet[1].value as f32)
+            * Quat::from_rotation_z(self.feet[2].value as f32)
+    }
+
+    /// Up or down by one small step. Going up, the hand first takes the weight, so it starts
+    /// late and gently. Coming down it is lowered onto the table as it levels, and the table
+    /// stops it: the speed it still has goes into the feet.
+    fn carry(&mut self, step: f64) {
+        let level = 1.0 - (f64::from(self.error().length()) / LEVEL).min(1.0);
+        let lift = &mut self.lift;
+        if self.grip != Grip::Rest {
+            self.taken = (self.taken + step / TAKE_UP).min(1.0);
+            let pull = LIFT.stiffness * self.taken * (1.0 - lift.value);
+            lift.velocity += (pull - LIFT.damping * lift.velocity) * step;
+            lift.value = (lift.value + lift.velocity * step).max(0.0);
+        } else if lift.value > 0.0 {
+            let aim = 1.0 - (1.0 + LOWER_PAST) * level;
+            let pull = LIFT.stiffness * (aim - lift.value);
+            lift.velocity += (pull - LIFT.damping * lift.velocity) * step;
+            lift.value += lift.velocity * step;
+            if lift.value <= 0.0 {
+                self.feet[0].velocity += lift.velocity * f64::from(HEIGHT);
+                *lift = Spring::at(0.0);
+                self.taken = 0.0;
+            }
+        }
+    }
+
     /// The turn still to go, the shortest way round, as axis times angle.
     fn error(&self) -> Vec3 {
         let mut difference = self.aim * self.orientation.inverse();
@@ -129,9 +191,17 @@ impl Hand {
                     * self.orientation)
                     .normalize();
             }
+            self.carry(f64::from(delta));
             left -= f64::from(delta);
         }
-        let lifting = self.lift.step(LIFT, dt, 1e-4);
+        let mut lifting = if self.grip == Grip::Rest {
+            self.lift.value > 0.0
+        } else {
+            self.lift.step(LIFT, 0.0, 1e-4)
+        };
+        for (spring, rest) in self.feet.iter_mut().zip([1e-6, 1e-5, 1e-5]) {
+            lifting |= spring.step(FEET, dt, rest);
+        }
         if self.spin.length() > 1e-3 || (self.grip != Grip::Free && self.error().length() > 1e-4) {
             return true;
         }
@@ -142,7 +212,7 @@ impl Hand {
         lifting
     }
 
-    /// How high its middle stands, for a device this size, so no corner touches the table.
+    /// How high its middle stands, for a device this size, so no corner goes into the table.
     pub fn height(&self, size: Vec3) -> f32 {
         let half = size / 2.0;
         let lowest = (0..8)
@@ -155,7 +225,9 @@ impl Hand {
                 (self.orientation * (half * sign)).y
             })
             .fold(f32::MAX, f32::min);
-        (HEIGHT.max(-lowest - half.y + CLEARANCE)) * self.lift.value as f32
+        let needed = -lowest - half.y;
+        (HEIGHT.max(needed + CLEARANCE) * self.lift.value as f32).max(needed)
+            + self.feet[0].value as f32
     }
 }
 
@@ -194,6 +266,106 @@ mod tests {
         let frames = (0..600).take_while(|_| hand.step(1.0 / 60.0)).count();
         assert!(frames < 600, "still moving");
         assert!(hand.orientation.angle_between(Quat::IDENTITY) < 1e-3);
+    }
+
+    #[test]
+    fn put_down_it_meets_the_table_at_speed_gives_once_and_ends_exactly_flat() {
+        let size = Vec3::new(0.3, 0.03, 0.25);
+        let mut hand = Hand::default();
+        hand.grab();
+        for _ in 0..240 {
+            hand.step(1.0 / 120.0);
+        }
+        assert_eq!(hand.lift.value, 1.0);
+        hand.put_down();
+        let mut heights = Vec::new();
+        while hand.step(1.0 / 120.0) {
+            assert!(hand.lift.value >= 0.0, "the table stops it");
+            heights.push(hand.height(size));
+            assert!(heights.len() < 240, "about a second, as it always took");
+        }
+        let lowest = heights.iter().copied().fold(0.0, f32::min);
+        assert!((-0.001..-0.0001).contains(&lowest), "the feet give: {lowest}");
+        let landed = heights.iter().position(|height| *height <= 0.0).unwrap();
+        let rebound = heights[landed..].iter().copied().fold(0.0, f32::max);
+        assert!(rebound < 0.0001, "it does not bounce: {rebound}");
+        assert_eq!(hand.height(size), 0.0);
+        assert_eq!(hand.attitude(), Quat::IDENTITY);
+    }
+
+    #[test]
+    fn put_down_turned_over_it_levels_before_it_lands_and_no_corner_goes_into_the_table() {
+        let size = Vec3::new(0.3, 0.03, 0.25);
+        let mut hand = Hand::default();
+        hand.grab();
+        hand.turn(Vec3::X, 2.8);
+        for _ in 0..240 {
+            hand.step(1.0 / 120.0);
+        }
+        hand.let_go();
+        hand.put_down();
+        let mut frames = 0;
+        while hand.step(1.0 / 120.0) {
+            frames += 1;
+            let lowest = (0..8)
+                .map(|corner| {
+                    let sign = Vec3::new(
+                        if corner & 1 == 0 { -1.0 } else { 1.0 },
+                        if corner & 2 == 0 { -1.0 } else { 1.0 },
+                        if corner & 4 == 0 { -1.0 } else { 1.0 },
+                    );
+                    hand.height(size) + size.y / 2.0 + (hand.orientation * (size / 2.0 * sign)).y
+                })
+                .fold(f32::MAX, f32::min);
+            assert!(lowest > -0.001, "a corner is {lowest} m into the table");
+            if hand.lift.value == 0.0 {
+                let tilt = hand.orientation.angle_between(Quat::IDENTITY);
+                assert!(tilt < 0.1, "it landed still turned {tilt}");
+            }
+            assert!(frames < 240, "two seconds at most");
+        }
+        assert_eq!(hand.height(size), 0.0);
+        assert_eq!(hand.orientation, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn lifting_starts_late_as_the_weight_is_taken_up() {
+        let mut hand = Hand::default();
+        hand.grab();
+        for _ in 0..6 {
+            hand.step(1.0 / 120.0);
+        }
+        assert!(hand.lift.value > 0.0);
+        assert!(hand.lift.value < 0.02, "{}", hand.lift.value);
+        let frames = (0..600).take_while(|_| hand.step(1.0 / 120.0)).count();
+        assert!(frames < 240, "{frames}");
+        assert_eq!(hand.lift.value, 1.0);
+    }
+
+    #[test]
+    fn a_push_on_the_table_dips_it_a_hair_and_it_comes_back_exactly() {
+        let size = Vec3::new(0.3, 0.03, 0.25);
+        let mut hand = Hand::default();
+        hand.push(0.018, Vec3::new(0.1, 0.0, -0.1));
+        let mut lowest = 0.0f32;
+        let mut tipped = 0.0f32;
+        let frames = (0..240)
+            .take_while(|_| {
+                let moving = hand.step(1.0 / 240.0);
+                lowest = lowest.min(hand.height(size));
+                tipped = tipped.max(hand.attitude().angle_between(Quat::IDENTITY));
+                moving
+            })
+            .count();
+        assert!(frames < 72, "at rest within three tenths of a second: {frames}");
+        assert!((-0.0004..-0.0001).contains(&lowest), "{lowest}");
+        assert!(tipped > 0.0005 && tipped < 0.004, "{tipped}");
+        assert_eq!(hand.height(size), 0.0);
+        assert_eq!(hand.attitude(), Quat::IDENTITY);
+        hand.grab();
+        hand.lift = Spring::at(1.0);
+        hand.push(0.018, Vec3::X);
+        assert_eq!(hand.attitude(), hand.orientation, "in the hand the feet touch nothing");
     }
 
     #[test]

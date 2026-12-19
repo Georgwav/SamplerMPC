@@ -427,7 +427,7 @@ impl App {
         // So opening the next one saves nothing back into the thrown-away folder.
         (self.folder, self.project) = (folder.clone(), project.clone());
         self.open_project(folder, project);
-        // The last beat thrown away leaves a new one with the starter kit, not the same beat.
+        // The last beat thrown away leaves a new, empty one, not the same beat.
         let open = if made {
             "A new, empty beat is open".into()
         } else {
@@ -1318,6 +1318,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("sampler-drop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let wake: super::super::worker::Wake = Arc::new(|| {});
+        crate::app::test_kit::seed(&home);
         let mut app = App::new(&home, None, 48_000, &wake);
         let frames = (0..24_000).map(|n| [(n as f32 * 0.05).sin(); 2]).collect();
         let audio = Arc::new(crate::media::files::Audio {
@@ -1452,6 +1453,7 @@ mod tests {
     fn a_short_hit_gets_no_key() {
         let home = std::env::temp_dir().join(format!("sampler-keyed-{}", std::process::id()));
         let wake: crate::app::worker::Wake = std::sync::Arc::new(|| {});
+        crate::app::test_kit::seed(&home);
         let mut app = crate::app::App::new(&home, None, 48_000, &wake);
         let id = app.pads()[0].layers[0].sound;
         app.analysed(id, None, Some("D major".into()));

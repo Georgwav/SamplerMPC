@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn search_sort_rename_and_remove() {
         let mut app = app();
-        assert!(app.project.sounds.len() > 3, "the starter kit is there");
+        assert!(app.project.sounds.len() > 3, "the test kit is there");
         let press = |app: &mut App, spot: Spot| {
             let hit = find_on(app, Tab::Sounds, |one| *one == spot);
             app.os_press(hit, middle(hit));

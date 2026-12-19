@@ -732,6 +732,7 @@ mod pad_role_tests {
         ));
         let _ = std::fs::remove_dir_all(&home);
         let wake: worker::Wake = std::sync::Arc::new(|| {});
+        crate::app::test_kit::seed(&home);
         App::new(&home, None, 48_000, &wake)
     }
 

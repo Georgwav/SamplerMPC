@@ -656,6 +656,7 @@ mod tests {
             std::thread::current().id()
         ));
         let wake: crate::app::worker::Wake = std::sync::Arc::new(|| {});
+        crate::app::test_kit::seed(&home);
         App::new(&home, None, 48_000, &wake)
     }
 

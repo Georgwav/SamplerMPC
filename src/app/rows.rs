@@ -714,7 +714,7 @@ mod tests {
     use super::*;
     use crate::app::Key;
 
-    /// A fresh project: the starter kit on bank A, pad 1 selected.
+    /// A project with the test kit on bank A, pad 1 selected.
     fn app_with_sound() -> App {
         let home = std::env::temp_dir().join(format!(
             "sampler-rows-{}-{:?}",
@@ -722,6 +722,7 @@ mod tests {
             std::thread::current().id()
         ));
         let wake: crate::app::worker::Wake = std::sync::Arc::new(|| {});
+        crate::app::test_kit::seed(&home);
         App::new(&home, None, 48_000, &wake)
     }
 

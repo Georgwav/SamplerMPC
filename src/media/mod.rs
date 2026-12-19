@@ -2,6 +2,6 @@
 
 pub mod analyse;
 pub mod chop;
+pub mod click;
 pub mod files;
-pub mod kit;
 pub mod tempo;

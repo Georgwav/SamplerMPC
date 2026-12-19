@@ -341,7 +341,7 @@ impl App {
             Spot::Record => self.press(Key::Record),
             Spot::Overdub => self.press(Key::Overdub),
             Spot::Tempo => self.os_from = self.sequence().tempo,
-            // A beat a click, a tenth with SHIFT held.
+            // A BPM a click, 0.1 BPM with SHIFT held.
             Spot::TempoBy(by) => self.step_tempo(by, self.shift),
             Spot::Tap => self.press(Key::Tap),
             Spot::Click => self.press(Key::Click),
@@ -428,6 +428,7 @@ impl App {
             // A click on the BPM that didn't move it lets you type one.
             Spot::Tempo if self.os.is_some() && self.sequence().tempo == self.os_from => {
                 self.start_typing_tempo();
+                self.say("Type a tempo, then Enter. Esc keeps it as it was");
             }
             Spot::Pad(pad) | Spot::Row(pad) => self.release_pad(pad),
             Spot::Key(row) => self.release_pad(KEY_HELD + row),

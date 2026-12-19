@@ -2229,8 +2229,9 @@ impl App {
                 semitones: 0,
                 ..layer
             };
-            let clip = crate::audio::clip::render(&audio.frames, audio.rate, &part, &[], self.rate);
-            self.send(crate::audio::engine::Command::Preview(Arc::new(clip)));
+            let clip =
+                crate::audio::clip::render_once(&audio.frames, audio.rate, &part, &[], self.rate);
+            self.hear(Arc::new(crate::audio::engine::Clip::new(clip)));
         }
     }
 }

@@ -1741,6 +1741,7 @@ fn record_or_overdub_on_steps_goes_home_so_the_pads_play() {
     }
 }
 
+#[test]
 fn save_shows_the_beat_page_with_new_open_and_export() {
     let mut player = Player::new("save-beat");
     player.tap(0);

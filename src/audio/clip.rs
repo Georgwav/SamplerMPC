@@ -14,11 +14,27 @@ const MOST_GAIN: f32 = 8.0;
 
 /// The layer as it sounds at `rate`, effects and their tails included.
 pub fn render(sound: &[Frame], source: u32, layer: &Layer, inserts: &[Effect], rate: u32) -> Clip {
+    let audio = render_once(sound, source, layer, inserts, rate);
+    if audio.is_empty() {
+        return Clip::new(audio);
+    }
+    with_higher(audio, rate)
+}
+
+/// The layer as it sounds at `rate`, without the copies a pad needs to play it higher: for
+/// hearing it once, as it is, which those copies would only make slow.
+pub fn render_once(
+    sound: &[Frame],
+    source: u32,
+    layer: &Layer,
+    inserts: &[Effect],
+    rate: u32,
+) -> Vec<Frame> {
     let end = (layer.end as usize).min(sound.len());
     let start = (layer.start as usize).min(end);
     let mut audio = sound[start..end].to_vec();
     if audio.is_empty() {
-        return Clip::new(audio);
+        return audio;
     }
     if layer.reverse {
         audio.reverse();
@@ -29,7 +45,7 @@ pub fn render(sound: &[Frame], source: u32, layer: &Layer, inserts: &[Effect], r
         Stretch::Vinyl => resample(&audio, turn * layer.speed * (semitones / 12.0).exp2()),
         Stretch::Warp => warp(resample(&audio, turn), rate, layer.speed, semitones),
     };
-    with_higher(finish(audio, layer, inserts, rate), rate)
+    finish(audio, layer, inserts, rate)
 }
 
 /// Longest sound, in seconds, that gets softer copies for playing higher: melodic

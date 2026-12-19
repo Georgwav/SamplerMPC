@@ -111,7 +111,7 @@ impl App {
     }
 
     /// Plays audio as it is, from the start, for at most `HEAR_SECONDS`. Gives back how long.
-    pub(super) fn audition(&mut self, audio: &Audio) -> f32 {
+    pub(super) fn audition(&mut self, audio: &Arc<Audio>) -> f32 {
         let frames = &audio.frames[..audio.frames.len().min(audio.rate as usize * HEAR_SECONDS)];
         // On the device's SOUNDS the knobs set how it is heard, and it goes on a pad that way.
         let (semitones, speed) = self.pending.hear;
@@ -131,8 +131,16 @@ impl App {
                 normalize: false,
                 ..crate::project::model::Layer::whole(SoundId(0), &sound)
             };
-            let clip = crate::audio::clip::render(frames, audio.rate, &layer, &[], self.rate);
-            self.send(Command::Preview(Arc::new(clip)));
+            // Stretching takes a while: it is made away from the screen, which stays quick.
+            self.send(Command::Preview(Arc::new(Clip::new(Vec::new()))));
+            self.preview_ticket += 1;
+            self.worker.send(crate::app::worker::Job::Preview {
+                ticket: self.preview_ticket,
+                audio: Arc::clone(audio),
+                frames: frames.len(),
+                layer,
+                rate: self.rate,
+            });
             return frames.len() as f32 / audio.rate as f32 / speed as f32;
         }
         let Some(&last) = frames.last() else {
@@ -149,7 +157,7 @@ impl App {
                 [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
             })
             .collect();
-        self.send(Command::Preview(Arc::new(Clip::new(clip))));
+        self.hear(Arc::new(Clip::new(clip)));
         frames.len() as f32 / audio.rate as f32
     }
 
@@ -160,7 +168,7 @@ impl App {
     /// Stops a sound being heard.
     fn stop_hearing(&mut self) {
         self.browse.heard = None;
-        self.send(Command::Preview(Arc::new(Clip::new(Vec::new()))));
+        self.hear(Arc::new(Clip::new(Vec::new())));
     }
 
     /// How far through the sound being heard it is, while it is.
@@ -404,6 +412,39 @@ mod tests {
     use super::super::tests::{app, find_on, middle};
     use super::*;
     use crate::app::TextKey;
+
+    #[test]
+    fn a_tuned_sound_is_heard_without_holding_up_the_screen() {
+        let mut app = app();
+        app.screen = crate::app::Screen::Sounds;
+        app.pending.hear = (7, 1.5);
+        let wave = |at: usize| [(at as f32 * 0.03).sin() * 0.5; 2];
+        let audio = Arc::new(Audio {
+            frames: (0..44_100 * 20).map(wave).collect(),
+            rate: 44_100,
+        });
+        let start = std::time::Instant::now();
+        let plays = app.audition(&audio);
+        // Stretching 20 seconds takes far longer than this: it happens on the worker.
+        assert!(start.elapsed() < std::time::Duration::from_millis(150));
+        assert!((plays - 20.0 / 1.5).abs() < 0.01);
+        app.audition(&audio);
+        let newest = app.preview_ticket;
+        let mut made = Vec::new();
+        let latest = |made: &Vec<(u64, usize)>| made.last().map(|one| one.0) == Some(newest);
+        while start.elapsed() < std::time::Duration::from_secs(60) && !latest(&made) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            while let Some(done) = app.worker.next() {
+                if let crate::app::worker::Done::Preview(ticket, clip) = done {
+                    made.push((ticket, clip.0.len()));
+                }
+            }
+        }
+        // The newer one is made, about as long as it plays; the app plays only that one.
+        assert!(latest(&made), "{made:?}");
+        let seconds = made[made.len() - 1].1 as f32 / app.rate as f32;
+        assert!((seconds - plays).abs() < 0.1, "{seconds} {plays}");
+    }
 
     #[test]
     fn sounds_sorts_into_folders_and_a_click_chooses() {

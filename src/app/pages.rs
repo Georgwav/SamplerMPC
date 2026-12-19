@@ -2067,6 +2067,10 @@ impl App {
                 (format!("Add {} to the song", one.name), note)
             })
             .collect();
+        // The part the song is playing says so, as it plays.
+        let playing = (self.song && self.playing())
+            .then(|| crate::project::pattern::song_part(&self.project, self.rate, self.position()))
+            .flatten();
         rows.extend(self.project.song.iter().enumerate().map(|(at, step)| {
             let name = self
                 .sequence_place(step.sequence)
@@ -2075,7 +2079,11 @@ impl App {
                 });
             (
                 format!("Part {}: {name}", at + 1),
-                format!("{}x", step.repeats),
+                if playing == Some(at) {
+                    format!("{}x, playing", step.repeats)
+                } else {
+                    format!("{}x", step.repeats)
+                },
             )
         }));
         rows.push(("Make a new, empty sequence".into(), String::new()));

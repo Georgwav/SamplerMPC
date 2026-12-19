@@ -411,6 +411,9 @@ pub struct App {
     /// A new empty sequence just made with SHIFT + NEXT SEQ: for a moment, a push on SELECT
     /// makes it a copy of the one it came after instead.
     copy_offer: Option<CopyOffer>,
+    /// ERASE is down: whether a pad was pressed while it was. Then letting it go ends erasing,
+    /// as an MPC's held ERASE does; a press and let go alone keeps it on until pressed again.
+    erase_key: Option<bool>,
     /// When NEXT SEQ last changed the sequence: its number on the screen lights up a moment.
     sequence_flash: Option<Instant>,
     /// When SELECT was last turned: STEPS follows the playing bar only once it is left alone.
@@ -655,6 +658,7 @@ impl App {
             beats_ask: None,
             beat_from: Screen::Home,
             copy_offer: None,
+            erase_key: None,
             sequence_flash: None,
             select_turned: None,
             last_edit: None,
@@ -1688,6 +1692,11 @@ impl App {
     /// answer the pad lights and the banner give.
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
         self.spend_shift();
+        if self.erase
+            && let Some(used) = &mut self.erase_key
+        {
+            *used = true;
+        }
         let index = self.bank * PADS_PER_BANK + pad;
         self.changed = true;
         match self.pad_role() {
@@ -2280,6 +2289,18 @@ impl App {
 
     // ---------- keys ----------
 
+    /// A device key let go. Only ERASE cares: held while pads were pressed, it was a hold, and
+    /// letting go ends it.
+    pub fn let_go(&mut self, key: Key) {
+        if key != Key::Erase {
+            return;
+        }
+        if self.erase_key.take() == Some(true) && self.erase {
+            self.changed = true;
+            self.mode_off(placing::Takes::Erase);
+        }
+    }
+
     pub fn press(&mut self, key: Key) {
         self.changed = true;
         self.spend_shift();
@@ -2616,6 +2637,7 @@ impl App {
                 } else {
                     let off = self.take_pads(placing::Takes::Erase);
                     (self.erase, self.clearing) = (true, clear);
+                    self.erase_key = Some(false);
                     let words = if clear {
                         "CLEAR PAD: press a pad to take its sound off"
                     } else if self.screen == Screen::Steps {
@@ -2628,9 +2650,11 @@ impl App {
                     self.say(format!("{words}{off}"));
                 }
             }
-            // On SAMPLE, REC records a sample, as a push of SELECT does. SHIFT + REC: a sequence.
+            // On SAMPLE, REC records a sample, as a push of SELECT does.
             (Key::Record, false) if self.screen == Screen::Sample => self.toggle_take(),
-            (Key::Record, _) => self.live_from_steps(Self::press_record),
+            // SHIFT + RECORD, printed COUNT-IN: a bar of clicks before RECORD records, or not.
+            (Key::Record, true) => self.toggle_count_in(),
+            (Key::Record, false) => self.live_from_steps(Self::press_record),
             (Key::Overdub, _) => self.live_from_steps(Self::press_overdub),
             (Key::Stop, _) => self.stop(),
             (Key::Play, true) => self.preview(),
@@ -4177,6 +4201,35 @@ mod swarm_tests {
             ("Tempo", "110")
         );
         assert_eq!(popup.knob, 0, "the first knob's colour");
+    }
+
+    #[test]
+    fn erase_held_while_pads_are_pressed_ends_when_let_go_and_a_tap_keeps_it_on() {
+        let mut app = app();
+        app.press(Key::Erase);
+        app.let_go(Key::Erase);
+        assert!(app.erase, "pressed and let go alone: it stays on");
+        app.press(Key::Erase);
+        assert!(!app.erase, "pressed again: off");
+        app.press(Key::Erase);
+        app.press_pad(0, 100);
+        app.release_pad(0);
+        assert!(app.erase, "still held");
+        app.let_go(Key::Erase);
+        assert!(!app.erase, "held while a pad was pressed: let go, it ends");
+    }
+
+    #[test]
+    fn shift_record_turns_the_count_in_on_and_off() {
+        let mut app = app();
+        let was = app.count_first;
+        app.press(Key::Shift);
+        app.press(Key::Record);
+        assert_eq!(app.count_first, !was);
+        assert_eq!(app.recording, Recording::Off, "it doesn't record");
+        app.press(Key::Shift);
+        app.press(Key::Record);
+        assert_eq!(app.count_first, was);
     }
 
     #[test]

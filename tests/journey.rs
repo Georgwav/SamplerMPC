@@ -2276,3 +2276,35 @@ fn steps_follow_the_playing_bar_until_select_is_turned() {
     player.app.press(Key::Stop);
     std::fs::remove_dir_all(&player.home).unwrap();
 }
+
+#[test]
+fn the_song_page_names_the_part_that_plays() {
+    let mut player = Player::new("song-playing");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    player.app.press(Key::Open(Screen::Song));
+    // Sequence 1, then Sequence 2: the rows on top add them at the end.
+    player.app.turn_select(-50);
+    player.app.push_select();
+    player.app.turn_select(1);
+    player.app.push_select();
+    player.app.press(Key::Play);
+    let playing = |player: &mut Player| {
+        let Body::List { rows, .. } = player.app.page().body else {
+            panic!("SONG is a list");
+        };
+        rows.iter()
+            .find(|(_, note)| note.ends_with("playing"))
+            .map(|(name, _)| name.clone())
+    };
+    player.run(0.2);
+    assert_eq!(playing(&mut player).as_deref(), Some("Part 1: Sequence 1"));
+    // A bar at 120 BPM is 2 s; then the second part plays.
+    player.until(|player| {
+        player.run(0.05);
+        playing(player).as_deref() == Some("Part 2: Sequence 2")
+    });
+    player.app.press(Key::Stop);
+    assert_eq!(playing(&mut player), None);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}

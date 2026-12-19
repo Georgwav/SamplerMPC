@@ -1255,7 +1255,7 @@ knob("select", 17, 10, 5, "SELECT · PUSH", small=True, push=True)
 # How recording works sits right above RECORD: knob moves, and the timing hits snap to.
 key("auto", 17, 15, 2.5, 2, "KNOB REC", light=True, second="CLEAR")
 key("tc", 19.5, 15, 2.5, 2, "SNAP", light=True, second="SWING")
-key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True)
+key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True, second="COUNT-IN")
 key("overdub", 19.5, 17, 2.5, 2.5, "OVERDUB", light=True, glyph=dub_glyph)
 key("stop", 17, 19.5, 2.5, 2.5, "STOP", glyph=stop_glyph)
 key("play", 19.5, 19.5, 2.5, 2.5, "PLAY", light=True, glyph=play_glyph, second="PREVIEW")

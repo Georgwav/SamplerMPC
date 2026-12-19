@@ -256,10 +256,10 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
             Key::Erase => {
-                "ERASE: hold a pad while it plays, its hits go as they pass; stopped, a press wipes them. SHIFT: clear the pad itself"
+                "ERASE: hold a pad while it plays, its hits go as they pass; stopped, a press wipes them. Held down, it ends when you let go. SHIFT: clear the pad itself"
             }
             Key::Record => {
-                "RECORD: records one pass, from the first pad you play (or after a count-in)"
+                "RECORD: records one pass, from the first pad you play. SHIFT + RECORD: count-in on or off"
             }
             Key::Overdub => {
                 "OVERDUB: adds to what is there, every time round, until you press it again"
@@ -267,7 +267,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Stop => "STOP: stops. Press twice to silence everything",
             Key::Play => "PLAY: plays the sequence. SHIFT: hear the selected sound",
             Key::Shift => {
-                "SHIFT: hold it to see what is on each pad; press it, then a key, for that key's orange name"
+                "SHIFT: hold it to see what is on each pad; press it, then a key, for the small name under that key's own"
             }
             Key::Back => "Back",
             Key::Fx => "FX PADS: the pads sweep the filter and echo while you hold them",

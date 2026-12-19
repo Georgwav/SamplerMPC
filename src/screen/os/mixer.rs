@@ -203,7 +203,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         ty += step;
     }
     ty += 10.0;
-    ui.caption("MASTER FX (SHIFT + MIX)", rx, ty + 12.0, side);
+    ui.caption("MASTER FX", rx, ty + 12.0, side);
     ty += 22.0;
     for (index, knob) in view.master.iter().enumerate() {
         // A knob that plays back recorded moves says so, with a key to clear them.

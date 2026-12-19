@@ -481,7 +481,7 @@ impl App {
                 snap_onto(&mut track.events, snap, ticks, |_| true);
             }
         });
-        self.say("Every pad's hits are on the grid. UNDO takes it back");
+        self.say("Every pad's hits are on the grid. Undo takes it back");
     }
 
     pub(in crate::app) fn grid_tool(&mut self, tool: GridTool) {

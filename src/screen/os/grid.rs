@@ -180,18 +180,14 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
                 if pad.used { color } else { ui.inks.line },
             );
             let label = format!(
-                "{:02} {}",
-                index + 1,
+                "{} {}",
+                crate::app::App::label_of(view.bank * crate::project::model::PADS_PER_BANK + index),
                 if pad.used { pad.name.as_str() } else { "" }
             );
             ui.text(&label, x + 18.0, base, size, ink, 0.0, names - 48.0);
             // A muted pad says so where its play mark goes.
-            // A muted pad says so where its play mark goes; otherwise the key that plays it.
             if pad.mute && !over {
                 ui.text("M", x + names - 22.0, base, size * 0.9, ink, 0.5, 14.0);
-            } else if !over && let Some((_, key)) = crate::keys::PADS.get(index) {
-                let dim = if chosen { ink } else { ui.inks.dim };
-                ui.text(key, x + names - 22.0, base, size * 0.9, dim, 0.5, 14.0);
             }
             ui.hit(name_rect, Spot::Row(index));
             (false, ink)

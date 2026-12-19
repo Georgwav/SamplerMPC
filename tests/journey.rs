@@ -836,12 +836,182 @@ fn erase_copy_and_clear_act_on_what_the_pads_show() {
     player.app.press_pad(4, 100);
     assert_eq!(player.app.selection.pad, 20);
     assert_eq!(player.app.page().title, "Kick");
-    // SHIFT tapped, then ERASE: CLEAR PAD, for one pad.
+    // SHIFT tapped, then ERASE: CLEAR PAD, for one pad, pressed twice.
     player.app.press(Key::Shift);
     player.app.press(Key::Erase);
     player.app.press_pad(4, 100);
+    assert!(player.app.os_view().pads[4].used, "one press only asks");
+    player.app.press_pad(4, 100);
     assert!(!player.app.os_view().pads[4].used);
     assert!(player.app.page().banner.is_none());
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// SHIFT at HOME shows what is on every pad, laid out as the pads are, without getting in
+/// the way of SHIFT + a key.
+#[test]
+fn holding_shift_shows_what_is_on_each_pad() {
+    let mut player = Player::new("padmap");
+    let hint = player.app.page().hint;
+    assert!(
+        hint.contains("Hold SHIFT") && samplermpc::screen::fits_hint(&hint),
+        "{hint}"
+    );
+    player.app.set_shift(true);
+    let page = player.app.page();
+    assert_eq!(page.title, "BANK A");
+    let Body::Pads { names, at } = page.body else {
+        panic!("SHIFT shows the pads, not {:?}", page.body);
+    };
+    let touch = player.app.os_view();
+    let shown: Vec<_> = touch.pads.iter().map(|pad| pad.name.clone()).collect();
+    assert_eq!(names, shown, "pad 1 first, named as the pads are");
+    assert_eq!(at, Some(0));
+    // A pad pressed while SHIFT is held plays and is marked.
+    player.tap(2);
+    assert!(matches!(
+        player.app.page().body,
+        Body::Pads { at: Some(2), .. }
+    ));
+    player.app.set_shift(false);
+    let page = player.app.page();
+    assert!(!matches!(page.body, Body::Pads { .. }));
+    assert!(!page.hint.contains("SHIFT"), "said once: {}", page.hint);
+    // An empty pad says so.
+    player.app.press(Key::Bank);
+    player.app.set_shift(true);
+    let Body::Pads { names, .. } = player.app.page().body else {
+        panic!("the empty bank is mapped too");
+    };
+    assert!(names.iter().all(String::is_empty));
+    player.app.set_shift(false);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Bank);
+    // SHIFT tapped shows the map, and SHIFT + a key still does its own job.
+    player.app.press(Key::Shift);
+    assert!(matches!(player.app.page().body, Body::Pads { .. }));
+    player.app.press(Key::Open(Screen::Song));
+    assert!(
+        player.app.page().hint.contains("saved"),
+        "SHIFT + SONG saves"
+    );
+    assert!(!matches!(player.app.page().body, Body::Pads { .. }));
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// On SOUNDS a press on a pad in use puts the sound turned to there, and UNDO says what came
+/// back. Layering is a push with SHIFT, said in full.
+#[test]
+fn sounds_put_on_a_used_pad_and_undo_brings_the_old_one_back() {
+    let mut player = Player::new("replace");
+    let names: Vec<_> = player
+        .app
+        .os_view()
+        .pads
+        .iter()
+        .map(|pad| pad.name.clone())
+        .collect();
+    player.app.press(Key::Open(Screen::Sounds));
+    player.app.turn_select(1);
+    let Body::List { rows, at } = player.app.page().body else {
+        panic!("SOUNDS lists the sounds");
+    };
+    let chosen = rows[at].0.clone();
+    let hint = player.app.page().hint;
+    assert!(
+        hint.contains("SHIFT + push: add it as a layer of A01"),
+        "{hint}"
+    );
+    assert!(samplermpc::screen::fits_hint(&hint), "said whole: {hint}");
+    let pad = (0..16)
+        .find(|pad| names[*pad] != chosen && !names[*pad].is_empty())
+        .unwrap();
+    let was = names[pad].clone();
+    player.app.press_pad(pad, 100);
+    assert_eq!(player.app.os_view().pads[pad].name, chosen);
+    let said = player.app.page().hint;
+    assert!(said.contains(&format!("replaced {was}")), "{said}");
+    assert!(said.contains(&format!("UNDO brings {was} back")), "{said}");
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.os_view().pads[pad].name, was);
+    let said = player.app.page().hint;
+    assert!(said.contains(&format!("{was} is back")), "{said}");
+    // The pad that plays only that sound just plays it.
+    player.app.press_pad(pad, 100);
+    player.app.press_pad(pad, 100);
+    assert_eq!(player.app.os_view().pads[pad].name, chosen);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// ERASE + a pad wipes its hits and says which; ERASE + SHIFT + a pad takes its sound off
+/// only when the same pad is pressed again.
+#[test]
+fn erase_says_what_it_wiped_and_a_sound_needs_a_second_press() {
+    let mut player = Player::new("erase");
+    player.app.select(1);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 100);
+    player.app.press_pad(8, 100);
+    player.app.press(Key::Back);
+    let snare = player.app.os_view().pads[1].name.clone();
+    player.app.press(Key::Erase);
+    player.app.press_pad(1, 100);
+    let said = player.app.page().hint;
+    assert!(
+        said.contains(&format!("Erased {snare}'s 2 hits on A02")),
+        "{said}"
+    );
+    assert!(player.app.os_view().pads[1].used, "the sound stays");
+    // SHIFT + pad asks first, naming the sound and the pad.
+    player.app.set_shift(true);
+    player.app.press_pad(1, 100);
+    player.app.set_shift(false);
+    assert!(player.app.os_view().pads[1].used);
+    let said = player.app.page().hint;
+    assert_eq!(said, format!("Press again to remove {snare} from pad A02"));
+    let (_, leave) = player.app.page().banner.expect("the screen asks");
+    assert!(leave.contains("A02 again"), "{leave}");
+    player.app.press_pad(1, 100);
+    assert!(
+        !player.app.os_view().pads[1].used,
+        "the second press takes it"
+    );
+    // A press on another pad, or a key between, never takes a sound.
+    player.app.press(Key::Shift);
+    player.app.press_pad(2, 100);
+    player.app.press_pad(3, 100);
+    assert!(player.app.os_view().pads[2].used && player.app.os_view().pads[3].used);
+    player.app.press(Key::Undo);
+    player.app.press_pad(3, 100);
+    assert!(player.app.os_view().pads[3].used);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// A muted pad lights dimmer than one that plays, in MUTE and after; a soloed pad lights
+/// bright, so MUTE and SOLO never look alike.
+#[test]
+fn a_muted_pad_lights_dimmer_than_a_playing_one() {
+    let mut player = Player::new("mutelight");
+    player.app.press(Key::Mute);
+    player.app.press_pad(2, 100);
+    let (muted, playing) = (player.app.pad_light(2), player.app.pad_light(3));
+    assert!(muted.1 < playing.1, "{muted:?} {playing:?}");
+    assert_eq!(light(&player.app, "led-mute"), 1.0, "MUTE lights steady");
+    player.app.press(Key::Mute);
+    player.app.select(2);
+    let (muted, playing) = (player.app.pad_light(2), player.app.pad_light(3));
+    assert!(
+        muted.1 < playing.1,
+        "selected and muted, still dimmer: {muted:?} {playing:?}"
+    );
+    player.app.press(Key::Shift);
+    player.app.press(Key::Mute);
+    player.app.press_pad(5, 100);
+    let soloed = player.app.pad_light(5);
+    assert!(
+        soloed.1 > playing.1 && soloed.1 > muted.1 * 3.0,
+        "{soloed:?}"
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 

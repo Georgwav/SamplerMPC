@@ -204,6 +204,12 @@ pub(crate) fn note(scale: usize, root: usize, step: isize) -> i8 {
 /// pads below it go down and the pads above it go up.
 pub(crate) const MIDDLE_PAD: usize = 8;
 
+/// How long a pad pressed once to take its sound off waits for the second press.
+const CLEAR_WAIT: Duration = Duration::from_secs(4);
+
+/// How bright a muted pad lights: a faint blue, dimmer than any pad that plays.
+const MUTED: f32 = 0.12;
+
 /// A note's name, with the sound as recorded as C3.
 pub(crate) fn note_name(tune: i8) -> String {
     let tune = i32::from(tune);
@@ -395,10 +401,14 @@ pub struct App {
     shift: bool,
     /// Held on the keyboard, so it stays on until it is let go.
     shift_held: bool,
+    /// The map of the pads SHIFT shows at HOME has been seen, so the hint stops pointing at it.
+    pad_map_seen: bool,
     mute: bool,
     erase: bool,
     /// SHIFT + ERASE, CLEAR PAD: with `erase`, the pad pressed loses its sound, not its hits.
     clearing: bool,
+    /// A pad pressed once to take its sound off, and when: a second press on it, soon, does.
+    clear_asked: Option<(usize, Instant)>,
     levels: bool,
     /// What the 16 levels change.
     levels_of: LevelsOf,
@@ -596,9 +606,11 @@ impl App {
             row: 0,
             shift: false,
             shift_held: false,
+            pad_map_seen: false,
             mute: false,
             erase: false,
             clearing: false,
+            clear_asked: None,
             levels: false,
             levels_of: LevelsOf::default(),
             help: None,
@@ -996,6 +1008,19 @@ impl App {
         if let Some(pad) = (self.pads().iter().zip(&old_pads)).position(|(new, old)| new != old) {
             self.select(pad);
             place = format!(" on pad {}", self.pad_name());
+            // A sound that comes back onto its pad is named, so you hear what you got back.
+            let sound = |pads: &[Pad]| {
+                let layer = pads.get(pad)?.layers.first()?;
+                self.project
+                    .sounds
+                    .get(&layer.sound)
+                    .map(|one| one.name.clone())
+            };
+            if let Some(back) =
+                sound(self.pads()).filter(|now| Some(now) != sound(&old_pads).as_ref())
+            {
+                place = format!(". {back} is back on {}", self.pad_name());
+            }
         }
         self.sync();
         self.clamp_row();
@@ -1525,18 +1550,18 @@ impl App {
     pub fn press_pad(&mut self, pad: usize, velocity: u8) {
         let index = self.bank * PADS_PER_BANK + pad;
         self.changed = true;
-        let empty = self
-            .pads()
-            .get(index)
-            .is_some_and(|pad| pad.layers.is_empty());
         match self.pad_role() {
             PadRole::Place => {
                 if let Some(placing) = self.placing.take() {
                     self.put(placing, index);
                 }
             }
-            PadRole::Put(id) if empty => self.put(placing::Placing::Sound(id), index),
-            PadRole::Bring(at) if empty => self.bring_in_to(at, index),
+            // SOUNDS: the pad pressed takes the sound turned to, in place of what was there.
+            // The pad that plays only that sound already just plays.
+            PadRole::Put(id) if !self.plays_only(index, id) => {
+                self.put(placing::Placing::Sound(id), index);
+            }
+            PadRole::Bring(at) => self.bring_in_to(at, index),
             PadRole::Part => self.hear_part_pad(pad),
             PadRole::Copy { from } => self.copy_to(from, index),
             PadRole::Solo => {
@@ -1548,7 +1573,7 @@ impl App {
                 self.select(index);
                 self.edit_pad("mute", |pad| pad.mute = !pad.mute);
             }
-            PadRole::Clear => self.clear_pad(index),
+            PadRole::Clear => self.clear_or_ask(index),
             PadRole::EraseStep => self.erase_step(pad),
             PadRole::Erase => self.erase_pad(index),
             PadRole::Fx => self.hold_xy(pad),
@@ -1569,14 +1594,19 @@ impl App {
                 };
                 self.say(format!("{what} now play {}", self.name()));
             }
-            PadRole::Notes(_)
-            | PadRole::Levels
-            | PadRole::Put(_)
-            | PadRole::Bring(_)
-            | PadRole::Play => self.play_pad(pad, index, velocity),
+            PadRole::Notes(_) | PadRole::Levels | PadRole::Put(_) | PadRole::Play => {
+                self.play_pad(pad, index, velocity);
+            }
         }
         // A tapped SHIFT works once, as it does with the keys.
         self.shift &= self.shift_held;
+    }
+
+    /// Pad `index` plays sound `id` and nothing else.
+    fn plays_only(&self, index: usize, id: SoundId) -> bool {
+        self.pads()
+            .get(index)
+            .is_some_and(|pad| pad.layers.len() == 1 && pad.layers[0].sound == id)
     }
 
     fn play_pad(&mut self, pad: usize, index: usize, velocity: u8) {
@@ -1792,13 +1822,28 @@ impl App {
             self.say(format!("{} has no hits to erase", Self::label_of(index)));
             return;
         }
+        let hits: usize = (self.sequence().tracks.iter())
+            .map(|track| {
+                let on_pad = |event: &&Event| usize::from(event.pad) == index;
+                track.events.iter().filter(on_pad).count()
+            })
+            .sum();
         self.edit_sequence("erase", |sequence| {
             for track in &mut sequence.tracks {
                 track.events.retain(|event| usize::from(event.pad) != index);
             }
         });
+        let whose = self
+            .sound_on(index)
+            .map(|name| format!("{name}'s "))
+            .unwrap_or_default();
+        let hits = if hits == 1 {
+            "1 hit".to_owned()
+        } else {
+            format!("{hits} hits")
+        };
         self.say(format!(
-            "{}'s hits are gone from this sequence. UNDO brings them back",
+            "Erased {whose}{hits} on {}. UNDO brings them back",
             Self::label_of(index)
         ));
     }
@@ -1819,6 +1864,34 @@ impl App {
             "{name} is off {}. Its hits stay. UNDO brings it back",
             Self::label_of(index)
         ));
+    }
+
+    /// CLEAR PAD or ERASE + SHIFT, then a pad: a sound never comes off in one press. The first
+    /// asks, a second press on the same pad soon after takes it off.
+    fn clear_or_ask(&mut self, index: usize) {
+        if self.clear_asked() == Some(index) {
+            self.clear_asked = None;
+            self.clear_pad(index);
+            return;
+        }
+        self.select(index);
+        let Some(name) = self.sound_on(index) else {
+            self.clear_asked = None;
+            self.say(format!("{} is empty already", Self::label_of(index)));
+            return;
+        };
+        self.clear_asked = Some((index, Instant::now()));
+        self.say(format!(
+            "Press again to remove {name} from pad {}",
+            Self::label_of(index)
+        ));
+    }
+
+    /// The pad pressed once to take its sound off, while it waits for the second press.
+    pub(crate) fn clear_asked(&self) -> Option<usize> {
+        self.clear_asked
+            .filter(|(_, when)| self.erase && when.elapsed() < CLEAR_WAIT)
+            .map(|(pad, _)| pad)
     }
 
     /// ERASE on STEPS, then a step pad: that step's hit goes, as the pads show it.
@@ -1922,9 +1995,11 @@ impl App {
 
     pub fn press(&mut self, key: Key) {
         self.changed = true;
-        // A knob's big value belongs to the page and pads it was turned on: a key closes it.
+        // A knob's big value belongs to the page and pads it was turned on, and a key between
+        // two presses on a pad to clear means the second is not coming: a key ends both.
         if key != Key::Shift {
             self.popup = None;
+            self.clear_asked = None;
         }
         match (key, self.shift) {
             (Key::Shift, _) => self.shift = !self.shift,
@@ -2823,11 +2898,14 @@ impl App {
             ),
             ("led-levels", on(self.levels)),
             ("led-notes", on(self.scale.is_some())),
-            // With pads soloed but SOLO left, MUTE stays half lit: it says why the rest is quiet.
+            // MUTE lights steady, SOLO blinks it, so the two never read the same. With pads
+            // soloed but SOLO left, MUTE stays half lit: it says why the rest is quiet.
             (
                 "led-mute",
-                if self.mute || self.soloing {
+                if self.mute {
                     1.0
+                } else if self.soloing {
+                    on(blink())
                 } else if self.solo.is_empty() {
                     0.0
                 } else {
@@ -2965,14 +3043,19 @@ impl App {
             }
             // The pads with hits in this sequence, the ones a press would clear.
             PadRole::Erase => return (0, if self.has_hits(index) { 0.6 } else { 0.0 }),
-            // The pads with a sound, the ones a press would take it off.
+            // The pads with a sound, the ones a press would take it off; the one asked blinks.
+            PadRole::Clear if self.clear_asked() == Some(index) => {
+                return (0, if blink() { 1.0 } else { 0.2 });
+            }
             PadRole::Clear => return (0, if empty { 0.0 } else { 0.6 }),
-            PadRole::Mute if found.mute => return (2, 0.6),
+            // MUTE: the pads that play stay lit; a muted one goes down to a faint blue.
+            PadRole::Mute if found.mute => return (2, MUTED),
             _ => {}
         }
         let level = match (empty, found.mute, selected) {
-            // A muted pad keeps a faint blue, so it never looks empty.
-            (false, true, _) => return (2, if selected { 0.4 } else { 0.15 }),
+            // A muted pad keeps a faint blue, dimmer than any pad that plays, so it reads as
+            // quiet yet never looks empty.
+            (false, true, _) => return (2, if selected { 0.25 } else { MUTED }),
             (true, _, false) => 0.0,
             (true, _, true) => 0.3,
             (false, _, false) => 0.35,
@@ -3216,7 +3299,12 @@ mod light_tests {
             "MUTE lights blue"
         );
         app.press_pad(2, 100);
-        assert_eq!(app.pad_light(2), (2, 0.6), "muted, in MUTE");
+        assert_eq!(
+            app.pad_light(2),
+            (2, MUTED),
+            "muted, in MUTE: dimmer than the rest"
+        );
+        assert!(app.pad_light(3).1 > MUTED);
         app.press(Key::Mute);
         let (color, level) = app.pad_light(2);
         assert_eq!(color, 2);
@@ -3496,9 +3584,9 @@ mod undo_tests {
         app.select(2);
         app.edit_pad("mute", |pad| pad.mute = true);
         app.undo(true);
-        assert_eq!(app.page().hint, "Undone: mute on pad A3");
+        assert_eq!(app.page().hint, "Undone: mute on pad A03");
         app.undo(false);
-        assert_eq!(app.page().hint, "Redone: mute on pad A3");
+        assert_eq!(app.page().hint, "Redone: mute on pad A03");
         // A change in another sequence brings it into view, and says so.
         app.new_sequence(false);
         app.selection.sequence = 0;

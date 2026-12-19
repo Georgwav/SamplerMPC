@@ -264,7 +264,9 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Stop => "STOP: stops. Press twice to silence everything",
             Key::Play => "PLAY: plays the sequence. SHIFT: hear the selected sound",
-            Key::Shift => "SHIFT: press it, then a key, for that key's orange name",
+            Key::Shift => {
+                "SHIFT: hold it to see what is on each pad; press it, then a key, for that key's orange name"
+            }
             Key::Back => "Back",
             Key::Fx => "FX PADS: the pads sweep the filter and echo while you hold them",
             Key::Auto => "KNOB REC: records your knob moves too. SHIFT: clear them",

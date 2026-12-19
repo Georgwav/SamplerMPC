@@ -41,11 +41,14 @@ fn sense_says_it_needs_hits() {
     app.set_dial(1, 0.3);
     assert!(app.page().popup.is_none());
     let hint = app.page().hint;
-    assert!(hint.contains("Parts = Hits"), "{hint}");
+    assert!(hint.contains("Slices = Hits"), "{hint}");
     // At the hits it is a live knob again.
     app.parts = 0;
     app.set_dial(1, 0.3);
-    assert_eq!(popped(&mut app), ("Sense".to_owned(), "30%".to_owned()));
+    assert_eq!(
+        popped(&mut app),
+        ("Sensitivity".to_owned(), "30%".to_owned())
+    );
 }
 
 #[test]

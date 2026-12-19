@@ -11,8 +11,8 @@ use super::{App, Recording, Screen, fresh};
 use crate::audio::engine::{Command, Frame};
 use crate::audio::input::Input;
 use crate::project::model::{
-    Layer, Length, MAX_LAYERS, Origin, PADS, PADS_PER_BANK, Pad, PadMode, Part, Project, Selection,
-    Sound, SoundId,
+    Layer, LayerPick, Length, MAX_LAYERS, Origin, PADS, PADS_PER_BANK, Pad, PadMode, Part, Project,
+    Selection, Sound, SoundId,
 };
 use crate::project::{import, store};
 use crate::split::{self, News, Split};
@@ -61,6 +61,12 @@ pub(super) struct Pending {
     pub hear: (i8, f64),
     /// The input, heard while SAMPLE shows and nothing records, so its meter moves.
     monitor: Option<Monitor>,
+    /// A used pad pressed once while parts wait: pressed again, it takes them.
+    pub replace_at: Option<usize>,
+    /// The pad a sound was just put on, played as soon as its audio is ready, and since when.
+    pub audition: Option<(usize, Instant)>,
+    /// SHIFT + push on SOUNDS just layered this sound: the pads play, until SELECT turns.
+    pub layered: Option<SoundId>,
 }
 
 impl Default for Pending {
@@ -71,6 +77,9 @@ impl Default for Pending {
             chop_way: None,
             hear: (0, 1.0),
             monitor: None,
+            replace_at: None,
+            audition: None,
+            layered: None,
         }
     }
 }
@@ -135,7 +144,7 @@ impl App {
         };
         match to {
             Goes::Sounds => {
-                self.keep_sound(&added);
+                self.arrived.push(added);
                 self.added_one_of_many();
             }
             Goes::Pad | Goes::Take | Goes::Edit => {
@@ -161,6 +170,10 @@ impl App {
             undo: self.past.len(),
         });
         self.start_placing(Placing::Sound(id));
+        // The pads show a bank with an empty pad to blink, if the one shown has none.
+        if let Some(empty) = self.first_empty_pad() {
+            self.bank = empty / PADS_PER_BANK;
+        }
         let name = self.project.sounds[&id].name.clone();
         self.say(if take {
             format!("{name}: press a pad to keep it. < throws it away")
@@ -175,16 +188,57 @@ impl App {
         matches!(placing, Placing::Sound(id) if *id == fresh.id).then_some(fresh)
     }
 
-    /// The banner's second line while a sound waits for its pad.
-    pub(super) fn placing_leave(&self) -> &'static str {
+    /// The banner's second line while a sound waits for its pad: which pads blink, and the
+    /// device keys that leave. (BACK on the computer leaves too.)
+    pub(super) fn placing_leave(&self) -> String {
+        let pads = self.pads();
+        let letter = char::from(b'A' + self.bank as u8);
+        let shown = self.empty_on_bank();
+        let blink = if shown {
+            format!("Blinking pads on bank {letter} are empty")
+        } else if pads.iter().any(|pad| pad.layers.is_empty()) {
+            format!(
+                "Bank {letter} is full: press a pad to replace its sound, or BANK for empty ones"
+            )
+        } else {
+            "Every pad is used: press a pad to replace its sound".to_owned()
+        };
         match self.placing.as_ref().and_then(|one| self.fresh_for(one)) {
-            Some(fresh) if fresh.take => "Blinking pads are empty. <: throw the take away",
-            Some(_) => "Blinking pads are empty. <: it stays in SOUNDS",
-            None if matches!(self.placing, Some(Placing::Sound(_))) => {
-                "Blinking pads are empty; on a used pad it takes the sound's place. <: cancel"
+            Some(fresh) if fresh.take => format!("{blink}. <: throw the take away"),
+            Some(_) => format!("{blink}. <: it stays in SOUNDS"),
+            None if matches!(self.placing, Some(Placing::Sound(_))) && shown => {
+                format!("{blink}; on a used pad it takes the sound's place. <: cancel")
             }
-            None => "Blinking pads are empty. <: cancel",
+            None => format!("{blink}. <: cancel"),
         }
+    }
+
+    /// The first empty pad on the bank shown, or else on the first bank with one.
+    pub(super) fn first_empty_pad(&self) -> Option<usize> {
+        let pads = self.pads();
+        let from = self.bank * PADS_PER_BANK;
+        (from..from + PADS_PER_BANK)
+            .chain(0..pads.len())
+            .find(|&pad| pads.get(pad).is_some_and(|pad| pad.layers.is_empty()))
+    }
+
+    /// Where `count` sounds go as a kit: the first bank with all sixteen pads empty, or else the
+    /// first run of that many empty pads on one bank.
+    fn kit_pads(&self, count: usize) -> Option<usize> {
+        let pads = self.pads();
+        let empty = |from: usize, count: usize| {
+            (from..from + count).all(|pad| pads.get(pad).is_some_and(|pad| pad.layers.is_empty()))
+        };
+        let banks = pads.len() / PADS_PER_BANK;
+        let starts = (0..banks).map(|bank| bank * PADS_PER_BANK);
+        starts
+            .clone()
+            .find(|&from| empty(from, PADS_PER_BANK))
+            .or_else(|| {
+                starts
+                    .flat_map(|from| from..=from + PADS_PER_BANK - count)
+                    .find(|&from| empty(from, count))
+            })
     }
 
     /// BACK while a new sound waits for its pad: a take is thrown away, anything else stays
@@ -196,6 +250,8 @@ impl App {
         self.placing = None;
         self.pending.fresh = None;
         self.changed = true;
+        // The pads show the selected pad's bank again, as before it waited.
+        self.bank = self.selection.pad / PADS_PER_BANK;
         let name = self
             .project
             .sounds
@@ -528,48 +584,139 @@ impl App {
         }
         let failed = std::mem::take(&mut self.adding_failed);
         self.adding = (0, 0);
-        let good = all - failed;
+        let arrived = std::mem::take(&mut self.arrived);
+        let name = self.kit_name.take();
+        let good = arrived.len();
+        let kit = self.keep_together(arrived);
         let them = if good == 1 { "It is" } else { "They are" };
-        let mut words = match good {
-            0 => "None of those files could be read".to_owned(),
-            1 => format!("Added 1 sound. {them} in SOUNDS, under Files"),
+        let mut words = match (good, kit) {
+            (0, _) => "None of those files could be read".to_owned(),
+            (_, Some(first)) => {
+                // What went where, so nobody has to look for the kick: as many names as the
+                // hint line holds whole; the pad map (hold SHIFT) names the rest.
+                let pads = self.pads();
+                let names: Vec<String> = (first..first + good.min(3))
+                    .filter_map(|at| {
+                        let name = self.project.pad_name(pads.get(at)?)?;
+                        Some(format!("{name} on {}", at % PADS_PER_BANK + 1))
+                    })
+                    .collect();
+                let head = format!(
+                    "{} bank {}",
+                    name.map_or_else(|| "On".to_owned(), |name| format!("{name} on")),
+                    char::from(b'A' + (first / PADS_PER_BANK) as u8),
+                );
+                let unread = if failed > 0 {
+                    format!(" ({failed} could not be read)")
+                } else {
+                    String::new()
+                };
+                let say = |shown: usize, undo: bool| {
+                    let rest = if shown < good {
+                        ". SHIFT shows every pad"
+                    } else {
+                        ""
+                    };
+                    let undo = if undo { ". UNDO takes them off" } else { "" };
+                    let names = if shown == 0 {
+                        String::new()
+                    } else {
+                        format!(": {}", names[..shown].join(", "))
+                    };
+                    format!("{head}{names}{rest}{undo}{unread}")
+                };
+                // The most it can say whole: names go first, then UNDO, then every name.
+                let tries = [true, false]
+                    .into_iter()
+                    .flat_map(|undo| (1..=names.len()).rev().map(move |shown| (shown, undo)))
+                    .chain([(0, true)]);
+                let fits = tries
+                    .map(|(shown, undo)| say(shown, undo))
+                    .find(|words| crate::screen::fits_said(words));
+                fits.unwrap_or_else(|| say(0, false))
+            }
+            (1, None) => format!("Added 1 sound. {them} in SOUNDS, under Files"),
+            (2..=16, None) => format!(
+                "Added {good} sounds. No {good} empty pads in a row: they are in SOUNDS, under Files"
+            ),
             _ => format!("Added {good} sounds. {them} in SOUNDS, under Files"),
         };
-        if failed > 0 && good > 0 {
+        if failed > 0 && good > 0 && kit.is_none() {
             words += &format!(" ({failed} could not be read)");
         }
         self.say(words);
     }
 
+    /// The sounds of one drop, in as one step of undo, in drum machine order: kick, snare, clap
+    /// and on, then the rest A to Z. Two to sixteen go on empty pads too, in that order from the
+    /// first, and that bank shows. Gives back the first pad, if so.
+    fn keep_together(&mut self, mut arrived: Vec<Added>) -> Option<usize> {
+        if arrived.is_empty() {
+            return None;
+        }
+        arrived.sort_by_cached_key(|added| (drum_rank(&added.name), added.name.to_lowercase()));
+        let count = arrived.len();
+        let kit = (2..=PADS_PER_BANK)
+            .contains(&count)
+            .then(|| self.kit_pads(count))
+            .flatten();
+        let mut ids = vec![SoundId(0); count];
+        self.edit("add sounds", |project, selection| {
+            // They came together: SOUNDS keeps them in this order, kick first.
+            for (index, added) in arrived.iter().enumerate() {
+                ids[index] = project.add_sound(sound_of(added));
+            }
+            project.came_together(ids[0], ids[count - 1]);
+            let Some(first) = kit else {
+                return;
+            };
+            for (at, id) in (first..).zip(&ids) {
+                let pad = new_pad(*id, &project.sounds[id]);
+                let here = Selection {
+                    pad: at,
+                    ..selection
+                };
+                if let Some(old) = here.pad_mut(project) {
+                    *old = pad;
+                }
+            }
+        });
+        for (id, added) in ids.iter().zip(&arrived) {
+            self.listen(*id, added);
+        }
+        if self.screen == Screen::Sounds && self.row > 0 {
+            self.row += count;
+        }
+        let first = kit?;
+        self.select(first);
+        // The pads show where they went, on the touch screen too.
+        if self.os.is_some() {
+            self.os = Some(crate::screen::os::Tab::Main);
+        }
+        Some(first)
+    }
+
     /// Writes a new sound into the project and starts finding its tempo and key.
     fn keep_sound(&mut self, added: &Added) -> SoundId {
-        let seconds = added.audio.frames.len() as f64 / f64::from(added.audio.rate);
-        let origin = match added.origin {
-            Origin::File if seconds > SONG => Origin::Song,
-            origin => origin,
-        };
-        let sound = Sound {
-            name: added.name.clone(),
-            file: added.file.clone(),
-            frames: added.audio.frames.len() as u64,
-            rate: added.audio.rate,
-            bpm: None,
-            key: None,
-            origin,
-        };
+        let sound = sound_of(added);
         let mut id = SoundId(0);
         self.edit("add", |project, _| id = project.add_sound(sound));
         // SOUNDS lists the newest first: SELECT stays on the row it was on.
         if self.screen == Screen::Sounds && self.row > 0 {
             self.row += 1;
         }
+        self.listen(id, added);
+        id
+    }
+
+    /// A sound just kept: its audio is at hand, and its tempo and key are being found.
+    fn listen(&mut self, id: SoundId, added: &Added) {
         self.audio.insert(id, Arc::clone(&added.audio));
         self.analysing.insert(id);
         self.worker.send(Job::Analyse {
             sound: id,
             audio: Arc::clone(&added.audio),
         });
-        id
     }
 
     /// Tempo and key arrive a moment after the sound; they are no step of undo.
@@ -578,9 +725,11 @@ impl App {
         let stacks = self.past.iter_mut().chain(self.future.iter_mut());
         for project in stacks.chain([&mut self.project]) {
             if let Some(sound) = project.sounds.get_mut(&id) {
+                // A tempo in the name was put there by whoever made the loop: it wins.
+                let named = crate::media::tempo::tempo_in_name(&sound.name);
                 // A drum hit or a short shot has no key worth naming; it would only mislead.
                 let key = key.clone().filter(|_| sound.seconds() >= KEYED);
-                (sound.bpm, sound.key) = (bpm, key);
+                (sound.bpm, sound.key) = (named.or(bpm), key);
             }
         }
         self.touched();
@@ -639,20 +788,33 @@ impl App {
             self.say("A pad holds eight layers");
             return;
         }
-        // Layers split soft to hard stay split, with room made for the new one at the top.
+        // Layers split soft to hard stay split, with room made for the new one at the top. A
+        // pad's second layer plays with the first: one that took turns with nothing plays both.
         self.edit_pad("layer", |pad| {
             let was_split = super::pages::split(pad);
+            if pad.layers.len() == 1 {
+                pad.pick = LayerPick::Velocity;
+            }
             pad.layers.push(layer);
             if was_split {
                 super::pages::split_evenly(pad);
             }
         });
-        self.selection.layer = self.pad().map_or(0, |pad| pad.layers.len() - 1);
-        self.say(format!(
-            "Layer {} of pad {}",
-            self.selection.layer + 1,
-            self.pad_name()
-        ));
+        let Some(pad) = self.pad() else {
+            return;
+        };
+        let count = pad.layers.len();
+        let how = if pad.pick == LayerPick::Cycle {
+            format!("The {count} play in turn")
+        } else if super::pages::split(pad) {
+            "It plays on the hardest hits".to_owned()
+        } else if count == 2 {
+            "Both play together".to_owned()
+        } else {
+            format!("All {count} play together")
+        };
+        self.selection.layer = count - 1;
+        self.say(format!("Layer {count} of pad {}. {how}", self.pad_name()));
     }
 
     /// Puts the sound on the selected pad in place of what it played: its only layer.
@@ -815,6 +977,9 @@ impl App {
                 };
                 let id = project.add_sound(sound);
                 ids[index] = id;
+                if index == 3 {
+                    project.came_together(ids[0], id);
+                }
                 let target = empty.get(index).map(|&pad| Selection { pad, ..selection });
                 let new = new_pad(id, &project.sounds[&id]);
                 if let Some(pad) = target.and_then(|target| target.pad_mut(project)) {
@@ -1163,6 +1328,76 @@ impl App {
 }
 
 /// How a sound sits on a pad at first: long ones start and stop with a press.
+/// The project's record of a file just brought in.
+/// Where a drum goes in a kit, by its name: kick first, then snare, clap, rim, closed hat,
+/// open hat, toms, cymbals, percussion, and 808s and basses last. Any other name after them.
+pub(super) fn drum_rank(name: &str) -> u8 {
+    let lower = name.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    // "Kick2" and "snare01" count as their word too.
+    let has = |names: &[&str]| {
+        words.iter().any(|word| {
+            let bare = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            names.contains(word) || names.contains(&bare)
+        })
+    };
+    if has(&["kick", "kik", "kck", "bd", "bassdrum"]) || has(&["bass"]) && has(&["drum"]) {
+        0
+    } else if has(&["snare", "snr", "sd"]) {
+        1
+    } else if has(&["clap", "clp", "cp", "claps"]) {
+        2
+    } else if has(&["rim", "rimshot", "rs", "sidestick", "stick"]) {
+        3
+    } else if has(&["oh", "openhat", "ohh"]) || has(&["open"]) && has(&["hat", "hh", "hihat"]) {
+        5
+    } else if has(&["hat", "hh", "ch", "chh", "hihat", "hats", "closedhat"]) {
+        4
+    } else if has(&["tom", "toms", "floortom"]) {
+        6
+    } else if has(&["crash", "ride", "cymbal", "cym", "splash", "china"]) {
+        7
+    } else if has(&[
+        "perc",
+        "percussion",
+        "shaker",
+        "shk",
+        "tamb",
+        "tambourine",
+        "cowbell",
+        "conga",
+        "bongo",
+        "clave",
+        "block",
+    ]) {
+        8
+    } else if has(&["808", "bass", "sub"]) {
+        9
+    } else {
+        10
+    }
+}
+
+fn sound_of(added: &Added) -> Sound {
+    let seconds = added.audio.frames.len() as f64 / f64::from(added.audio.rate);
+    let origin = match added.origin {
+        Origin::File if seconds > SONG => Origin::Song,
+        origin => origin,
+    };
+    Sound {
+        name: added.name.clone(),
+        file: added.file.clone(),
+        frames: added.audio.frames.len() as u64,
+        rate: added.audio.rate,
+        bpm: crate::media::tempo::tempo_in_name(&added.name),
+        key: None,
+        origin,
+    }
+}
+
 pub(super) fn new_pad(id: SoundId, sound: &Sound) -> Pad {
     let (color, long) = match sound.origin {
         Origin::Stem { part, .. } => (part_color(part), true),
@@ -1309,6 +1544,48 @@ fn part_color(part: Part) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn drums_line_up_as_on_a_drum_machine() {
+        let mut names = [
+            "Zap",
+            "808 Sub",
+            "Crash",
+            "Perc 1",
+            "Tom Lo",
+            "OH",
+            "Hat Closed",
+            "Rim",
+            "CP",
+            "SD 2",
+            "Kick2",
+            "BD",
+            "Bass Drum",
+            "Open HH",
+            "hh_01",
+        ];
+        names.sort_by_key(|name| (super::drum_rank(name), name.to_lowercase()));
+        assert_eq!(
+            names,
+            [
+                "Bass Drum",
+                "BD",
+                "Kick2",
+                "SD 2",
+                "CP",
+                "Rim",
+                "Hat Closed",
+                "hh_01",
+                "OH",
+                "Open HH",
+                "Tom Lo",
+                "Crash",
+                "Perc 1",
+                "808 Sub",
+                "Zap"
+            ]
+        );
+    }
+
     use super::*;
 
     /// A file dropped from the computer plays on the very next tap of the pad it was put on:
@@ -1332,9 +1609,10 @@ mod tests {
             audio,
         };
         app.added(Goes::Pad, Ok(added));
-        let pad = 20;
+        // The pads show the first bank with room: bank A holds the starter kit.
+        let pad = app.bank * crate::app::PADS_PER_BANK + 4;
         assert!(app.kit.0[pad].is_none());
-        app.press_pad(pad, 100);
+        app.press_pad(4, 100);
         assert!(app.pads()[pad].layers.len() == 1, "the press put it there");
         assert!(app.kit.0[pad].is_some(), "the next tap plays it");
         drop(app);

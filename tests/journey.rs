@@ -1351,3 +1351,175 @@ fn a_new_beat_asks_first_and_starts_with_no_mode_on() {
     assert_eq!(player.app.screen, Screen::Home);
     std::fs::remove_dir_all(&player.home).unwrap();
 }
+
+/// A 2-bar loop at 90 BPM, named so: a hit on every beat.
+fn soul_loop(player: &Player) -> PathBuf {
+    let file = player.home.join("Soul Loop 90bpm.wav");
+    let beat = RATE as usize * 60 / 90;
+    let frames: Vec<[f32; 2]> = (0..beat * 8)
+        .map(|frame| {
+            let t = (frame % beat) as f32 / RATE as f32;
+            [(t * 700.0).sin() * (-t * 20.0).exp() * 0.5; 2]
+        })
+        .collect();
+    std::fs::create_dir_all(&player.home).unwrap();
+    files::write(&file, &frames, RATE).unwrap();
+    file
+}
+
+/// Drops the loop and puts it on pad B1.
+fn loop_on_b1(player: &mut Player) {
+    let file = soul_loop(player);
+    player.app.add_file(file);
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().banner.is_some()
+    });
+    player.app.press(Key::Bank);
+    player.app.press_pad(0, 100);
+    assert_eq!(player.app.page().title, "Soul Loop 90bpm");
+}
+
+/// Chops are told apart by number everywhere they are named, and keep it through UNDO and a
+/// save; CHOP says a push puts them on pads, and draws one cut fewer than it has parts.
+#[test]
+fn chops_are_named_by_number_and_the_chop_page_says_how_to_keep_them() {
+    let mut player = Player::new("chop-names");
+    loop_on_b1(&mut player);
+    player.app.press(Key::Open(Screen::Chop));
+    player.app.set_dial(0, 4.5 / 8.0);
+    let page = player.app.page();
+    assert_eq!(page.subject, "4 parts");
+    assert!(
+        page.hint
+            .starts_with("Pads play the parts. Push SELECT: put them on pads"),
+        "{}",
+        page.hint
+    );
+    let Body::Wave { cuts, .. } = &page.body else {
+        panic!("CHOP shows the wave");
+    };
+    assert_eq!(cuts.len(), 3, "4 parts, 3 cuts between them");
+    player.app.push_select();
+    let (what, _) = player.app.page().banner.expect("it waits for a pad");
+    assert_eq!(what, "Press a pad: 4 parts, on 4 pads");
+    player.app.press_pad(1, 100);
+    assert!(
+        player
+            .app
+            .page()
+            .hint
+            .starts_with("4 parts are on pads B2 to B5"),
+        "{}",
+        player.app.page().hint
+    );
+    for (pad, name) in [(1, "Soul Loop 90bpm 1"), (3, "Soul Loop 90bpm 3")] {
+        player.app.press_pad(pad, 100);
+        player.app.release_pad(pad);
+        assert_eq!(player.app.page().title, name);
+    }
+    player.app.press(Key::Open(Screen::Steps));
+    assert!(
+        player.app.page().subject.starts_with("Soul Loop 90bpm 3,"),
+        "{}",
+        player.app.page().subject
+    );
+    player.app.press(Key::Open(Screen::Mix));
+    assert_eq!(player.app.page().subject, "Soul Loop 90bpm 3");
+    player.app.press(Key::Back);
+    // The touch screen: the pads and the Mixer strips.
+    player.app.open_os();
+    let view = player.app.os_view();
+    assert_eq!(view.pads[2].name, "Soul Loop 90bpm 2");
+    player.app.press(Key::Open(Screen::Mix));
+    let view = player.app.os_view();
+    assert_eq!(view.strips[4].name, "Soul Loop 90bpm 4");
+    player.app.close_os();
+    // UNDO takes them off, REDO brings them back by name; a save keeps the names.
+    player.app.press(Key::Undo);
+    assert!(pad_of(&player, 18).layers.is_empty());
+    player.app.press(Key::Redo);
+    assert_eq!(
+        player.app.project.pad_name(&pad_of(&player, 18)).as_deref(),
+        Some("Soul Loop 90bpm 2")
+    );
+    player.app.save();
+    let again = Player::open(player.home.clone());
+    assert_eq!(
+        again.app.project.pad_name(&pad_of(&again, 20)).as_deref(),
+        Some("Soul Loop 90bpm 4")
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// 32 parts from B1 take two banks: said while it waits, and when they are on.
+#[test]
+fn chops_past_the_bank_say_where_they_went() {
+    let mut player = Player::new("chop-spill");
+    loop_on_b1(&mut player);
+    player.app.press(Key::Open(Screen::Chop));
+    player.app.set_dial(0, 7.5 / 8.0);
+    assert_eq!(player.app.page().subject, "32 parts");
+    player.app.push_select();
+    let page = player.app.page();
+    assert_eq!(page.banner.unwrap().0, "Press a pad: 32 parts, on 32 pads");
+    assert!(page.hint.contains("into the next bank"), "{}", page.hint);
+    player.app.press_pad(0, 100);
+    assert_eq!(
+        player.app.page().hint,
+        "32 parts are on pads B1 to C16. Press BANK for bank C"
+    );
+    assert_eq!(
+        player.app.project.pad_name(&pad_of(&player, 47)).as_deref(),
+        Some("Soul Loop 90bpm 32")
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// A loop on a beat with nothing recorded sets the beat's tempo, as its own UNDO step; once
+/// there are hits, the tempo stays and MATCH is named. Its chops carry the tempo too.
+#[test]
+fn a_loop_sets_the_tempo_of_an_empty_beat() {
+    let mut player = Player::new("loop-tempo");
+    assert_eq!(player.app.sequence().tempo, 120.0);
+    loop_on_b1(&mut player);
+    assert_eq!(player.app.sequence().tempo, 90.0);
+    assert_eq!(
+        player.app.page().hint,
+        "Soul Loop 90bpm is on pad B1. Beat set to 90 BPM, the loop's tempo. UNDO: 120 again"
+    );
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.sequence().tempo, 120.0);
+    assert!(!pad_of(&player, 16).layers.is_empty(), "the loop stays");
+    // Its chops, on an empty beat, set it again.
+    player.app.select(16);
+    player.app.press(Key::Open(Screen::Chop));
+    player.app.set_dial(0, 4.5 / 8.0);
+    player.app.push_select();
+    player.app.press_pad(1, 100);
+    assert_eq!(player.app.sequence().tempo, 90.0);
+    assert!(
+        player.app.page().hint.contains("Beat set to 90 BPM"),
+        "{}",
+        player.app.page().hint
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+
+    // With hits recorded, the beat keeps its tempo.
+    let mut player = Player::new("loop-tempo-hits");
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 100);
+    player.app.press(Key::Back);
+    loop_on_b1(&mut player);
+    assert_eq!(player.app.sequence().tempo, 120.0);
+    assert!(
+        player
+            .app
+            .page()
+            .hint
+            .ends_with("Loop is 90 BPM, the beat 120. SHIFT + TAP TEMPO (MATCH) fits it"),
+        "{}",
+        player.app.page().hint
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}

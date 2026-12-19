@@ -541,7 +541,7 @@ impl App {
             file: added.file.clone(),
             frames: added.audio.frames.len() as u64,
             rate: added.audio.rate,
-            bpm: None,
+            bpm: crate::media::tempo::tempo_in_name(&added.name),
             key: None,
             origin,
         };
@@ -566,7 +566,9 @@ impl App {
         let stacks = self.past.iter_mut().chain(self.future.iter_mut());
         for project in stacks.chain([&mut self.project]) {
             if let Some(sound) = project.sounds.get_mut(&id) {
-                (sound.bpm, sound.key) = (bpm, key.clone());
+                // A tempo in the name was put there by whoever made the loop: it wins.
+                let named = crate::media::tempo::tempo_in_name(&sound.name);
+                (sound.bpm, sound.key) = (named.or(bpm), key.clone());
             }
         }
         self.touched();

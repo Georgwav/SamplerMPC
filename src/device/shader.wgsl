@@ -45,7 +45,10 @@ struct Surface {
   let turned = (parts[ids >> 8u].world * vec4f(normal, 0.0)).xyz;
   // Only on faces that do not look up: flat tops are spanned by long triangles, which would smear
   // the bake, while sides and walls go down into the gaps where the shade belongs.
-  let side = 1.0 - smoothstep(0.5, 0.85, normal.y);
+  // Nor on the hard keys: their chamfers are spanned by long thin triangles too, and the bake
+  // smears down them in blotches that read as chipped edges. The shadows round them ground them.
+  let capped = select(1.0, 0.0, parts[ids >> 8u].finish.x == MOULDED);
+  let side = (1.0 - smoothstep(0.5, 0.85, normal.y)) * capped;
   return Surface(scene.view * world, world.xyz, turned, uv, position, ids, mix(1.0, occlusion, OCCLUSION * side));
 }
 
@@ -263,6 +266,21 @@ fn scratches(p: vec2f, footprint: f32) -> f32 {
     textureSample(signature_image, smooth_sampler, in.uv + vec2f(texel.x, 0.0)).a - textureSample(signature_image, smooth_sampler, in.uv - vec2f(texel.x, 0.0)).a,
     textureSample(signature_image, smooth_sampler, in.uv + vec2f(0.0, texel.y)).a - textureSample(signature_image, smooth_sampler, in.uv - vec2f(0.0, texel.y)).a);
   var normal = normalize(in.normal) * select(-1.0, 1.0, front);
+  if (parts[in.ids >> 8u].finish.x == MOULDED) {
+    // A hard cap's top, chamfer and walls are flat facets. Smoothed across a chamfer's long thin
+    // triangles, the normal tilts in blotches that read as chips, so the tilt is taken from the
+    // facet itself; which way it faces round the cap stays smooth, so round corners stay round.
+    var facet = normalize(cross(dpdx(in.world), dpdy(in.world)));
+    facet *= sign(dot(facet, normal));
+    let up = normalize(parts[in.ids >> 8u].world[1].xyz);
+    let around = normal - up * dot(normal, up);
+    let tilt = dot(facet, up);
+    if (dot(around, around) > 1e-6) {
+      normal = normalize(normalize(around) * sqrt(max(1.0 - tilt * tilt, 0.0)) + up * tilt);
+    } else {
+      normal = facet;
+    }
+  }
   var rough = material.roughness;
   var color = material.color;
   var metal = material.metal;
@@ -385,9 +403,11 @@ fn scratches(p: vec2f, footprint: f32) -> f32 {
       let grubby = smoothstep(0.45, 0.95, noise3(on_device / 0.007).y) * GRIME * 0.09;
       color = mix(color, GRIME_COLOR, grubby);
     }
-    // Grease and dirt packed round the foot of each cap and down in the wells.
+    // Grease and dirt packed down in the wells round the caps. Not on the caps themselves:
+    // blotches down their sides read as chipped edges.
     let shut = 1.0 - in.open;
-    let grime = GRIME * smoothstep(0.02, 0.4, shut) * (0.4 + 0.9 * noise3(on_device / 0.0025).x);
+    let capped = finish == MOULDED || finish == SILICONE;
+    let grime = GRIME * smoothstep(0.02, 0.4, shut) * (0.4 + 0.9 * noise3(on_device / 0.0025).x) * select(1.0, 0.0, capped);
     color = mix(color, GRIME_COLOR * select(1.0, 0.35, bright < 0.1), clamp(grime, 0.0, 1.0) * 0.55);
     rough = mix(rough, 0.8, grime * 0.5);
     // Fine dust in drifts: most on what faces up, plain to see on dark surfaces.

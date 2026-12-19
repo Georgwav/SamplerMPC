@@ -12,7 +12,7 @@
 
 1. **Hit a pad.** A drum kit is already loaded.
 2. **Press STEPS** and tap pads to place hits. **PLAY** loops it.
-3. **SAMPLE** any song, **CHOP** it, and the slices land on the pads.
+3. Drop in any song or **SAMPLE** your own sound, **CHOP** it, and the slices land on the pads.
 4. **SHIFT + SONG** saves. Export the mix as a WAV.
 
 Every key is printed with what it does. Hold **SHIFT** to see the second job.
@@ -25,7 +25,7 @@ Every key is printed with what it does. Hold **SHIFT** to see the second job.
 ## Inside
 
 - 16 pads × 8 banks, up to 8 layers per pad
-- Splits any song into vocals, drums, bass and other
+- Splits any song into vocals, drums, bass and music
 - Chops by hit, beat or bar, straight onto the pads
 - Step grid, piano roll, swing, chance and rolls
 - 7 effects per pad, a master filter and a mixer
@@ -46,6 +46,6 @@ Every key is printed with what it does. Hold **SHIFT** to see the second job.
 cargo run --release
 ```
 
-Linux needs `libgtk-3-dev libasound2-dev libxdo-dev pkg-config`. `./bundle.sh` makes the Mac app; `packaging/` holds the Windows and Linux scripts.
+Linux needs `libgtk-3-dev libasound2-dev libxdo-dev libssl-dev pkg-config`. `./bundle.sh` makes the Mac app; `packaging/` holds the Windows and Linux scripts.
 
 <p align="center"><sub>GPL-3.0-or-later. Based on BeatPad by Eckehart Röscheisen.</sub></p>

@@ -225,6 +225,7 @@ impl App {
             // Nothing else changed since: as if it was never kept, file and all.
             self.project = without;
             self.past.pop();
+            self.past_what.truncate(self.past.len());
             if let Some(file) = file {
                 let _ = std::fs::remove_file(self.folder.join(file));
             }
@@ -264,6 +265,7 @@ impl App {
             // One undo takes the new sound back off the pad and out of SOUNDS together.
             if self.past.len() == fresh.undo + 1 {
                 self.past.remove(fresh.undo);
+                self.past_what.truncate(self.past.len());
             }
         }
         self.sync();

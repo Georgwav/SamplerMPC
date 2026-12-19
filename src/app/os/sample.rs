@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::pages::PARTS;
+use crate::app::placing::Placing;
 use crate::project::model::{Layer, Origin, SoundId};
 use crate::screen::os::{Sample, SoundChoice, SoundList, Stems};
 
@@ -27,6 +28,30 @@ impl App {
     fn unzoom(&self, across: f32) -> f32 {
         let (from, to) = self.view_window();
         from + across * (to - from)
+    }
+
+    /// The Sample tab opens on the sound waiting for a pad (just dropped, recorded or picked
+    /// from a list): it goes on the selected pad if that is empty, or else the next empty one,
+    /// so it can be trimmed and chopped at once, as a second push on SOUNDS puts it there.
+    pub(super) fn sample_takes_waiting(&mut self) {
+        let Some(Placing::Sound(id)) = self.placing else {
+            return;
+        };
+        // With every pad full it goes on waiting for the pad it should replace.
+        if self.place_pad(id).is_none() {
+            return;
+        }
+        self.placing = None;
+        self.placing_tab = None;
+        let new = self.place_pad(id).is_some_and(|(_, on)| !on);
+        if self.place(id) && new {
+            self.settle_put(id);
+        }
+        self.say(format!(
+            "{} is on pad {}. Trim it or chop it here",
+            self.name(),
+            self.pad_name()
+        ));
     }
 
     /// What the Sample tab shows of the selected pad's sound.
@@ -317,7 +342,8 @@ impl App {
         }
     }
 
-    /// The project's sounds as the Sample tab lists them: each song followed by its stems.
+    /// The project's sounds as the Sample tab lists them, newest first: each song followed by
+    /// its stems.
     fn sound_choices(&self) -> Vec<(SoundId, SoundChoice)> {
         let shown = self.selection.layer_of(&self.project).map(|one| one.sound);
         let pads = self.pads();
@@ -340,8 +366,9 @@ impl App {
             Origin::Stem { song, .. } if sounds.contains_key(&song) => Some(song),
             _ => None,
         };
+        // The newest first, as SOUNDS lists them: what was just brought in is at the top.
         let mut rows = Vec::with_capacity(sounds.len());
-        for id in sounds.keys().filter(|id| song_of(id).is_none()) {
+        for id in sounds.keys().rev().filter(|id| song_of(id).is_none()) {
             rows.push(row(*id, false));
             for stem in sounds.keys().filter(|stem| song_of(stem) == Some(*id)) {
                 rows.push(row(*stem, true));
@@ -769,23 +796,22 @@ mod tests {
             .add_sound(sound("Vocals - Song", stem(Part::Vocals)));
         app.os = Some(Tab::Sample);
         let list = app.os_sound_list(Tab::Sample);
-        // After the kit the app starts with.
-        let tone = list.rows.iter().position(|row| row.name == "Tone").unwrap();
-        let names: Vec<(&str, bool)> = list.rows[tone..]
+        // The newest first; the kit the app starts with comes last.
+        let names: Vec<(&str, bool)> = list.rows[..4]
             .iter()
             .map(|row| (row.name.as_str(), row.stem))
             .collect();
         assert_eq!(
             names,
             [
-                ("Tone", false),
+                ("Song B", false),
                 ("Song", false),
                 ("Vocals - Song", true),
-                ("Song B", false)
+                ("Tone", false)
             ]
         );
-        assert!(list.rows[tone].shown && list.rows[tone].pad.is_some());
-        assert_eq!(list.rows[tone + 2].pad, None);
+        assert!(list.rows[3].shown && list.rows[3].pad.is_some());
+        assert_eq!(list.rows[2].pad, None);
         assert_eq!(list.open, None);
         let press = |app: &mut App, spot| {
             app.sample_press(
@@ -797,16 +823,67 @@ mod tests {
             )
         };
         press(&mut app, Spot::SoundMenu);
-        // Open where the sound shown is in sight.
-        assert_eq!(app.os_sound_list(Tab::Sample).open, Some(tone - 2));
+        // Open with the sound shown in sight.
+        assert_eq!(app.os_sound_list(Tab::Sample).open, Some(0));
         assert!(app.shut_sound_list());
         press(&mut app, Spot::SoundMenu);
-        press(&mut app, Spot::SoundPick(tone + 2));
+        press(&mut app, Spot::SoundPick(2));
         assert_eq!(app.os_sound_list(Tab::Sample).open, None);
         // Another tab shuts it.
         press(&mut app, Spot::SoundMenu);
         app.os_sound_list(Tab::Main);
         assert_eq!(app.os_sound_list(Tab::Sample).open, None);
+    }
+
+    /// A file dropped on the window waits for a pad. Opening the Sample tab then shows that
+    /// sound, not the one that was selected: it is on the next empty pad, ready to chop, and
+    /// first in the list of sounds.
+    #[test]
+    fn the_sample_tab_opens_on_the_sound_just_dropped() {
+        use crate::app::worker::{Added, Goes};
+        let mut app = with_tone();
+        app.open_os();
+        let before = app.selection.pad;
+        app.added(
+            Goes::Pad,
+            Ok(Added {
+                to: Goes::Pad,
+                origin: Origin::File,
+                name: "Loop".into(),
+                file: "loop.wav".into(),
+                audio: std::sync::Arc::new(crate::media::files::Audio {
+                    frames: (0..96_000).map(|n| [(n as f32 * 0.03).sin(); 2]).collect(),
+                    rate: 48_000,
+                }),
+            }),
+        );
+        assert_eq!(app.banner().unwrap().0, "Press a pad: Loop");
+        // On any other tab it goes on waiting.
+        app.os = Some(Tab::Grid);
+        app.os_view();
+        assert!(app.banner().is_some());
+        app.os = Some(Tab::Sample);
+        let view = app.os_view();
+        assert_eq!(view.sample.as_ref().unwrap().name, "Loop");
+        assert!(app.banner().is_none(), "it waits no more");
+        assert_eq!(app.selection.pad, before + 1, "the next empty pad");
+        assert!(view.hint.starts_with("Loop is on pad B02"), "{}", view.hint);
+        let list = app.os_sound_list(Tab::Sample);
+        assert!(list.rows[0].name == "Loop" && list.rows[0].shown);
+        // Its chop tools work on it, and its parts go on pads as any sound's do.
+        app.parts = 3; // two parts
+        assert_eq!(app.cuts().len(), 2);
+        let send = Hit {
+            rect: [0.0; 4],
+            spot: Spot::SendParts,
+        };
+        app.sample_press(send, 0.0);
+        assert_eq!(app.banner().unwrap().0, "Press a pad: 2 parts");
+        app.cancel_placing();
+        // One undo takes the dropped sound off its pad and out of the beat together.
+        app.undo(true);
+        assert!(app.pads()[before + 1].layers.is_empty());
+        assert!(app.project.sounds.values().all(|one| one.name != "Loop"));
     }
 
     #[test]

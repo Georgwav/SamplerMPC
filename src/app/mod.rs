@@ -404,6 +404,10 @@ pub struct App {
     /// What each layer plays until its new version is ready.
     last: HashMap<(usize, usize), Arc<Clip>>,
     outline: Option<Outline>,
+    /// The small outlines on the touch screen's pads.
+    pad_waves: os::PadWaves,
+    /// When the touch screen's hint was said, and the tab it was first shown on.
+    hint_on: Option<(Instant, crate::screen::os::Tab)>,
     /// Counts sounds sent to be heard, so one made late never cuts in on a newer one.
     preview_ticket: u64,
     past: Vec<Project>,
@@ -664,6 +668,8 @@ impl App {
             ready_now: None,
             last: HashMap::new(),
             outline: None,
+            pad_waves: Default::default(),
+            hint_on: None,
             preview_ticket: 0,
             past: Vec::new(),
             future: Vec::new(),
@@ -2722,7 +2728,7 @@ impl App {
                         "CLEAR PAD: press a pad to take its sound off"
                     } else if self.screen == Screen::Steps {
                         "ERASE: press a lit step to take it away"
-                    } else if self.playing() {
+                    } else if self.playing() && !self.song {
                         "ERASE: hold a pad, its hits go as they pass"
                     } else {
                         "ERASE: press a pad to wipe its hits"

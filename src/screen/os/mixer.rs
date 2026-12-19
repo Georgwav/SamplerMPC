@@ -56,7 +56,7 @@ pub struct EffectPicker {
 }
 
 /// Width of the Master strip at the end of the pads'.
-const OUT_W: f32 = 60.0;
+const OUT_W: f32 = 76.0;
 
 /// Room at the left for the names of the rows.
 const NAMES: f32 = 52.0;
@@ -246,7 +246,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     }
     if let Some(picker) = &view.fx_picker {
         // Under its strip's Effects cell, kept inside the pads' strips.
-        let card_w = 320.0f32.min(strips_w - NAMES);
+        let card_w = 336.0f32.min(strips_w - NAMES);
         let under = x + NAMES + picker.strip as f32 * (strip_w + 5.0);
         let from = under.clamp(x + NAMES, x + left - OUT_W - 14.0 - card_w);
         effect_picker(

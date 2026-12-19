@@ -312,11 +312,11 @@ impl App {
                     )
                 } else if bar + 1 < bars {
                     format!(
-                        "Pads are the steps. Turn SELECT past {per}: bar {}{dots}",
+                        "SHIFT + pad: sound. Turn SELECT past {per}: bar {}{dots}",
                         bar + 2
                     )
                 } else if bars > 1 {
-                    format!("Pads are the steps. Turn SELECT back: bar {bar}{dots}")
+                    format!("SHIFT + pad: sound. Turn SELECT back: bar {bar}{dots}")
                 } else if !dots.is_empty() {
                     format!("Press pads to add steps{dots}. SHIFT + pad: sound")
                 } else {
@@ -362,11 +362,11 @@ impl App {
                     ),
                     None if self.swing_selected() => (
                         format!("Swing {:.0}%", sequence.swing * 100.0),
-                        "SELECT: swing. SHIFT+SNAP: tempo. Push: count-in on/off",
+                        "SELECT: swing. Push: done. SHIFT + push: count-in",
                     ),
                     None => (
                         format!("{} BPM", bpm_words(sequence.tempo)),
-                        "SELECT: BPM (SHIFT: 0.1). Push: count-in on/off",
+                        "SELECT: BPM (SHIFT: 0.1). Push: done. SHIFT + push: count-in",
                     ),
                 };
                 ("TEMPO".into(), Body::Words { big, small }, hint)
@@ -1711,7 +1711,8 @@ impl App {
 
     fn set_effect(&mut self, kind: EffectKind, share: f64) {
         let amount = share as f32;
-        let off = (amount - neutral(kind)).abs() < 0.015;
+        // Off only within half a knob click of neutral, so the first click turns it on.
+        let off = (amount - neutral(kind)).abs() < 0.005;
         let full = self.pad().is_some_and(|pad| {
             pad.inserts.len() >= MAX_INSERTS && pad.inserts.iter().all(|one| one.kind != kind)
         });
@@ -1854,7 +1855,9 @@ impl App {
             Screen::Beats => self.push_beats(),
             Screen::Export if !self.exporting() => self.export(),
             Screen::Export => {}
-            Screen::Tempo => self.toggle_count_in(),
+            // A push confirms, as a beginner expects; the count-in is SHIFT's.
+            Screen::Tempo if self.shift => self.toggle_count_in(),
+            Screen::Tempo => self.back(),
             Screen::Sample => self.toggle_take(),
             // ERASE removes sounds of this beat only: the Add and Library rows do nothing.
             Screen::Sounds if self.erase && self.row == 0 => {

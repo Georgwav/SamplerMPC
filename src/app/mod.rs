@@ -3957,10 +3957,10 @@ mod light_tests {
         app.turn_select(-1);
         assert!((app.sequence().tempo - (tempo.floor() + 1.9)).abs() < 0.01);
         assert!(!app.page().hint.contains("arrows"));
-        // Pushing SELECT never makes its turns tenths: it sets the count-in.
-        app.shift = false;
+        // SHIFT + push sets the count-in; it never makes the turns tenths.
         app.push_select();
         assert!(app.page().hint.starts_with("Count-in 1 bar"));
+        app.shift = false;
         app.turn_select(1);
         assert!((app.sequence().tempo - (tempo.floor() + 2.0)).abs() < 0.01);
     }

@@ -449,7 +449,7 @@ impl App {
             said: said.is_some(),
             hint,
             rows: self.rows_shown(),
-            shift: self.shift && !matches!(self.screen, Screen::Sounds),
+            shift: self.shift,
             popup: self.popup(),
             light: self.light,
             back: self.screen != Screen::Home,
@@ -1094,7 +1094,7 @@ impl App {
         );
         // One SHIFT layer on every page: tempo, swing, bars. The click is METRONOME's. EXPORT
         // keeps SHIFT for its bit depth.
-        if shift && !matches!(self.screen, Screen::Sounds | Screen::Export) {
+        if shift && self.screen != Screen::Export {
             return self.tempo_dials(bars_dial);
         }
         match self.screen {
@@ -1170,21 +1170,23 @@ impl App {
                 ]
             }
             // On SOUNDS the knobs change how the sound SELECT is on is heard, and it goes onto
-            // a pad that way. The pad selected is not touched.
+            // a pad that way. The pad selected is not touched, so they are named for the
+            // preview, not for the pad as on the main page. The third knob has no job here: no
+            // name, and no dial drawn.
             Screen::Sounds => {
                 let (semitones, speed) = self.pending.hear;
                 [
                     dial(
-                        "Sound speed",
+                        "Preview speed",
                         times_words(speed),
                         (speed.log2() + 2.0) / 4.0,
                     ),
                     dial(
-                        "Pitch",
+                        "Preview pitch",
                         format!("{semitones:+}"),
                         (f64::from(semitones) + 24.0) / 48.0,
                     ),
-                    dial("Space", "-", 0.0),
+                    dial("", "", 0.0),
                 ]
             }
             Screen::Home => {
@@ -1259,25 +1261,9 @@ impl App {
                         ),
                     ]
                 }
-                _ => [
-                    dial(
-                        "Tempo",
-                        bpm_words(sequence.tempo),
-                        (sequence.tempo - 40.0) / 200.0,
-                    ),
-                    dial(
-                        "Meter",
-                        format!("{}/{}", sequence.meter.0, sequence.meter.1),
-                        share_of(
-                            METERS
-                                .iter()
-                                .position(|meter| *meter == sequence.meter)
-                                .unwrap_or(0),
-                            METERS.len(),
-                        ),
-                    ),
-                    bars_dial,
-                ],
+                // No part selected: what the red words say, as on TEMPO. The knobs do one job
+                // with or without SHIFT, so nothing here changes the beat unseen.
+                _ => self.tempo_dials(bars_dial),
             },
         }
     }
@@ -1290,16 +1276,34 @@ impl App {
             return;
         }
         self.edit_sequence("bars", |one| one.length = Length::Bars(bars));
-        let end = self.sequence().ticks();
-        let hidden = self
-            .sequence()
-            .tracks
-            .iter()
-            .any(|track| track.events.iter().any(|event| event.tick >= end));
-        if hidden {
+        if self.hits_past_end() {
             let now = self.length_words();
             self.say(format!("Now {now}. Hits after it are kept for more bars"));
         }
+    }
+
+    /// Hits lie after the sequence's end: it was made shorter, and they wait for more bars.
+    fn hits_past_end(&self) -> bool {
+        let end = self.sequence().ticks();
+        (self.sequence().tracks.iter())
+            .any(|track| track.events.iter().any(|event| event.tick >= end))
+    }
+
+    /// BARS turned on SONG: the page shows the song, not the beat, so it names the sequence
+    /// whose length changed and offers the way back.
+    fn set_song_bars(&mut self, bars: u32) {
+        let was = self.sequence().length;
+        self.set_bars(bars);
+        if self.sequence().length == was {
+            return;
+        }
+        let (name, now) = (self.sequence().name.clone(), self.length_words());
+        let kept = if self.hits_past_end() {
+            ", later hits kept"
+        } else {
+            ""
+        };
+        self.say(format!("{name}: {now} now{kept}. UNDO puts it back"));
     }
 
     /// Tempo, swing and length: the Tempo page, and SHIFT on every page.
@@ -1475,7 +1479,7 @@ impl App {
         let tempo = (40.0 + share * 200.0).round();
         let swing = 0.5 + (share * 25.0).round() / 100.0;
         let bars = 1 << choice(share, BAR_CHOICES);
-        if self.shift && !matches!(self.screen, Screen::Sounds | Screen::Export) {
+        if self.shift && self.screen != Screen::Export {
             self.shift_turned();
             self.popup = Some((SHIFTED + index.min(2), std::time::Instant::now()));
             match index {
@@ -1543,7 +1547,8 @@ impl App {
                 self.hear_row();
                 self.changed = true;
             }
-            (Screen::Sounds, _) => {}
+            // The third knob has no job on SOUNDS: no dial is drawn, and nothing pops up.
+            (Screen::Sounds, _) => self.popup = None,
             (Screen::Home, 0) => self.set_speed(share),
             (Screen::Home, 1) => {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
@@ -1587,11 +1592,8 @@ impl App {
                 }
             },
             (Screen::Song, 0) => self.set_tempo(tempo),
-            (Screen::Song, 1) => {
-                let meter = METERS[choice(share, METERS.len())];
-                self.edit_sequence("meter", |one| one.meter = meter);
-            }
-            (Screen::Song, _) => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
+            (Screen::Song, 1) => self.edit_sequence("swing", |one| one.swing = swing),
+            (Screen::Song, _) => self.set_song_bars(bars),
         }
     }
 
@@ -1649,7 +1651,7 @@ impl App {
             // sound is trimmed by ear, not in jumps.
             "Start" | "End" if self.screen == Screen::Chop => 200.0,
             name if let Some(steps) = self.dial_steps(name) => steps,
-            "Pitch" => 48.0,
+            "Pitch" | "Preview pitch" => 48.0,
             "Parts" => PARTS.len() as f64 - 1.0,
             "Time" => 2.0,
             "Bars" => (BAR_CHOICES - 1) as f64,
@@ -1674,8 +1676,8 @@ impl App {
     pub fn reset_dial(&mut self, index: usize) {
         let share = match self.dials()[index].name {
             "Start" if self.screen == Screen::Sample => 1.0 / 3.0,
-            "Sound speed" | "Pitch" | "Pan" | "Filter" | "Tilt" | "Fine" | "Gain"
-            | "Sound gain" => 0.5,
+            "Sound speed" | "Pitch" | "Preview speed" | "Preview pitch" | "Pan" | "Filter"
+            | "Tilt" | "Fine" | "Gain" | "Sound gain" => 0.5,
             "Tempo" => 0.4,
             "Pad level" => 0.9,
             "Strength" => 100.0 / 127.0,

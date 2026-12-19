@@ -8,6 +8,8 @@ mod placing;
 pub use placing::PadRole;
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod knob_page_tests;
 mod rows;
 mod tempo;
 mod text;

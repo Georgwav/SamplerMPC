@@ -201,7 +201,7 @@
       "inset": 0.9
     },
     "foot": {
-      "$comment": "Rubber feet shaped like a keycap: a soft rounded square, narrower at the table, near each corner so the body visibly stands on them.",
+      "$comment": "Rubber feet shaped like a keycap: a soft rounded square, narrower at the table, near each corner so the body visibly stands on them. Large enough to read from below.",
       "size": 1.9,
       "corner": 0.42,
       "height": 0.37,
@@ -320,32 +320,35 @@
       "inset": 0.04
     },
     "underside": {
-      "$comment": "A dark machined cover: a sample's waveform drawn across it in drilled dots filled red, the name along the front, rubber feet in the corners. cm.",
+      "$comment": "The cover: a halftone of drilled dots, the sides' dots again, growing from a clean soft square in the middle (the keys' shape) to full size at the rim, the name on the clean square in the screen's 5 by 7 dot type, dark keycap feet in the corners. cm; clear/full are how far out (0 middle, 1 edge) the dots start and reach full size.",
       "coverDrop": 0.1,
       "deep": {
         "redTrim": 0.14
       },
-      "wave": {
-        "columns": 37,
-        "rows": 25,
+      "halftone": {
         "pitch": 0.5,
         "radius": 0.15,
-        "depth": 0.06,
-        "lift": 0.4,
+        "depth": 0.08,
+        "squareness": 4,
+        "clear": 0.32,
+        "full": 0.75,
+        "smallest": 0.23,
         "wall": 0.7,
-        "seed": 7,
-        "nameSize": 0.42
+        "footClear": 0.3,
+        "namePitch": 0.16,
+        "nameDot": 0.06
       }
     },
     "settings": {
-      "$comment": "The settings on the front wall: five accent knobs packed towards the right end, each with a tall grip bar across its face, a ring of dots lit as far as it is turned, the name beside it and what its two ends mean below. cm, columns in grid steps.",
+      "$comment": "The settings on the front wall: five accent knobs packed towards the right end, sunk into the wall so they barely stand proud of it and never show from above, each with a tall grip bar across its face, a ring of dots lit as far as it is turned, the name beside it and what its two ends mean below. cm, columns in grid steps.",
       "firstColumn": 8.1,
       "spacing": 2.75,
       "radius": 0.44,
-      "out": 0.42,
+      "out": 0.02,
+      "recess": 0.4,
       "edge": 0.07,
       "ridge": 0.2,
-      "ridgeHeight": 0.2,
+      "ridgeHeight": 0.07,
       "seat": 0.035,
       "dots": 7,
       "dotRadius": 0.046,

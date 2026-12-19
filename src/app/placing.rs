@@ -73,16 +73,22 @@ impl App {
     pub(super) fn start_placing(&mut self, placing: Placing) {
         let words = match &placing {
             Placing::Parts { parts, .. } if parts.len() > super::PADS_PER_BANK => format!(
-                "Press the pad for part 1: the {} parts take {} empty pads from it, on into the next bank",
+                "Press the pad for slice 1: the {} slices take {} empty pads from it, on into the next bank",
                 parts.len(),
                 parts.len()
             ),
             Placing::Parts { parts, .. } if parts.len() > 1 => format!(
-                "Press the pad for part 1: the {} parts take {} empty pads from it",
+                "Press the pad for slice 1: the {} slices take {} empty pads from it",
                 parts.len(),
                 parts.len()
             ),
-            _ => "Press the pad to put it on. Lit pads are empty".to_owned(),
+            _ if self.empty_on_bank() => {
+                "Press a pad to put it on. Blinking pads are empty".to_owned()
+            }
+            _ if self.first_empty_pad().is_some() => {
+                "Press a pad to replace its sound, or BANK for empty pads".to_owned()
+            }
+            _ => "Every pad is used: press a pad to replace its sound".to_owned(),
         };
         self.placing = Some(placing);
         self.pending.replace_at = None;
@@ -119,7 +125,7 @@ impl App {
         self.put(Placing::Sound(fresh.id), at);
         let on = format!("{} is on pad {}", self.name(), self.pad_name());
         self.say(if screen == Screen::Chop {
-            format!("{on}. Push SELECT to put its parts on pads")
+            format!("{on}. Push SELECT to put its slices on pads")
         } else {
             on
         });
@@ -138,8 +144,13 @@ impl App {
             && self.pending.replace_at != Some(index)
         {
             self.pending.replace_at = Some(index);
+            let or = if self.empty_on_bank() {
+                "press a blinking pad"
+            } else {
+                "BANK for empty pads"
+            };
             self.say(format!(
-                "{} has {name}. Press it again to replace it, or press a blinking pad",
+                "{} has {name}. Press it again to replace it, or {or}",
                 super::pages::short_label(index)
             ));
             self.changed = true;
@@ -150,6 +161,13 @@ impl App {
             self.put(placing, index);
             self.hear_placed(index);
         }
+    }
+
+    /// The bank the pads show has an empty pad, one that blinks while something waits.
+    pub(super) fn empty_on_bank(&self) -> bool {
+        (self.pads().iter().skip(self.bank * super::PADS_PER_BANK))
+            .take(super::PADS_PER_BANK)
+            .any(|pad| pad.layers.is_empty())
     }
 
     /// Plays pad `index` once, as soon as its audio is ready: it may still be on its way.
@@ -414,9 +432,9 @@ impl App {
                         .get(id)
                         .map_or_else(String::new, |sound| sound.name.clone()),
                     Placing::Parts { parts, .. } if parts.len() > 1 => {
-                        format!("{} parts, on {} pads", parts.len(), parts.len())
+                        format!("{} slices, on {} pads", parts.len(), parts.len())
                     }
-                    Placing::Parts { .. } => "The part".to_owned(),
+                    Placing::Parts { .. } => "The slice".to_owned(),
                 };
                 (format!("Press a pad: {what}"), self.placing_leave())
             }

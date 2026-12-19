@@ -1966,17 +1966,87 @@ impl App {
             ));
         } else {
             self.select(bank * PADS_PER_BANK + self.selection.pad % PADS_PER_BANK);
-            let from = bank * PADS_PER_BANK;
-            let used = (self.pads().iter().skip(from).take(PADS_PER_BANK))
-                .filter(|pad| !pad.layers.is_empty())
-                .count();
-            let letter = char::from(b'A' + bank as u8);
-            self.say(match used {
-                0 => format!("Bank {letter}: empty"),
-                1 => format!("Bank {letter}: 1 sound"),
-                _ => format!("Bank {letter}: {used} sounds"),
-            });
+            self.say(self.bank_words(bank));
         }
+    }
+
+    /// The bank BANK goes to, or SHIFT + BANK when `back`: the banks with sounds, and one empty
+    /// bank after the last of them so there is always room for more, around and around. While a
+    /// sound waits for its pad, any bank.
+    pub(super) fn next_bank(&self, back: bool) -> usize {
+        let step = if back { 7 } else { 1 };
+        if self.placing.is_some() {
+            return (self.bank + step) % 8;
+        }
+        let pads = self.pads();
+        let used = |bank: usize| {
+            (pads.iter().skip(bank * PADS_PER_BANK).take(PADS_PER_BANK))
+                .any(|pad| !pad.layers.is_empty())
+        };
+        let room = (0..8)
+            .rev()
+            .find(|&bank| used(bank))
+            .map_or(0, |last| (last + 1).min(7));
+        let shown = |bank: usize| used(bank) || bank == room;
+        (1..=8)
+            .map(|turn| (self.bank + step * turn) % 8)
+            .find(|&bank| shown(bank))
+            .unwrap_or(self.bank)
+    }
+
+    /// What a bank holds, short, for the hint line: "Bank B: Soul Loop 90bpm 1-8, Kick on 9", or
+    /// "Bank D is empty".
+    fn bank_words(&self, bank: usize) -> String {
+        let letter = char::from(b'A' + bank as u8);
+        let from = bank * PADS_PER_BANK;
+        let pads = self.pads();
+        // Pads in a row with the same sound, as one: chop slices read as one sound.
+        let mut runs: Vec<(SoundId, usize, usize)> = Vec::new();
+        for (at, pad) in pads.iter().enumerate().skip(from).take(PADS_PER_BANK) {
+            let Some(layer) = pad.layers.first() else {
+                continue;
+            };
+            let number = at - from + 1;
+            match runs.last_mut() {
+                Some((sound, _, last)) if *sound == layer.sound && *last + 1 == number => {
+                    *last = number;
+                }
+                _ => runs.push((layer.sound, number, number)),
+            }
+        }
+        if runs.is_empty() {
+            return format!("Bank {letter} is empty");
+        }
+        let named: Vec<String> = runs
+            .iter()
+            .map(|&(sound, first, last)| {
+                let name = self
+                    .project
+                    .sounds
+                    .get(&sound)
+                    .map_or("Sound", |sound| sound.name.as_str());
+                if first == last {
+                    format!("{name} on {first}")
+                } else {
+                    format!("{name} {first}-{last}")
+                }
+            })
+            .collect();
+        let used: usize = runs.iter().map(|(_, first, last)| last - first + 1).sum();
+        let sounds = if used == 1 {
+            "1 sound".to_owned()
+        } else {
+            format!("{used} sounds")
+        };
+        // As many names as the hint line holds whole.
+        (1..=named.len())
+            .rev()
+            .map(|shown| {
+                let more = if shown < named.len() { " …" } else { "" };
+                format!("Bank {letter}: {}{more}", named[..shown].join(", "))
+            })
+            .find(|words| crate::screen::fits_said(words))
+            .unwrap_or_else(|| format!("Bank {letter}: {sounds}"))
     }
 
     /// Sixteenths in one bar: the pads show one bar at a time.
@@ -2125,7 +2195,7 @@ impl App {
                 self.tap();
             }
             (Key::Tap, true) => self.match_tempo(),
-            (Key::Bank, shift) => self.show_bank(self.bank + if shift { 7 } else { 1 }),
+            (Key::Bank, shift) => self.show_bank(self.next_bank(shift)),
             // The first press of SNAP only shows it; presses while it shows change it.
             (Key::Tc, false) => {
                 if self.snap_showing() {
@@ -3076,10 +3146,13 @@ impl App {
         let selected = index == self.selection.pad;
         // While a key changes what a press on a pad does, the pads show it in that key's colour.
         match role {
-            // The empty pads blink: a press puts it there. Pads in use stay faintly lit.
+            // Only the empty pads light, blinking: a press puts it there. On a bank with none,
+            // the pads in use glow faintly: a press replaces what is there.
             PadRole::Place => {
                 return if empty {
                     (3, if blink() { 0.9 } else { 0.2 })
+                } else if self.empty_on_bank() {
+                    (found.color, 0.0)
                 } else {
                     (found.color, 0.1)
                 };
@@ -3490,7 +3563,7 @@ mod light_tests {
             panic!("an empty bank says so");
         };
         assert_eq!(big, "Bank B is empty");
-        assert!(small.contains("on to C") && small.contains("back to A"));
+        assert_eq!(small, "BANK goes back to A", "only bank A has sounds");
         app.press(Key::Fx);
         assert_eq!(app.page().title, "FX PADS");
     }

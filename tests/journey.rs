@@ -190,7 +190,7 @@ fn add_a_loop_and_chop_it_onto_pads() {
     assert_eq!(player.app.selection.pad, 16);
     player.app.press(Key::Open(Screen::Chop));
     assert_eq!(player.app.page().title, "CHOP");
-    assert_eq!(player.app.page().subject, "4 parts");
+    assert_eq!(player.app.page().subject, "4 slices");
     // Push puts them on the next pad pressed: here the first of bank C, empty.
     player.app.push_select();
     assert!(player.app.page().banner.is_some());
@@ -389,14 +389,22 @@ fn a_dropped_folder_of_drums_is_a_kit_on_the_first_empty_bank() {
         tone_file(&drums.join(format!("{name}.wav")));
     }
     std::fs::write(drums.join("broken.wav"), b"not a sound").unwrap();
+    // Without the broken file it says UNDO too.
+    let clean = player.home.join("Clean");
+    std::fs::create_dir_all(&clean).unwrap();
+    for name in ["Snare", "Open Hat", "Kick", "Hat", "Clap", "808"] {
+        tone_file(&clean.join(format!("{name}.wav")));
+    }
     let sounds = player.app.project.sounds.len();
     let undo_before = player.app.project.clone();
     drop_and_wait(&mut player, vec![drums], "My Drums");
+    // Said whole on the hint line: the pad map (hold SHIFT) names the rest.
+    let hint = player.app.page().hint;
     assert_eq!(
-        player.app.page().hint,
-        "My Drums on bank B: Kick on 1, Snare on 2, Clap on 3 … 6 sounds, pads 1-6. \
-         UNDO takes them off (1 could not be read)"
+        hint,
+        "My Drums on bank B: Kick on 1. SHIFT shows every pad (1 could not be read)"
     );
+    assert!(samplermpc::screen::fits_said(&hint), "{hint}");
     assert_eq!(player.app.project.sounds.len(), sounds + 6);
     // Bank A keeps the starter kit; bank B has them from pad 1 as a drum machine would, kick
     // first, and shows.
@@ -419,6 +427,13 @@ fn a_dropped_folder_of_drums_is_a_kit_on_the_first_empty_bank() {
     player.app.press(Key::Undo);
     assert_eq!(player.app.project.sounds, undo_before.sounds);
     assert_eq!(player.app.project.programs, undo_before.programs);
+    drop_and_wait(&mut player, vec![clean], "Clean");
+    let hint = player.app.page().hint;
+    assert_eq!(
+        hint,
+        "Clean on bank B: Kick on 1. SHIFT shows every pad. UNDO takes them off"
+    );
+    assert!(samplermpc::screen::fits_said(&hint), "{hint}");
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
@@ -549,7 +564,7 @@ fn chop_while_a_dropped_sound_waits_chops_that_sound() {
     assert_eq!(sound.unwrap().name, "Soul Loop");
     assert_eq!(
         player.app.page().hint,
-        "Soul Loop is on pad B01. Push SELECT to put its parts on pads"
+        "Soul Loop is on pad B01. Push SELECT to put its slices on pads"
     );
     assert!(player.app.page().banner.is_none());
     assert_eq!(pad_of(&player, 8), a09, "the starter kit is untouched");
@@ -1308,7 +1323,7 @@ fn chop_pads_play_parts_and_hand_cuts_are_kept_until_you_say() {
     player.app.press(Key::Open(Screen::Chop));
     // Four equal parts: pads 1 to 4 play them, the rest stay dark.
     player.app.set_dial(0, 2.5 / 8.0);
-    assert_eq!(player.app.page().subject, "4 parts");
+    assert_eq!(player.app.page().subject, "4 slices");
     player.app.press_pad(2, 100);
     player.app.release_pad(2);
     assert_eq!(
@@ -1323,19 +1338,19 @@ fn chop_pads_play_parts_and_hand_cuts_are_kept_until_you_say() {
     player.app.turn_select(3);
     player.app.set_dial(0, 0.6);
     player.app.push_select();
-    assert_eq!(player.app.page().subject, "5 parts");
+    assert_eq!(player.app.page().subject, "5 slices");
     player.app.turn_select(-3);
     assert_eq!(player.app.page().dials[0].value, "By hand");
     assert_eq!(player.app.page().dials[1].value, "-");
     player.app.set_dial(0, 3.5 / 8.0);
     assert_eq!(
         player.app.page().subject,
-        "5 parts",
+        "5 slices",
         "the cuts by hand stay"
     );
     assert_eq!(player.app.page().dials[0].value, "8?");
     player.app.push_select();
-    assert_eq!(player.app.page().subject, "8 parts");
+    assert_eq!(player.app.page().subject, "8 slices");
     // New sound: saved as it sounds, onto the pad pressed, not normalised again.
     player.app.turn_select(2);
     player.app.set_dial(2, 0.25);
@@ -1560,10 +1575,10 @@ fn chops_are_named_by_number_and_the_chop_page_says_how_to_keep_them() {
     player.app.press(Key::Open(Screen::Chop));
     player.app.set_dial(0, 2.5 / 8.0);
     let page = player.app.page();
-    assert_eq!(page.subject, "4 parts");
+    assert_eq!(page.subject, "4 slices");
     assert!(
         page.hint
-            .starts_with("Pads play the parts. Push SELECT: put them on pads"),
+            .starts_with("Pads play the slices. Push SELECT: put them on pads"),
         "{}",
         page.hint
     );
@@ -1573,14 +1588,14 @@ fn chops_are_named_by_number_and_the_chop_page_says_how_to_keep_them() {
     assert_eq!(cuts.len(), 3, "4 parts, 3 cuts between them");
     player.app.push_select();
     let (what, _) = player.app.page().banner.expect("it waits for a pad");
-    assert_eq!(what, "Press a pad: 4 parts, on 4 pads");
+    assert_eq!(what, "Press a pad: 4 slices, on 4 pads");
     player.app.press_pad(1, 100);
     assert!(
         player
             .app
             .page()
             .hint
-            .starts_with("4 parts are on pads B02 to B05"),
+            .starts_with("4 slices are on pads B02 to B05"),
         "{}",
         player.app.page().hint
     );
@@ -1631,19 +1646,19 @@ fn chops_past_the_bank_say_where_they_went() {
     loop_on_b1(&mut player);
     player.app.press(Key::Open(Screen::Chop));
     player.app.set_dial(0, 5.5 / 8.0);
-    assert_eq!(player.app.page().subject, "32 parts");
+    assert_eq!(player.app.page().subject, "32 slices");
     player.app.push_select();
     let page = player.app.page();
-    assert_eq!(page.banner.unwrap().0, "Press a pad: 32 parts, on 32 pads");
+    assert_eq!(page.banner.unwrap().0, "Press a pad: 32 slices, on 32 pads");
     assert_eq!(player.app.bank(), 2);
     assert_eq!(
         page.hint,
-        "Bank C has room: press a blinking pad for part 1 of 32, on into the next bank"
+        "Bank C has room: press a blinking pad for slice 1 of 32, on into the next bank"
     );
     player.app.press_pad(0, 100);
     assert_eq!(
         player.app.page().hint,
-        "32 parts are on pads C01 to D16. Press BANK for bank D"
+        "32 slices are on pads C01 to D16. Press BANK for bank D"
     );
     assert_eq!(
         player.app.project.pad_name(&pad_of(&player, 63)).as_deref(),
@@ -1752,6 +1767,12 @@ fn parts_ask_before_a_used_pad_and_undo_stops_the_wait() {
         player.app.page().hint,
         "B01 has Soul Loop 90bpm. Press it again to replace it, or press a blinking pad"
     );
+    // Only the empty pads light, blinking, as for a single sound: B01 with the loop is dark.
+    for pad in 0..16 {
+        let empty = pad_of(&player, 16 + pad).layers.is_empty();
+        let lit = player.app.pad_light(pad).1 > 0.05;
+        assert_eq!(lit, empty, "pad {}", pad + 1);
+    }
     assert_eq!(pad_of(&player, 16).layers[0].part, None, "the loop stays");
     assert!(player.app.page().banner.is_some(), "the parts still wait");
     // UNDO first stops the wait; the next one undoes as ever.
@@ -1786,7 +1807,7 @@ fn the_parts_knob_is_even_and_one_click_from_hits_is_eight() {
     assert_eq!(parts(&mut player), "Hits");
     player.app.nudge(0, 1.0);
     assert_eq!(parts(&mut player), "8");
-    assert_eq!(player.app.page().subject, "8 parts");
+    assert_eq!(player.app.page().subject, "8 slices");
     player.app.nudge(0, -1.0);
     assert_eq!(parts(&mut player), "4");
     player.app.nudge(0, -1.0);
@@ -2379,5 +2400,88 @@ fn a_mixer_effect_is_picked_in_place_and_the_mixer_stays() {
     // UNDO takes back one tap at a time.
     player.app.press(Key::Undo);
     assert_eq!(player.app.os_view().strips[0].effects, ["Filter"]);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// BANK goes through the banks with sounds and one empty bank after them, around; SHIFT + BANK
+/// the other way. Each says what the bank holds. While a sound waits for its pad, any bank.
+#[test]
+fn bank_goes_to_the_banks_in_use_and_one_empty_one() {
+    let mut player = Player::new("bank-steps");
+    // Bank A full, B pads 1-8, C pad 1; D to H empty.
+    fill_pads(&mut player, |pad| !(pad < 24 || pad == 32));
+    let kick = player.app.project.pad_name(&pad_of(&player, 0)).unwrap();
+    player.app.select(0);
+    let mut banks = Vec::new();
+    let mut hints = Vec::new();
+    for _ in 0..4 {
+        player.app.press(Key::Bank);
+        banks.push(player.app.bank());
+        hints.push(player.app.page().hint);
+    }
+    assert_eq!(banks, [1, 2, 3, 0], "B, C, the empty D, around to A");
+    assert_eq!(hints[0], format!("Bank B: {kick} 1-8"));
+    assert_eq!(hints[1], format!("Bank C: {kick} on 1"));
+    assert_eq!(hints[2], "Bank D is empty");
+    assert_eq!(hints[3], format!("Bank A: {kick} 1-16"));
+    // SHIFT + BANK goes back the same way.
+    player.app.set_shift(true);
+    player.app.press(Key::Bank);
+    let back = player.app.bank();
+    player.app.press(Key::Bank);
+    player.app.set_shift(false);
+    assert_eq!((back, player.app.bank()), (3, 2), "A back to D, then C");
+    // The empty bank says where BANK goes.
+    player.app.press(Key::Bank);
+    let Body::Words { small, .. } = player.app.page().body else {
+        panic!("bank D says it is empty");
+    };
+    assert_eq!(small, "BANK goes on to A, SHIFT + BANK back to C");
+    // A sound waiting for its pad may go to any bank.
+    player.app.press(Key::Open(Screen::Sounds));
+    player.app.turn_select(1);
+    player.app.push_select();
+    assert!(player.app.page().banner.is_some(), "it waits for a pad");
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..8 {
+        player.app.press(Key::Bank);
+        seen.insert(player.app.bank());
+    }
+    assert_eq!(seen.len(), 8, "every bank, {seen:?}");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+/// "Blinking pads are empty" is said only when a pad shown is empty; else what to do.
+#[test]
+fn a_sound_waiting_says_which_pads_are_empty_only_when_some_are() {
+    let mut player = Player::new("wait-words");
+    let wait = |player: &mut Player| {
+        player.app.press(Key::Open(Screen::Sounds));
+        player.app.turn_select(1);
+        player.app.push_select();
+        assert!(player.app.page().banner.is_some(), "it waits for a pad");
+        let hint = player.app.page().hint;
+        player.app.press(Key::Undo);
+        player.app.press(Key::Back);
+        hint
+    };
+    // Bank A is the full starter kit; other banks have room.
+    assert_eq!(
+        wait(&mut player),
+        "Press a pad to replace its sound, or BANK for empty pads"
+    );
+    // A05 empty: it blinks.
+    fill_pads(&mut player, |pad| pad == 4);
+    player.app.select(0);
+    assert_eq!(
+        wait(&mut player),
+        "Press a pad to put it on. Blinking pads are empty"
+    );
+    fill_pads(&mut player, |_| false);
+    player.app.select(0);
+    assert_eq!(
+        wait(&mut player),
+        "Every pad is used: press a pad to replace its sound"
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }

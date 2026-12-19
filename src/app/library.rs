@@ -193,11 +193,7 @@ impl App {
     pub(super) fn placing_leave(&self) -> String {
         let pads = self.pads();
         let letter = char::from(b'A' + self.bank as u8);
-        let shown = (pads
-            .iter()
-            .skip(self.bank * PADS_PER_BANK)
-            .take(PADS_PER_BANK))
-        .any(|pad| pad.layers.is_empty());
+        let shown = self.empty_on_bank();
         let blink = if shown {
             format!("Blinking pads on bank {letter} are empty")
         } else if pads.iter().any(|pad| pad.layers.is_empty()) {
@@ -588,26 +584,48 @@ impl App {
         let mut words = match (good, kit) {
             (0, _) => "None of those files could be read".to_owned(),
             (_, Some(first)) => {
-                // What went where, so nobody has to look for the kick.
-                let pad = first % PADS_PER_BANK + 1;
+                // What went where, so nobody has to look for the kick: as many names as the
+                // hint line holds whole; the pad map (hold SHIFT) names the rest.
                 let pads = self.pads();
-                let shown: Vec<String> = (first..first + good.min(3))
+                let names: Vec<String> = (first..first + good.min(3))
                     .filter_map(|at| {
                         let name = self.project.pad_name(pads.get(at)?)?;
                         Some(format!("{name} on {}", at % PADS_PER_BANK + 1))
                     })
                     .collect();
-                let more = if good > 3 {
-                    format!(" … {good} sounds, pads {pad}-{}", pad + good - 1)
+                let head = format!(
+                    "{} bank {}",
+                    name.map_or_else(|| "On".to_owned(), |name| format!("{name} on")),
+                    char::from(b'A' + (first / PADS_PER_BANK) as u8),
+                );
+                let unread = if failed > 0 {
+                    format!(" ({failed} could not be read)")
                 } else {
                     String::new()
                 };
-                format!(
-                    "{} bank {}: {}{more}. UNDO takes them off",
-                    name.map_or_else(|| "On".to_owned(), |name| format!("{name} on")),
-                    char::from(b'A' + (first / PADS_PER_BANK) as u8),
-                    shown.join(", "),
-                )
+                let say = |shown: usize, undo: bool| {
+                    let rest = if shown < good {
+                        ". SHIFT shows every pad"
+                    } else {
+                        ""
+                    };
+                    let undo = if undo { ". UNDO takes them off" } else { "" };
+                    let names = if shown == 0 {
+                        String::new()
+                    } else {
+                        format!(": {}", names[..shown].join(", "))
+                    };
+                    format!("{head}{names}{rest}{undo}{unread}")
+                };
+                // The most it can say whole: names go first, then UNDO, then every name.
+                let tries = [true, false]
+                    .into_iter()
+                    .flat_map(|undo| (1..=names.len()).rev().map(move |shown| (shown, undo)))
+                    .chain([(0, true)]);
+                let fits = tries
+                    .map(|(shown, undo)| say(shown, undo))
+                    .find(|words| crate::screen::fits_said(words));
+                fits.unwrap_or_else(|| say(0, false))
             }
             (1, None) => format!("Added 1 sound. {them} in SOUNDS, under Files"),
             (2..=16, None) => format!(
@@ -615,7 +633,7 @@ impl App {
             ),
             _ => format!("Added {good} sounds. {them} in SOUNDS, under Files"),
         };
-        if failed > 0 && good > 0 {
+        if failed > 0 && good > 0 && kit.is_none() {
             words += &format!(" ({failed} could not be read)");
         }
         self.say(words);

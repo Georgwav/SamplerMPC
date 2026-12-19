@@ -432,8 +432,8 @@ impl App {
             },
             Screen::Song => self.song_order(),
             Screen::Chop => match self.cuts().len() {
-                1 => "1 part".into(),
-                parts => format!("{parts} parts"),
+                1 => "1 slice".into(),
+                parts => format!("{parts} slices"),
             },
             Screen::Steps => {
                 let per = self.bar_steps();
@@ -627,13 +627,18 @@ impl App {
     }
 
     fn empty_bank_body(&self, bank: char) -> Body {
+        let (on, back) = (self.next_bank(false), self.next_bank(true));
         Body::Words {
             big: format!("Bank {bank} is empty"),
-            small: format!(
-                "BANK goes on to {}, SHIFT + BANK back to {}",
-                bank_letter((self.bank + 1) % 8),
-                bank_letter((self.bank + 7) % 8)
-            ),
+            small: if on == back {
+                format!("BANK goes back to {}", bank_letter(on))
+            } else {
+                format!(
+                    "BANK goes on to {}, SHIFT + BANK back to {}",
+                    bank_letter(on),
+                    bank_letter(back)
+                )
+            },
         }
     }
 
@@ -950,7 +955,7 @@ impl App {
                 ""
             };
             self.say(format!(
-                "Bank {} has room: press a blinking pad for part 1 of {count}{on}",
+                "Bank {} has room: press a blinking pad for slice 1 of {count}{on}",
                 bank_letter(bank)
             ));
         }
@@ -1001,11 +1006,11 @@ impl App {
             1 => format!("It is on pad {pad}. Play it, or press REC to record it"),
             _ if placed < parts.len() => {
                 format!(
-                    "{placed} of {} parts fit, on pads {pad} to {last}",
+                    "{placed} of {} slices fit, on pads {pad} to {last}",
                     parts.len()
                 )
             }
-            _ => format!("{placed} parts are on pads {pad} to {last}"),
+            _ => format!("{placed} slices are on pads {pad} to {last}"),
         };
         // Parts that go past the bank's last pad go on to the next bank: said, never a surprise.
         let banks = free[..placed]
@@ -1574,7 +1579,7 @@ impl App {
         let steps = match dial.name {
             name if let Some(steps) = self.dial_steps(name) => steps,
             "Pitch" => 48.0,
-            "Parts" => PARTS.len() as f64 - 1.0,
+            "Slices" => PARTS.len() as f64 - 1.0,
             "Time" => 2.0,
             "Bars" => (BAR_CHOICES - 1) as f64,
             "Mode" => 2.0,

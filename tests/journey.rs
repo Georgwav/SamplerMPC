@@ -1123,7 +1123,7 @@ fn record_on_steps_says_play_starts_it() {
     player.app.press(Key::Record);
     // RECORD leaves STEPS, so the pads play and a hit starts the take.
     let (_, words) = player.app.record_progress().expect("armed");
-    assert!(words.starts_with("Play a pad to record"), "{words}");
+    assert!(words.starts_with("Waiting for your first hit"), "{words}");
     player.app.press(Key::Stop);
     std::fs::remove_dir_all(&player.home).unwrap();
 }
@@ -1907,5 +1907,137 @@ fn a_mixer_effect_is_picked_in_place_and_the_mixer_stays() {
     // UNDO takes back one tap at a time.
     player.app.press(Key::Undo);
     assert_eq!(player.app.os_view().strips[0].effects, ["Filter"]);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_held_lit_step_is_changed_with_the_knobs_and_a_tap_takes_it_away() {
+    let mut player = Player::new("steps-hold");
+    player.app.press(Key::Open(Screen::Steps));
+    // An empty step: the press puts the hit there, and letting go keeps it.
+    player.app.press_pad(4, 100);
+    player.app.release_pad(4);
+    assert_eq!(player.events(), [(960, 0)]);
+    // Held, a lit step stays and names its values; a knob turned while held keeps it.
+    player.app.press_pad(4, 100);
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Step 5: Strength 100, Chance 100%"),
+        "{hint}"
+    );
+    assert!(samplermpc::screen::fits_hint(&hint), "said whole: {hint}");
+    assert_eq!(player.events(), [(960, 0)], "holding never takes it away");
+    for _ in 0..10 {
+        player.app.nudge(0, -1.0);
+    }
+    player.app.release_pad(4);
+    let step = player.app.sequence().tracks[0].events[0];
+    assert!(step.velocity < 100, "softer: {}", step.velocity);
+    assert_eq!(player.events(), [(960, 0)], "turned while held: kept");
+    // A tap on a lit step, no knob turned: it goes, and UNDO brings it back.
+    player.app.press_pad(4, 100);
+    player.app.release_pad(4);
+    assert!(player.events().is_empty());
+    assert!(player.app.page().hint.contains("UNDO brings it back"));
+    player.app.press(Key::Undo);
+    assert_eq!(player.events(), [(960, 0)]);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn one_record_pass_stops_recording_and_keeps_the_beat_playing() {
+    let mut player = Player::new("record-pass");
+    player.app.press(Key::Record);
+    let (_, words) = player.app.record_progress().expect("armed");
+    assert!(words.starts_with("Waiting for your first hit"), "{words}");
+    player.tap(0);
+    let (_, words) = player.app.record_progress().expect("recording");
+    assert!(words.starts_with("Recording bar 1 of 1"), "{words}");
+    player.run(0.45);
+    player.tap(1);
+    // One pass of what is heard, however fast the clock on the wall goes: a bar of 120 BPM.
+    // Half a second of it is gone already.
+    let mut heard = 0.0;
+    while player.app.record_progress().is_some() {
+        player.run(0.05);
+        heard += 0.05;
+        assert!(heard < 1.7, "one pass, not more: {heard} s");
+    }
+    assert!(heard > 1.2, "a whole pass: {heard} s");
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Recorded 2 hits. It keeps playing. UNDO"),
+        "{hint}"
+    );
+    assert!(player.app.playing(), "the groove goes on");
+    // It plays the take back, and records nothing more.
+    player.run(2.2);
+    assert!(player.app.playing());
+    player.tap(2);
+    player.run(0.1);
+    assert_eq!(player.events().len(), 2, "{:?}", player.events());
+    player.app.press(Key::Undo);
+    assert!(player.events().is_empty());
+    player.app.press(Key::Stop);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn erase_held_while_playing_takes_only_the_hits_that_pass() {
+    let mut player = Player::new("erase-hold");
+    player.app.press(Key::Open(Screen::Steps));
+    for step in [0, 4, 8, 12] {
+        player.app.press_pad(step, 100);
+        player.app.release_pad(step);
+    }
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press(Key::Play);
+    player.run(0.1);
+    player.app.press(Key::Erase);
+    let (_, leave) = player.app.page().banner.expect("ERASE names itself");
+    assert!(leave.starts_with("Hold a pad"), "{leave}");
+    // Held for a little over a beat: one or two kicks pass under the playhead and go.
+    player.app.press_pad(0, 100);
+    player.run(0.6);
+    player.app.release_pad(0);
+    let left = player.events().len();
+    assert!((2..4).contains(&left), "{:?}", player.events());
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Erased ") && hint.contains("UNDO"),
+        "{hint}"
+    );
+    player.app.press(Key::Undo);
+    assert_eq!(player.events().len(), 4, "one UNDO brings the hold back");
+    // Stopped, a press wipes the pad, and says so.
+    player.app.press(Key::Stop);
+    player.run(0.1);
+    let (_, leave) = player.app.page().banner.expect("still erasing");
+    assert!(leave.starts_with("Press a pad: all its hits go"), "{leave}");
+    player.app.press_pad(0, 100);
+    player.app.release_pad(0);
+    assert!(player.events().is_empty());
+    assert!(player.app.page().hint.contains("4 hits"));
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn copy_ends_on_a_page_key_and_erase_stays_until_pressed_again() {
+    let mut player = Player::new("copy-leaves");
+    player.app.press(Key::Copy);
+    assert!(player.app.page().banner.is_some());
+    player.app.press(Key::Open(Screen::Song));
+    assert!(
+        player.app.page().banner.is_none(),
+        "COPY ends with the page"
+    );
+    player.app.press(Key::Open(Screen::Mix));
+    assert!(player.app.page().banner.is_none());
+    player.app.press(Key::Erase);
+    player.app.press(Key::Open(Screen::Song));
+    let (what, _) = player.app.page().banner.expect("ERASE stays");
+    assert_eq!(what, "Erase");
+    player.app.press(Key::Erase);
+    assert!(player.app.page().banner.is_none());
     std::fs::remove_dir_all(&player.home).unwrap();
 }

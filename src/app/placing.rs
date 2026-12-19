@@ -371,9 +371,13 @@ impl App {
                 "Erase".to_owned(),
                 "Press a pad to erase its hits, or push on a sound. ERASE again: off".to_owned(),
             ),
+            PadRole::Erase if self.playing() => (
+                "Erase".to_owned(),
+                "Hold a pad: erases as it passes. ERASE again: off".to_owned(),
+            ),
             PadRole::Erase => (
                 "Erase".to_owned(),
-                "Press a pad to erase its hits. ERASE again: off".to_owned(),
+                "Press a pad: all its hits go. ERASE again: off".to_owned(),
             ),
             PadRole::Fx => (
                 "FX pads".to_owned(),
@@ -463,11 +467,14 @@ impl App {
                 ),
                 None => "Press a pad twice to take its sound off".into(),
             },
-            PadRole::EraseStep => "Press a lit step to take it away".into(),
+            PadRole::EraseStep => "Press a lit step to take it away. ERASE again: off".into(),
             PadRole::Erase if self.screen == Screen::Sounds => {
                 "Push SELECT on a sound to remove it, or press a pad to erase its hits".into()
             }
-            PadRole::Erase => "Press a pad to erase its hits".into(),
+            PadRole::Erase => {
+                "Hold a pad while it plays: erases as it passes. Stopped: a press wipes the pad"
+                    .into()
+            }
             _ => return None,
         })
     }
@@ -617,6 +624,7 @@ impl App {
 mod pad_role_tests {
     use super::super::{App, Key, Screen, worker};
     use super::{LevelsOf, PadRole};
+    use crate::project::model::Length;
 
     fn app() -> App {
         let home = std::env::temp_dir().join(format!(
@@ -644,6 +652,57 @@ mod pad_role_tests {
             app.press_pad(step, 100);
         }
         app.press(Key::Back);
+    }
+
+    /// The STEPS hint line, with nothing just said over it.
+    fn steps_hint(app: &mut App) -> String {
+        app.message = None;
+        let hint = app.page().hint;
+        assert!(crate::screen::fits_hint(&hint), "said whole: {hint}");
+        hint
+    }
+
+    #[test]
+    fn steps_hint_names_the_dots_the_next_bar_and_copy_onto_an_empty_bar() {
+        let mut app = app();
+        steps(&mut app, 0, &[0, 8]);
+        app.select(1);
+        app.press(Key::Open(Screen::Steps));
+        let hint = steps_hint(&mut app);
+        assert!(hint.contains("Dots: other sounds' hits"), "{hint}");
+        // Grown to two bars, bar 2 starts empty: nothing is copied by itself.
+        app.edit_sequence("bars", |one| one.length = Length::Bars(2));
+        assert!(app.bar_empty(1));
+        let hint = steps_hint(&mut app);
+        assert!(hint.contains("Turn SELECT past 16: bar 2"), "{hint}");
+        app.turn_select(16);
+        let hint = steps_hint(&mut app);
+        assert_eq!(hint, "Bar 2 is empty. COPY: bar 1 onto bar 2");
+        // COPY there fills it from bar 1, every sound, and bar 2 stays shown.
+        app.press(Key::Copy);
+        assert!(
+            said(&app).starts_with("Bar 1 copied to bar 2"),
+            "{}",
+            said(&app)
+        );
+        assert!(!app.bar_empty(1));
+        assert_eq!(app.row / app.bar_steps(), 1);
+        let hint = steps_hint(&mut app);
+        assert!(hint.contains("Turn SELECT back: bar 1"), "{hint}");
+        app.press(Key::Undo);
+        assert!(app.bar_empty(1));
+    }
+
+    #[test]
+    fn erase_says_hold_while_playing_and_press_when_stopped() {
+        let mut app = app();
+        app.press(Key::Erase);
+        app.message = None;
+        let hint = app.page().hint;
+        assert!(hint.starts_with("Hold a pad while it plays"), "{hint}");
+        assert!(crate::screen::fits_hint(&hint), "said whole: {hint}");
+        let (_, leave) = app.banner().unwrap();
+        assert!(leave.contains("ERASE again: off"), "{leave}");
     }
 
     #[test]

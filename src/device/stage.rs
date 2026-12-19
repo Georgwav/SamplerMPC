@@ -255,7 +255,9 @@ pub fn help(control: Control) -> &'static str {
                  octave. Press again: off. SHIFT: chords"
             }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
-            Key::Erase => "ERASE: press a pad to erase its hits. SHIFT: clear the pad itself",
+            Key::Erase => {
+                "ERASE: hold a pad while it plays, its hits go as they pass; stopped, a press wipes them. SHIFT: clear the pad itself"
+            }
             Key::Record => {
                 "RECORD: records one pass, from the first pad you play (or after a count-in)"
             }

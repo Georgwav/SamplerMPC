@@ -884,6 +884,8 @@ impl Stage {
                 && self.looks[host].1 != Finish::Plain.code()
             {
                 states[host].glow = states[light.part].glow;
+                // A hit's flash goes through the whole silicone, not just round the LED.
+                states[host].finish.y = light.flash * strength;
             }
         }
         states

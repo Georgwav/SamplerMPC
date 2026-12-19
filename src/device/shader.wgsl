@@ -208,7 +208,11 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
     let view = normalize(scene.eye.xyz - in.world);
     let facing = clamp(dot(normal, view), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-    let mirror = studio(in.world, reflect(-view, normal), 0.004) * fresnel * SCREEN_GLASS;
+    // Glass that gets touched is never quite clean: faint oily patches, thickest low on the screen
+    // where fingers land, blur its reflection and scatter a little haze even face on.
+    let smear = smoothstep(0.52, 0.78, fbm(in.uv * vec2f(9.0, 5.0) + 3.7)) * mix(0.45, 1.0, in.uv.y) * SMUDGE;
+    let mirror = studio(in.world, reflect(-view, normal), mix(0.004, SMUDGE_BLUR, smear)) * fresnel * SCREEN_GLASS
+      + studio(in.world, normal, 0.8) * smear * SMUDGE_HAZE;
     let panel = screen.rgb * 1.15 * (1.0 - fresnel);
     // Lit pixels shine through the glass a little, as a backlit panel does.
     let lit = max(panel.r, max(panel.g, panel.b));
@@ -270,6 +274,15 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
     let spill = glow * SPILL * exp(-outside / SPILL_REACH) * smoothstep(0.0, 0.0002, outside);
     light += spill * color * (0.6 + through);
     glow = vec3f(0.0);
+    let hit = part.finish.y;
+    if (hit > 0.0 && finish == SILICONE) {
+      // Struck, the LED's flash scatters through the whole silicone: strongest near the LED,
+      // a wash across the rest, and brighter at the rim, where the silicone thins down the sides.
+      let up = abs((scene.device * vec4f(normal, 0.0)).y);
+      let rim = 1.0 - smoothstep(0.35, 0.9, up);
+      let carried = exp(-outside / HIT_REACH) + HIT_WASH + rim * HIT_EDGE;
+      glow = part.glow.rgb * hit * carried * (0.5 + through);
+    }
   }
   if (part.ring.w > 0.0) {
     let away = in.local.xz - part.ring.xy;

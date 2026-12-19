@@ -34,7 +34,8 @@ pub struct PartState {
     /// An LED's lens on the part, in the part's own frame: centre x and z, half width and depth.
     /// On a cap holding an LED it is that LED's, and `glow` is the light it spills into the cap.
     pub lamp: Vec4,
-    /// What the part is made of beyond its material: a [`Finish`] as a number, the rest unused.
+    /// What the part is made of beyond its material: a [`Finish`] as a number; then, on a cap
+    /// holding an LED, how hard that LED is flashing from a hit (0 at rest, up to 2); the rest unused.
     pub finish: Vec4,
 }
 
@@ -1057,6 +1058,9 @@ fn lit_source() -> String {
         ("OCCLUSION", number("material.occlusion.strength")),
         ("SCREEN_GLASS", number("material.glass.reflection")),
         ("SCREEN_GLOW", number("material.glass.glow")),
+        ("SMUDGE", number("material.glass.smudge.share")),
+        ("SMUDGE_BLUR", number("material.glass.smudge.blur")),
+        ("SMUDGE_HAZE", number("material.glass.smudge.haze")),
         ("ROOM_TONE", number("studio.room")),
         ("LENS_COLOR", format!("vec3f({lr:?}, {lg:?}, {lb:?})")),
         ("LENS_ROUGHNESS", number("material.lens.roughness")),
@@ -1065,6 +1069,9 @@ fn lit_source() -> String {
         ("LENS_EDGE", number("material.lens.edge")),
         ("SPILL", number("material.lens.spill")),
         ("SPILL_REACH", number("material.lens.reach")),
+        ("HIT_REACH", number("material.lens.hit.reach")),
+        ("HIT_WASH", number("material.lens.hit.wash")),
+        ("HIT_EDGE", number("material.lens.hit.edge")),
         ("PLASTIC_SIZE", number("material.plastic.size")),
         ("PLASTIC_STRENGTH", number("material.plastic.strength")),
         ("PLASTIC_JITTER", number("material.plastic.roughnessJitter")),

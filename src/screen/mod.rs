@@ -4,7 +4,7 @@
 use std::sync::{Arc, LazyLock};
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, VariableFont};
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use crate::design;
 
@@ -239,19 +239,101 @@ struct Canvas {
     cut: Vec<String>,
 }
 
+/// Lays premultiplied `ink` over one pixel, `cover` of it.
+fn blend(pixel: &mut [u8], ink: [u8; 4], cover: f32) {
+    if cover <= 0.0 {
+        return;
+    }
+    let cover = (cover.min(1.0) * 256.0) as u32;
+    let keep = 256 - (u32::from(ink[3]) * cover + 128) / 255;
+    for (byte, ink) in pixel.iter_mut().zip(ink) {
+        *byte = ((u32::from(*byte) * keep + u32::from(ink) * cover + 128) >> 8) as u8;
+    }
+}
+
 impl Canvas {
     fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: Color) {
-        if let Some(rect) = Rect::from_xywh(x, y, width.max(0.5), height.max(0.5)) {
-            let mut paint = Paint::default();
-            paint.set_color(color);
-            self.pixels
-                .fill_rect(rect, &paint, Transform::identity(), None);
+        self.fill_box([x, y, width.max(0.5), height.max(0.5)], 0.0, color);
+    }
+
+    /// A filled box with corners rounded by `r`, the same shape the path in `rounded` makes,
+    /// its edges smoothed by how much of each pixel they cover. Drawn pixel by pixel, as
+    /// tiny-skia's path filling made the screens slow to draw: hundreds of shapes on a page.
+    fn fill_box(&mut self, [x, y, w, h]: [f32; 4], r: f32, color: Color) {
+        let (width, height) = (self.pixels.width() as f32, self.pixels.height() as f32);
+        let (left, right) = (x.max(0.0), (x + w).min(width));
+        let (top, bottom) = (y.max(0.0), (y + h).min(height));
+        if !(right > left && bottom > top) {
+            return;
+        }
+        let r = r.clamp(0.0, w.min(h) / 2.0);
+        // How much of a pixel from `at` to `at + 1` lies between `low` and `high`.
+        let share =
+            |at: f32, low: f32, high: f32| (high.min(at + 1.0) - low.max(at)).clamp(0.0, 1.0);
+        // Each corner is the curve `quad_to` draws: inside where √s + √t ≥ √r, s and t being
+        // how far in from the two edges that meet there.
+        let root = r.sqrt();
+        let inside = |px: f32, py: f32| {
+            if px < x || px > x + w || py < y || py > y + h {
+                return false;
+            }
+            let s = (px - x).min(x + w - px);
+            let t = (py - y).min(y + h - py);
+            s >= r || t >= r || s.sqrt() + t.sqrt() >= root
+        };
+        let ink = color.premultiply().to_color_u8();
+        let ink = [ink.red(), ink.green(), ink.blue(), ink.alpha()];
+        let stride = self.pixels.width() as usize * 4;
+        let (first, last) = (left.floor() as usize, right.ceil() as usize);
+        let data = self.pixels.data_mut();
+        for row in top.floor() as usize..bottom.ceil() as usize {
+            let fy = row as f32;
+            let down = share(fy, top, bottom);
+            // Rows through a corner are looked at closely within `r` of either side.
+            let corner = fy < y + r || fy + 1.0 > y + h - r;
+            let bend = if corner { r } else { 0.0 };
+            // Between these columns every pixel is covered all the way across.
+            let from = ((left.max(x + bend)).ceil() as usize).clamp(first, last);
+            let to = ((right.min(x + w - bend)).floor() as usize).clamp(from, last);
+            let line = &mut data[row * stride..][first * 4..last * 4];
+            for column in (first..from).chain(to..last) {
+                let fx = column as f32;
+                let cover = if corner {
+                    // Count which of 4 × 4 points in the pixel are inside.
+                    let mut hits = 0u8;
+                    for sy in 0..4 {
+                        for sx in 0..4 {
+                            let px = fx + 0.125 + sx as f32 * 0.25;
+                            let py = fy + 0.125 + sy as f32 * 0.25;
+                            hits += u8::from(inside(px, py));
+                        }
+                    }
+                    f32::from(hits) / 16.0
+                } else {
+                    down * share(fx, left, right)
+                };
+                let at = (column - first) * 4;
+                blend(&mut line[at..at + 4], ink, cover);
+            }
+            let middle = &mut line[(from - first) * 4..(to - first) * 4];
+            if down >= 1.0 && ink[3] == 255 {
+                for pixel in middle.as_chunks_mut::<4>().0 {
+                    pixel.copy_from_slice(&ink);
+                }
+            } else {
+                for pixel in middle.as_chunks_mut::<4>().0 {
+                    blend(pixel, ink, down);
+                }
+            }
         }
     }
 
     fn rounded(&mut self, [x, y, w, h]: [f32; 4], r: f32, color: Color, stroke: Option<f32>) {
-        let mut path = PathBuilder::new();
         let r = r.min(w / 2.0).min(h / 2.0);
+        let Some(width) = stroke else {
+            return self.fill_box([x, y, w, h], r, color);
+        };
+        let mut path = PathBuilder::new();
         path.move_to(x + r, y);
         path.line_to(x + w - r, y);
         path.quad_to(x + w, y, x + w, y + r);
@@ -266,25 +348,12 @@ impl Canvas {
         let mut paint = Paint::default();
         paint.set_color(color);
         paint.anti_alias = true;
-        match stroke {
-            Some(width) => {
-                let stroke = Stroke {
-                    width,
-                    ..Default::default()
-                };
-                self.pixels
-                    .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-            }
-            None => {
-                self.pixels.fill_path(
-                    &path,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-            }
-        }
+        let stroke = Stroke {
+            width,
+            ..Default::default()
+        };
+        self.pixels
+            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
 
     /// A back arrow pointing left, centred on `at`.
@@ -1219,6 +1288,61 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boxes_look_as_tiny_skia_draws_them() {
+        let ink = Color::from_rgba8(40, 90, 200, 180);
+        for (rect, r) in [
+            ([3.3, 4.6, 40.2, 20.7], 0.0),
+            ([10.0, 10.0, 1.5, 44.0], 0.0),
+            ([2.5, 3.25, 50.0, 30.0], 8.0),
+            ([20.2, 5.7, 14.0, 22.0], 7.0),
+            ([5.0, 40.0, 54.0, 9.0], 30.0),
+        ] {
+            let mut quick = Canvas {
+                pixels: Pixmap::new(64, 64).unwrap(),
+                cut: Vec::new(),
+            };
+            quick.pixels.fill(Color::WHITE);
+            let mut slow = Canvas {
+                pixels: quick.pixels.clone(),
+                cut: Vec::new(),
+            };
+            quick.fill_box(rect, r, ink);
+            let [x, y, w, h] = rect;
+            let r: f32 = f32::min(r, w.min(h) / 2.0);
+            let mut path = PathBuilder::new();
+            path.move_to(x + r, y);
+            path.line_to(x + w - r, y);
+            path.quad_to(x + w, y, x + w, y + r);
+            path.line_to(x + w, y + h - r);
+            path.quad_to(x + w, y + h, x + w - r, y + h);
+            path.line_to(x + r, y + h);
+            path.quad_to(x, y + h, x, y + h - r);
+            path.line_to(x, y + r);
+            path.quad_to(x, y, x + r, y);
+            path.close();
+            let mut paint = Paint::default();
+            paint.set_color(ink);
+            slow.pixels.fill_path(
+                &path.finish().unwrap(),
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+            let apart: Vec<i32> = quick
+                .pixels
+                .data()
+                .iter()
+                .zip(slow.pixels.data())
+                .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+                .collect();
+            let most = apart.iter().max().copied().unwrap_or(0);
+            let mean = apart.iter().sum::<i32>() as f32 / apart.len() as f32;
+            assert!(most <= 40 && mean < 0.5, "{rect:?} r {r}: {most} {mean}");
+        }
+    }
 
     fn page(body: Body) -> Page {
         let dial = |name| Dial {

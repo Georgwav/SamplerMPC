@@ -130,6 +130,8 @@ pub struct Renderer {
     /// How many pictures in a row have shown the same thing, and what that was.
     still: u32,
     last: Vec<u8>,
+    /// What the shadow map was last drawn from: the sun's view and every part's place.
+    shadowed: Vec<u8>,
     /// The full-window screen, drawn instead of the device while it is open.
     panel_pipeline: wgpu::RenderPipeline,
     panel: Option<((u32, u32), wgpu::Texture, wgpu::BindGroup)>,
@@ -519,6 +521,7 @@ impl Renderer {
             keep,
             still: 0,
             last: Vec::new(),
+            shadowed: Vec::new(),
             panel_pipeline,
             panel: None,
             targets: None,
@@ -645,7 +648,12 @@ impl Renderer {
             .write_buffer(&self.parts, 0, bytemuck::cast_slice(parts));
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        // The shadows only move when something does: a still view being refined, or a new
+        // picture on the screen, keeps the map it has.
+        let mut shadowed = bytemuck::bytes_of(&light).to_vec();
+        shadowed.extend_from_slice(bytemuck::cast_slice(parts));
+        if shadowed != self.shadowed {
+            self.shadowed = shadowed;
             let mut pass = pass(&mut encoder, &[], Some(&self.shadow_map));
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.scene_group, &[]);

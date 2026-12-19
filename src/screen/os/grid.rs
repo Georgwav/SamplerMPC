@@ -82,7 +82,7 @@ pub fn lane_words(kind: usize, level: f32) -> String {
         1 => format!("{:.0}%", level * 100.0),
         2 => format!("{}x", (level * 8.0).round().max(1.0)),
         3 => length_words(length_at(level)),
-        _ => format!("{:.0}", level * 127.0),
+        _ => format!("{:.0}%", level * 100.0),
     }
 }
 

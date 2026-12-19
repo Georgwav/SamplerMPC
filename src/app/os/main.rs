@@ -32,10 +32,17 @@ impl App {
             },
             Spot::CopySequence => {
                 // Named "<name> copy" in the same edit, so one UNDO takes it away.
+                let from = self.sequence().name.clone();
                 self.new_sequence(true);
                 let last = self.project.sequences.len() - 1;
                 self.show_sequence(last);
                 self.row = 0;
+                if self.os == Some(Tab::Song) {
+                    let name = self.sequence().name.clone();
+                    self.say(format!(
+                        "{name} is a copy of {from}. Tap + {name} to add it to the song"
+                    ));
+                }
             }
             Spot::DeleteSequence => self.delete_sequence(),
             Spot::Meter => {
@@ -85,6 +92,6 @@ impl App {
         });
         self.show_sequence(next);
         self.send_pattern();
-        self.say(format!("{name} is deleted. UNDO brings it back"));
+        self.say(format!("{name} is deleted. Undo brings it back"));
     }
 }

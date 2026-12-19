@@ -256,10 +256,10 @@ pub fn help(control: Control) -> &'static str {
             }
             Key::Mute => "MUTE: press pads to mute them. SHIFT: solo",
             Key::Erase => {
-                "ERASE: hold a pad while it plays, its hits go as they pass; stopped, a press wipes them. SHIFT: clear the pad itself"
+                "ERASE: hold a pad while it plays, its hits go as they pass; stopped, a press wipes them. Held down, it ends when you let go. SHIFT: clear the pad itself"
             }
             Key::Record => {
-                "RECORD: records one pass, from the first pad you play (or after a count-in)"
+                "RECORD: records one pass, from the first pad you play. SHIFT + RECORD: count-in on or off"
             }
             Key::Overdub => {
                 "OVERDUB: adds to what is there, every time round, until you press it again"
@@ -267,7 +267,7 @@ pub fn help(control: Control) -> &'static str {
             Key::Stop => "STOP: stops. Press twice to silence everything",
             Key::Play => "PLAY: plays the sequence. SHIFT: hear the selected sound",
             Key::Shift => {
-                "SHIFT: hold it to see what is on each pad; press it, then a key, for that key's orange name"
+                "SHIFT: hold it to see what is on each pad; press it, then a key, for the small name under that key's own"
             }
             Key::Back => "Back",
             Key::Fx => "FX PADS: the pads sweep the filter and echo while you hold them",
@@ -884,6 +884,8 @@ impl Stage {
                 && self.looks[host].1 != Finish::Plain.code()
             {
                 states[host].glow = states[light.part].glow;
+                // A hit's flash goes through the whole silicone, not just round the LED.
+                states[host].finish.y = light.flash * strength;
             }
         }
         states
@@ -915,7 +917,10 @@ fn looks(parts: &[Part]) -> Vec<(Vec4, Vec4)> {
             } else if name.starts_with("ring-") {
                 (lamp(part.min, part.max, index), Finish::Plain.code())
             } else if name.starts_with("pad-") {
-                (Vec4::ZERO, Finish::Silicone.code())
+                // Where it is struck, for the wear in the middle of its dish.
+                let middle = lamp(part.min, part.max, index);
+                let finish = Finish::Silicone.code();
+                (Vec4::ZERO, Vec4::new(finish.x, 0.0, middle.x, middle.y))
             } else if ["key-", "knob-", "setting-", "fader-cap"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))

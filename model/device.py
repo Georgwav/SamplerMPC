@@ -1241,20 +1241,21 @@ key("shift", 0, 20, 5, 2, "SHIFT", light=True, ink=PRINT_SHIFT)
 
 # Right block, a row per job, read top down. First what the pads play (notes of one sound, or one
 # sound soft to hard); then how they play (repeating, moving the effects); then which pads and how
-# hard; last, recording: knob moves and timing, right above SELECT and the transport.
+# hard; last, the tempo, right above SELECT, which sets it.
 key("notes", 17, 2, 2.5, 2, "NOTES", light=True, second="CHORDS")
 key("levels", 19.5, 2, 2.5, 2, "SOFT TO HARD", light=True, second="LEVELS KIND")
 key("repeat", 17, 4, 2.5, 2, "REPEAT", light=True, second="LATCH")
 key("fx", 19.5, 4, 2.5, 2, "FX PADS", light=True)
 key("bank", 17, 6, 2.5, 2, "BANK", light=True, second="PREV")
 key("full", 19.5, 6, 2.5, 2, "ALWAYS HARD", light=True)
-key("auto", 17, 8, 2.5, 2, "KNOB REC", light=True, second="CLEAR")
-key("tc", 19.5, 8, 2.5, 2, "SNAP", light=True, second="SWING")
+# Tempo sits right above SELECT: TAP TEMPO opens the TEMPO page, and SELECT sets it there.
+key("tap", 17, 8, 2.5, 2, "TAP TEMPO", second="MATCH")
+key("click", 19.5, 8, 2.5, 2, "METRONOME", second="TEMPO", light=True)
 knob("select", 17, 10, 5, "SELECT · PUSH", small=True, push=True)
-# Tempo sits right above the transport: tap it in, hear it while you record.
-key("tap", 17, 15, 2.5, 2, "TAP TEMPO", second="MATCH")
-key("click", 19.5, 15, 2.5, 2, "METRONOME", second="TEMPO", light=True)
-key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True)
+# How recording works sits right above RECORD: knob moves, and the timing hits snap to.
+key("auto", 17, 15, 2.5, 2, "KNOB REC", light=True, second="CLEAR")
+key("tc", 19.5, 15, 2.5, 2, "SNAP", light=True, second="SWING")
+key("record", 17, 17, 2.5, 2.5, "RECORD", light=True, glyph=rec_glyph, accent=True, second="COUNT-IN")
 key("overdub", 19.5, 17, 2.5, 2.5, "OVERDUB", light=True, glyph=dub_glyph)
 key("stop", 17, 19.5, 2.5, 2.5, "STOP", glyph=stop_glyph)
 key("play", 19.5, 19.5, 2.5, 2.5, "PLAY", light=True, glyph=play_glyph, second="PREVIEW")

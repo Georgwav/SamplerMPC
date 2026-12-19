@@ -87,12 +87,15 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let soloing = view.strips.iter().any(|strip| strip.solo);
     // Names of the rows, once, at the left, level with what they name.
     // Pan and To echo each have their value written under them, as the MIX page shows it.
-    let (pan_y, send_y, fx_y, fader_y) = (top + 44.0, top + 82.0, top + 120.0, top + 152.0);
+    let pan_y = top + 44.0;
+    let send_y = pan_y + ROW_H + 4.0;
+    let fx_y = send_y + ROW_H + 4.0;
+    let fader_y = fx_y + 32.0;
     let keys_y = y + h - 50.0;
     let fader_h = keys_y - fader_y - 30.0;
     ui.caption("PAD", x, top + 22.0, NAMES);
-    ui.caption("PAN", x, pan_y + 16.0, NAMES);
-    ui.caption("TO ECHO", x, send_y + 16.0, NAMES);
+    ui.caption("PAN", x, pan_y + 20.0, NAMES);
+    ui.caption("TO ECHO", x, send_y + 20.0, NAMES);
     ui.caption("EFFECTS", x, fx_y + 15.0, NAMES);
     ui.caption("LEVEL", x, fader_y + 12.0, NAMES);
     for (index, strip) in view.strips.iter().enumerate() {
@@ -200,7 +203,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         ty += step;
     }
     ty += 10.0;
-    ui.caption("MASTER FX (SHIFT + MIX)", rx, ty + 12.0, side);
+    ui.caption("MASTER FX", rx, ty + 12.0, side);
     ty += 22.0;
     for (index, knob) in view.master.iter().enumerate() {
         // A knob that plays back recorded moves says so, with a key to clear them.
@@ -358,27 +361,27 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
     let groove = [sx + strip_w / 2.0 - 7.0, fader_y, 14.0, fader_h];
     ui.fill(groove, 7.0, ui.inks.tile);
     let level = strip.level.clamp(0.0, 1.0);
-    // Only a strip that is heard fills in; a quiet one keeps just its cap.
+    // Only a strip that is heard fills in, as a slim line in the dark groove; a quiet one
+    // keeps just its cap.
     if heard && level > 0.0 {
         let filled = [
-            groove[0],
+            groove[0] + 4.0,
             fader_y + fader_h * (1.0 - level),
-            14.0,
+            6.0,
             fader_h * level,
         ];
-        ui.fill(filled, 7.0, pad_color(strip.color, ui.inks.light));
+        ui.fill(filled, 3.0, pad_color(strip.color, ui.inks.light));
     }
-    // A cap with a grip line across, so it reads as something to slide.
+    // A cap wider than the groove, ringed in the screen's dark and with a grip line across,
+    // so it stands off any fill and reads as something to slide.
     let cap_y = fader_y + fader_h * (1.0 - level);
     let cap_w = strip_w.min(36.0);
-    let cap_h = if over { 16.0 } else { 14.0 };
+    let cap_h = if over { 22.0 } else { 20.0 };
     let cap_x = sx + (strip_w - cap_w) / 2.0;
     let cap = if heard { ui.inks.ink } else { ui.inks.dim };
-    ui.fill(
-        [cap_x, cap_y - cap_h / 2.0, cap_w, cap_h],
-        RADIUS.small,
-        cap,
-    );
+    let rect_cap = [cap_x, cap_y - cap_h / 2.0, cap_w, cap_h];
+    ui.fill(rect_cap, RADIUS.small, cap);
+    ui.outline(rect_cap, RADIUS.small, ui.inks.back, 2.0);
     ui.fill(
         [cap_x + 6.0, cap_y - 1.0, cap_w - 12.0, 2.0],
         1.0,
@@ -501,8 +504,10 @@ fn out_strip(ui: &mut Ui, out: &Out, rect: [f32; 4], fader_from: f32) {
     );
 }
 
-/// How tall the Pan and To echo rows are to touch.
-const ROW_H: f32 = 24.0;
+/// How tall the Pan and To echo rows are to touch: a fingertip, with the words inside.
+const ROW_H: f32 = 44.0;
+/// The bar and handle in the top of such a row; its words go under, in the same row.
+const BAR_H: f32 = 28.0;
 
 /// A pad's pan in words, as the MIX page writes it.
 fn pan_words(pan: f32) -> String {
@@ -532,9 +537,11 @@ fn bar(
     balance: bool,
     spot: Spot,
 ) {
-    ui.track(rect, share, color, (balance, true), spot);
     let [x, y, w, h] = rect;
-    ui.text(words, x + w / 2.0, y + h + 10.0, 10.0, ui.inks.dim, 0.5, w);
+    ui.track([x, y, w, BAR_H], share, color, (balance, true), spot);
+    ui.text(words, x + w / 2.0, y + h - 4.0, 10.0, ui.inks.dim, 0.5, w);
+    // The whole row takes the finger, words and all.
+    ui.hit(rect, spot);
 }
 
 /// A key small enough for a mixer strip: outlined, filled in while on.

@@ -34,7 +34,9 @@ pub struct PartState {
     /// An LED's lens on the part, in the part's own frame: centre x and z, half width and depth.
     /// On a cap holding an LED it is that LED's, and `glow` is the light it spills into the cap.
     pub lamp: Vec4,
-    /// What the part is made of beyond its material: a [`Finish`] as a number, the rest unused.
+    /// What the part is made of beyond its material: a [`Finish`] as a number; then, on a cap
+    /// holding an LED, how hard that LED is flashing from a hit (0 at rest, up to 2); then, on a
+    /// pad, the middle of its top in its own frame, x and z, where fingers have worn it.
     pub finish: Vec4,
 }
 
@@ -128,6 +130,8 @@ pub struct Renderer {
     /// How many pictures in a row have shown the same thing, and what that was.
     still: u32,
     last: Vec<u8>,
+    /// What the shadow map was last drawn from: the sun's view and every part's place.
+    shadowed: Vec<u8>,
     /// The full-window screen, drawn instead of the device while it is open.
     panel_pipeline: wgpu::RenderPipeline,
     panel: Option<((u32, u32), wgpu::Texture, wgpu::BindGroup)>,
@@ -517,6 +521,7 @@ impl Renderer {
             keep,
             still: 0,
             last: Vec::new(),
+            shadowed: Vec::new(),
             panel_pipeline,
             panel: None,
             targets: None,
@@ -643,7 +648,12 @@ impl Renderer {
             .write_buffer(&self.parts, 0, bytemuck::cast_slice(parts));
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        // The shadows only move when something does: a still view being refined, or a new
+        // picture on the screen, keeps the map it has.
+        let mut shadowed = bytemuck::bytes_of(&light).to_vec();
+        shadowed.extend_from_slice(bytemuck::cast_slice(parts));
+        if shadowed != self.shadowed {
+            self.shadowed = shadowed;
             let mut pass = pass(&mut encoder, &[], Some(&self.shadow_map));
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.scene_group, &[]);
@@ -1057,6 +1067,9 @@ fn lit_source() -> String {
         ("OCCLUSION", number("material.occlusion.strength")),
         ("SCREEN_GLASS", number("material.glass.reflection")),
         ("SCREEN_GLOW", number("material.glass.glow")),
+        ("SMUDGE", number("material.glass.smudge.share")),
+        ("SMUDGE_BLUR", number("material.glass.smudge.blur")),
+        ("SMUDGE_HAZE", number("material.glass.smudge.haze")),
         ("ROOM_TONE", number("studio.room")),
         ("LENS_COLOR", format!("vec3f({lr:?}, {lg:?}, {lb:?})")),
         ("LENS_ROUGHNESS", number("material.lens.roughness")),
@@ -1065,6 +1078,9 @@ fn lit_source() -> String {
         ("LENS_EDGE", number("material.lens.edge")),
         ("SPILL", number("material.lens.spill")),
         ("SPILL_REACH", number("material.lens.reach")),
+        ("HIT_REACH", number("material.lens.hit.reach")),
+        ("HIT_WASH", number("material.lens.hit.wash")),
+        ("HIT_EDGE", number("material.lens.hit.edge")),
         ("PLASTIC_SIZE", number("material.plastic.size")),
         ("PLASTIC_STRENGTH", number("material.plastic.strength")),
         ("PLASTIC_JITTER", number("material.plastic.roughnessJitter")),
@@ -1078,6 +1094,9 @@ fn lit_source() -> String {
             number("material.plastic.translucency.cap"),
         ),
         ("PAD_SHEEN", number("material.plastic.sheen")),
+        ("WEAR_RADIUS", number("material.plastic.wear.radius")),
+        ("WEAR_POLISH", number("material.plastic.wear.polish")),
+        ("WEAR_DARKEN", number("material.plastic.wear.darken")),
         ("RING_HOTSPOTS", number("material.ringLight.hotspots")),
         ("RING_RIPPLE", number("material.ringLight.ripple")),
         ("RING_LEAK", number("material.ringLight.leak")),

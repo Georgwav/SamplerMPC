@@ -7,7 +7,16 @@ use crate::project::model::{Origin, SoundId};
 
 /// The slowest and fastest tempo a sequence can have.
 pub const SLOWEST: f64 = 40.0;
+/// What the touch screen's footer says while a BPM is typed there: its own keys, not the
+/// computer's, and only while typing lasts.
+pub const TOUCH_TEMPO_HINT: &str = "Type a tempo or tap a key under it. Tap outside: done";
 pub const FASTEST: f64 = 240.0;
+
+/// A held tempo minus or plus: the wait before it repeats, how often it then steps,
+/// and how many single steps before it moves five at a time.
+const HOLD_WAIT: Duration = Duration::from_millis(400);
+const HOLD_EVERY: Duration = Duration::from_millis(90);
+const HOLD_SLOW_STEPS: u32 = 10;
 
 /// A key pressed while a BPM is being typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +171,47 @@ impl App {
             (now - 0.05).ceil() + f64::from(by)
         };
         self.set_tempo(tempo);
+    }
+
+    /// The touch screen's tempo minus or plus goes down: one step now, and more while held.
+    pub fn hold_tempo(&mut self, by: i32) {
+        self.step_tempo(by, self.shift);
+        self.tempo_held = Some((by, Instant::now(), 0));
+    }
+
+    /// When the held minus or plus steps next: after a wait, then quickly.
+    pub(super) fn next_tempo_step(&self) -> Option<Instant> {
+        let (_, since, steps) = self.tempo_held?;
+        Some(since + HOLD_WAIT + HOLD_EVERY * steps)
+    }
+
+    /// Held minus or plus: a BPM a step, and five once it has gone on a while.
+    pub(super) fn follow_tempo_hold(&mut self) {
+        if self.os.is_none() {
+            self.tempo_held = None;
+        }
+        while let Some(due) = self.next_tempo_step()
+            && Instant::now() >= due
+            && let Some((by, since, steps)) = self.tempo_held
+        {
+            let fast = if steps >= HOLD_SLOW_STEPS { 5 } else { 1 };
+            self.step_tempo(by * fast, self.shift);
+            self.tempo_held = Some((by, since, steps + 1));
+        }
+    }
+
+    /// Typing a BPM, a key under it moves the tempo: from what is typed, if it is a tempo,
+    /// else from the tempo now. Typing goes on, so another key or digits can follow.
+    pub fn nudge_typed_tempo(&mut self, by: i32) {
+        self.leave_typing_tempo();
+        self.step_tempo(by, false);
+        self.start_typing_tempo();
+    }
+
+    /// Typing a BPM, a key under it with a common tempo sets it and stops typing.
+    pub fn preset_tempo(&mut self, tempo: u16) {
+        self.typing_tempo = None;
+        self.set_tempo(f64::from(tempo));
     }
 
     /// What has been typed so far, while a BPM is being typed.
@@ -360,10 +410,16 @@ mod tests {
     fn a_push_on_the_tempo_page_sets_the_count_in_and_a_click_on_the_bpm_starts_typing() {
         let mut app = app();
         app.screen = super::super::Screen::Tempo;
-        // The device has no digits: its push sets the count-in, never tenths or typing.
+        // The device has no digits: SHIFT + push sets the count-in, never tenths or typing.
+        app.shift = true;
         app.push_select();
+        app.shift = false;
         assert_eq!(app.typed_tempo(), None);
         assert!(app.count_first && !app.fine_tempo());
+        // A plain push is done: back HOME.
+        app.push_select();
+        assert_eq!(app.screen, super::super::Screen::Home);
+        app.screen = super::super::Screen::Tempo;
         app.shift = true;
         assert!(app.fine_tempo(), "SHIFT + turn steps 0.1 BPM");
         app.shift = false;

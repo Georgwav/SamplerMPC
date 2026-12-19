@@ -192,6 +192,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&app.home);
     }
 
+    /// Save and Export are a plain key in the top bar, beside the transport, on a usual
+    /// window: not only the small pill in the footer.
+    #[test]
+    fn save_and_export_is_a_key_in_the_top_bar() {
+        use super::super::tests::middle;
+        let mut app = app();
+        app.open_os();
+        let (_, hits) = crate::screen::os::draw(&app.os_view(), (1440, 900), 1.0);
+        let key = hits
+            .into_iter()
+            .find(|hit| hit.spot == Spot::Project(ProjectSpot::Show) && hit.rect[1] < 60.0)
+            .expect("drawn in the top bar");
+        app.os_press(key, middle(key));
+        assert!(app.os_project().is_some());
+    }
+
+    /// The touch screen's tempo hint lasts as long as typing does, and a hint from one tab
+    /// is gone on the next.
+    #[test]
+    fn hints_go_with_their_popup_and_their_tab() {
+        use super::super::tests::{find_on, middle};
+        let mut app = app();
+        let tempo = find_on(&mut app, Tab::Main, |spot| *spot == Spot::Tempo);
+        app.os_press(tempo, middle(tempo));
+        app.os_release(tempo);
+        assert_eq!(app.os_view().hint, crate::app::tempo::TOUCH_TEMPO_HINT);
+        assert!(!app.os_view().hint.contains("Esc"));
+        let set = find_on(&mut app, Tab::Main, |spot| {
+            matches!(spot, Spot::TempoSet(_))
+        });
+        app.os_press(set, middle(set));
+        assert_eq!(app.os_view().hint, "");
+        app.say("About the Main tab");
+        let grid = find_on(&mut app, Tab::Main, |spot| *spot == Spot::Tab(Tab::Grid));
+        app.os_press(grid, middle(grid));
+        assert_eq!(app.os_view().hint, "");
+    }
+
     #[test]
     fn naming_starts_empty_and_an_empty_name_changes_nothing() {
         let mut app = app();

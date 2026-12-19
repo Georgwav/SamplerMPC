@@ -5,7 +5,8 @@ use crate::app::TIMINGS;
 use crate::project::model::PPQ;
 use crate::project::model::{Event, Sequence};
 use crate::screen::os::{
-    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, lane_level, length_at, length_level, length_words,
+    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, lane_level, lane_words, length_at, length_level,
+    length_words,
 };
 
 /// Keys of the piano roll the grid shows at once.
@@ -180,7 +181,7 @@ impl App {
                             self.set_hit(pad, step, tune, false);
                             self.say("Hit erased. ERASE again: off");
                         }
-                        self.os_paint = Some(false);
+                        self.os_paint = Some((false, (row, step)));
                         return true;
                     }
                     // In the piano roll a note is drawn by dragging right, and pressing
@@ -202,7 +203,7 @@ impl App {
                         Some(tune) if on => {
                             self.os_stretch = Some((step as u32 * self.cell_ticks(), tune));
                         }
-                        _ => self.os_paint = Some(on),
+                        _ => self.os_paint = Some((on, (row, step))),
                     }
                 }
             }
@@ -258,11 +259,16 @@ impl App {
                 }
             }
             Spot::Cells { .. } => {
-                if let (Some(on), Some((row, step))) = (self.os_paint, hit.cell(x, y)) {
-                    let (pad, tune) = self.cell_at(row);
-                    if self.has_hit(pad, step, tune) != on {
-                        self.set_hit(pad, step, tune, on);
+                if let (Some((on, last)), Some(now)) = (self.os_paint, hit.cell(x, y)) {
+                    // Every cell between the last one and this, so a quick swipe leaves no
+                    // gaps however few moves it sends.
+                    for (row, step) in cells_between(last, now) {
+                        let (pad, tune) = self.cell_at(row);
+                        if self.has_hit(pad, step, tune) != on {
+                            self.set_hit(pad, step, tune, on);
+                        }
                     }
+                    self.os_paint = Some((on, now));
                 }
             }
             Spot::Lane { .. } => self.set_lane(hit, x, y, false),
@@ -441,13 +447,26 @@ impl App {
         let cell = self.cell_ticks();
         let shown =
             move |tune: i8| notes.is_none_or(|low| (low..low.saturating_add(KEYS)).contains(&tune));
+        let here = |event: &Event| {
+            event.pad == pad && (event.tick / cell) as usize == step && shown(event.tune)
+        };
+        // Anywhere in the step's column: the hit there takes the strength, and the line
+        // under the page says it, since a finger hides the bar it sets.
+        if !self.sequence().tracks[track].events.iter().any(here) {
+            self.say(format!("{} has no hit on this step", self.name()));
+            return;
+        }
         self.edit_sequence("strength", |sequence| {
             for event in &mut sequence.tracks[track].events {
-                if event.pad == pad && (event.tick / cell) as usize == step && shown(event.tune) {
+                if here(event) {
                     event.velocity = velocity;
                 }
             }
         });
+        self.say(format!(
+            "Strength {}",
+            lane_words(0, f32::from(velocity) / 127.0)
+        ));
     }
 
     /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
@@ -462,7 +481,7 @@ impl App {
                 snap_onto(&mut track.events, snap, ticks, |_| true);
             }
         });
-        self.say("Every pad's hits are on the grid. UNDO takes it back");
+        self.say("Every pad's hits are on the grid. Undo takes it back");
     }
 
     pub(in crate::app) fn grid_tool(&mut self, tool: GridTool) {
@@ -556,6 +575,21 @@ fn snap_onto(events: &mut Vec<Event>, snap: u32, ticks: u32, which: impl Fn(&Eve
     events.sort_by_key(|event| event.tick);
 }
 
+/// The cells a straight line from one cell to another crosses, the first left out: what a
+/// drag went over between two moves.
+fn cells_between(from: (usize, usize), to: (usize, usize)) -> Vec<(usize, usize)> {
+    let (rows, steps) = (to.0 as i64 - from.0 as i64, to.1 as i64 - from.1 as i64);
+    let count = rows.abs().max(steps.abs());
+    (1..=count)
+        .map(|at| {
+            let along = |start: usize, by: i64| {
+                (start as f64 + by as f64 * at as f64 / count as f64).round() as usize
+            };
+            (along(from.0, rows), along(from.1, steps))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod erase_tests {
     use super::super::tests::{app, find_on};
@@ -585,5 +619,66 @@ mod erase_tests {
         app.os_press(cells, (x + step_w * 2.5, row_y));
         app.os_release(cells);
         assert!(!app.has_hit(pad, 2, None), "and not put back");
+    }
+
+    /// A quick swipe along a row lights every step it crosses, even when the pointer jumps
+    /// several cells between two moves.
+    #[test]
+    fn a_swipe_along_a_row_paints_every_step_it_crosses() {
+        let mut app = app();
+        let cells = find_on(&mut app, Tab::Grid, |spot| {
+            matches!(spot, Spot::Cells { .. })
+        });
+        let [x, y, w, h] = cells.rect;
+        let steps = app.os_view().grid.steps;
+        let (row_y, step_w) = (y + h / 16.0 * 7.5, w / steps as f32);
+        let pad = app.bank * PADS_PER_BANK + 7;
+        app.sequence_mut_for_test().tracks[0].events.clear();
+        app.os_press(cells, (x + step_w * 0.5, row_y));
+        for at in [3.5, 7.5, 15.5] {
+            app.os_drag(cells, (x + step_w * at, row_y), (step_w * (at - 0.5), 0.0));
+        }
+        app.os_release(cells);
+        for step in 0..16 {
+            assert!(app.has_hit(pad, step, None), "step {step} is lit");
+        }
+        assert_eq!(cells_between((0, 0), (2, 4)).len(), 4);
+    }
+
+    /// A tap anywhere in a step's column of the Strength lane sets that hit, high or low,
+    /// on the stem or beside it, and the line under the page says how strong.
+    #[test]
+    fn a_tap_anywhere_in_a_column_sets_its_strength_and_says_it() {
+        let mut app = app();
+        let events = &mut app.sequence_mut_for_test().tracks[0].events;
+        events.clear();
+        events.push(Event {
+            tick: 2 * STEP,
+            pad: 0,
+            velocity: 100,
+            tune: 0,
+            length: STEP,
+            chance: 100,
+            ratchet: 1,
+            shape: Default::default(),
+        });
+        app.select(0);
+        let lane = find_on(&mut app, Tab::Grid, |spot| {
+            matches!(spot, Spot::Lane { .. })
+        });
+        let [x, _, w, _] = lane.rect;
+        let step_w = w / app.os_view().grid.steps as f32;
+        let (floor, room) = (lane.rect[1] + lane.rect[3] - 2.0, lane.rect[3] - 20.0);
+        // Near the column's left edge, well off the stem, at 40% of the way up.
+        app.os_press(lane, (x + step_w * 2.1, floor - room * 0.4));
+        app.os_release(lane);
+        let velocity = app.sequence().tracks[0].events[0].velocity;
+        assert!((49..=53).contains(&velocity), "{velocity}");
+        let percent = (f32::from(velocity) / 127.0 * 100.0).round();
+        assert_eq!(app.os_view().hint, format!("Strength {percent}%"));
+        // A column with no hit of the pad says so, and changes nothing.
+        app.os_press(lane, (x + step_w * 5.5, floor - room * 0.9));
+        assert!(app.os_view().hint.contains("no hit on this step"));
+        assert_eq!(app.sequence().tracks[0].events[0].velocity, velocity);
     }
 }

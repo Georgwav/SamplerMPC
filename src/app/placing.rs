@@ -90,6 +90,11 @@ impl App {
             }
             _ => "Every pad is used: press a pad to replace its sound".to_owned(),
         };
+        // A sound brought in on another tab goes back there once it is on a pad, to work on it.
+        self.placing_tab = match (&placing, self.os) {
+            (Placing::Sound(_), Some(tab)) if tab != Tab::Main => Some(tab),
+            _ => None,
+        };
         self.placing = Some(placing);
         self.pending.replace_at = None;
         if self.os.is_some() {
@@ -159,6 +164,7 @@ impl App {
         self.pending.replace_at = None;
         if let Some(placing) = self.placing.take() {
             self.put(placing, index);
+            self.back_from_placing();
             self.hear_placed(index);
         }
     }
@@ -194,12 +200,23 @@ impl App {
     pub(super) fn cancel_placing(&mut self) {
         self.pending.replace_at = None;
         if self.leave_fresh() {
+            self.back_from_placing();
             return;
         }
         if self.placing.take().is_some() {
             self.say("Nothing was put on a pad");
+            self.back_from_placing();
         }
         self.changed = true;
+    }
+
+    /// The touch screen goes back to the tab a placed sound came from.
+    pub(super) fn back_from_placing(&mut self) {
+        if let Some(tab) = self.placing_tab.take()
+            && self.os.is_some()
+        {
+            self.os = Some(tab);
+        }
     }
 
     /// What is waiting goes on pad `at`; on a pad in use it takes the place of what was there,
@@ -213,6 +230,7 @@ impl App {
                 let pad = super::library::new_pad(id, sound);
                 let was = self.sound_on(at);
                 self.select(at);
+                self.ready_now = Some(at);
                 // On a pad in use only the sound changes: its level, pan, effects and mode
                 // stay, as the touch screen's Replace does.
                 self.edit_pad("put", |old| {
@@ -353,6 +371,10 @@ impl App {
 
     pub(crate) fn pad_role(&self) -> PadRole {
         let notes_or_levels = self.scale.is_some() || self.levels;
+        // On STEPS, SHIFT + pad picks the sound to edit, as its hint says, even while ERASE is
+        // on: ERASE's own SHIFT layer, CLEAR PAD, is SHIFT + ERASE there.
+        let steps_pick = self.shift && self.screen == Screen::Steps && !self.clearing;
+        let erasing = self.erase && !steps_pick;
         if self.placing.is_some() {
             PadRole::Place
         } else if self.copy {
@@ -363,11 +385,11 @@ impl App {
             PadRole::Solo
         } else if self.mute {
             PadRole::Mute
-        } else if self.erase && (self.clearing || self.shift || self.clear_asked().is_some()) {
+        } else if erasing && (self.clearing || self.shift || self.clear_asked().is_some()) {
             PadRole::Clear
-        } else if self.erase && self.screen == Screen::Steps {
+        } else if erasing && self.screen == Screen::Steps {
             PadRole::EraseStep
-        } else if self.erase {
+        } else if erasing {
             PadRole::Erase
         } else if self.xy {
             PadRole::Fx
@@ -407,6 +429,14 @@ impl App {
     /// While a key changes what the pads do: what is on, and how to leave it. Both screens
     /// show it as a strip that stays until it is left. It names what the pads do now, never a
     /// mode they are not following.
+    /// The pads with a sound that are muted, in every bank.
+    fn muted_pads(&self) -> Vec<usize> {
+        (self.pads().iter().enumerate())
+            .filter(|(_, pad)| pad.mute && !pad.layers.is_empty())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     pub(crate) fn banner(&self) -> Option<(String, String)> {
         // A sample take runs on every page, so it is named before any pad mode.
         if let Some(take) = self.take_banner() {
@@ -540,6 +570,17 @@ impl App {
                     },
                 )
             }
+            // Muted pads stay muted after MUTE is off: at HOME the banner keeps them in sight.
+            PadRole::Play if self.screen == Screen::Home && !self.muted_pads().is_empty() => {
+                let pads: Vec<_> = (self.muted_pads().into_iter())
+                    .map(Self::label_of)
+                    .collect();
+                let what = match pads.len() {
+                    1..=4 => format!("Muted: {}", pads.join(" ")),
+                    many => format!("{many} pads muted"),
+                };
+                (what, "MUTE, then a muted pad: hear it again".to_owned())
+            }
             PadRole::Put(_) | PadRole::Play if self.latch && !self.latched.is_empty() => (
                 self.repeat_words().trim_end_matches(". ").to_owned(),
                 format!(
@@ -634,7 +675,15 @@ impl App {
             }
             Takes::Mute => {
                 self.mute = false;
-                self.say("Mute is off");
+                // Leaving the keys doesn't unmute anything, so it says which pads stay muted.
+                let pads: Vec<_> = (self.muted_pads().into_iter())
+                    .map(Self::label_of)
+                    .collect();
+                match pads.len() {
+                    0 => self.say("Mute is off"),
+                    1..=4 => self.say(format!("Mute keys off. Still muted: {}", pads.join(" "))),
+                    many => self.say(format!("Mute keys off. {many} pads stay muted")),
+                }
             }
             Takes::Erase => {
                 (self.erase, self.clearing) = (false, false);
@@ -830,7 +879,10 @@ mod pad_role_tests {
         );
         app.press(Key::Back);
         assert_eq!(app.pad_role(), PadRole::Play);
-        assert!(app.banner().is_none());
+        // MUTE is off, but the muted pad stays in sight at HOME.
+        let (what, leave) = app.banner().expect("the muted pad is named");
+        assert_eq!(what, format!("Muted: {}", App::label_of(2)));
+        assert!(leave.starts_with("MUTE"), "{leave}");
     }
 
     #[test]
@@ -1035,5 +1087,23 @@ mod pad_role_tests {
         assert_eq!(app.pad_role(), PadRole::Steps);
         let (what, _) = app.banner().unwrap();
         assert!(what.starts_with("Steps"), "{what}");
+    }
+
+    /// A sound placed from the touch screen's Sample tab lands on its pad, and the screen goes
+    /// back to Sample to work on it. Cancelling goes back too.
+    #[test]
+    fn a_sound_placed_from_a_tab_goes_back_to_it() {
+        use crate::screen::os::Tab;
+        let mut app = app();
+        let id = app.pads()[0].layers[0].sound;
+        app.open_os();
+        app.os = Some(Tab::Sample);
+        app.start_placing(super::Placing::Sound(id));
+        assert_eq!(app.os, Some(Tab::Main), "the pads come up to press one");
+        app.press_pad(15, 100);
+        assert_eq!(app.os, Some(Tab::Sample));
+        app.start_placing(super::Placing::Sound(id));
+        app.cancel_placing();
+        assert_eq!(app.os, Some(Tab::Sample));
     }
 }

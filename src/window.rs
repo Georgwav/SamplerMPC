@@ -983,10 +983,10 @@ impl Desk {
                     } else {
                         by.x - by.y
                     };
-                    let length = if control == Control::Fader {
-                        self.slide()
-                    } else {
-                        KNOB_DRAG
+                    let length = match control {
+                        Control::Fader => self.slide(),
+                        Control::Knob(knob) if knob < 3 => KNOB_DRAG / self.app.dial_reach(knob),
+                        _ => KNOB_DRAG,
                     };
                     grip.share = (grip.share + turn * fine / length).clamp(0.0, 1.0);
                     self.set(control, grip.share);
@@ -1055,8 +1055,10 @@ impl Desk {
             return;
         };
         self.hold(control, false);
-        if let Control::Pad(pad) = control {
-            self.app.release_pad(pad);
+        match control {
+            Control::Pad(pad) => self.app.release_pad(pad),
+            Control::Key(key) => self.app.let_go(key),
+            _ => {}
         }
         let clicked = grip.is_some_and(|grip| grip.moved <= STILL);
         if control == Control::Knob(SELECT) && clicked && self.app.push_select() {
@@ -1088,7 +1090,11 @@ impl Desk {
                     Some((last, share, at)) if last == id && at.elapsed() < DOUBLE_CLICK => share,
                     _ => self.share(control),
                 };
-                let share = (from + by / 600.0).clamp(0.0, 1.0);
+                let reach = match control {
+                    Control::Knob(knob) if knob < 3 => self.app.dial_reach(knob),
+                    _ => 1.0,
+                };
+                let share = (from + by * reach / 600.0).clamp(0.0, 1.0);
                 self.scrolled = Some((id, share, Instant::now()));
                 self.set(control, share);
             }
@@ -1262,6 +1268,8 @@ impl Desk {
             self.hold(Control::Key(key), down);
             if down {
                 self.app.press(key);
+            } else {
+                self.app.let_go(key);
             }
         }
     }

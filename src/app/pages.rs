@@ -20,6 +20,8 @@ const BARS: usize = 220;
 pub(super) const FADER: usize = 4;
 /// The popup for the REC GAIN knob on the back.
 pub(super) const GAIN: usize = 5;
+/// Added to a knob's popup index when it was turned with SHIFT held.
+pub(super) const SHIFTED: usize = 8;
 pub(super) const POPUP: std::time::Duration = std::time::Duration::from_millis(1200);
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 /// Chops a part a beat long, at the sound's own tempo.
@@ -43,6 +45,10 @@ pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
 
 /// The rows at the top of BEAT, always in the same place: save, a new beat, export.
 const BEAT_HEAD: usize = 3;
+/// How much of the tempo's range a hand's turn of its knob covers: 60 BPM a usual turn.
+const TEMPO_REACH: f64 = 0.3;
+/// SONG's rows between the sequences and the parts: a copy and a new sequence.
+const SONG_MAKE: usize = 2;
 /// The row of BEAT that opens EXPORT, where BACK from EXPORT lands.
 pub(super) const BEAT_EXPORT_ROW: usize = 2;
 
@@ -306,6 +312,8 @@ impl App {
                     format!("Step {}: turn the knobs. Let go untouched: off", row + 1)
                 } else if self.step().is_some() {
                     "Lit pad: a tap takes it away. Hold it and turn a knob: change it".into()
+                } else if self.pad_is_empty() {
+                    self.empty_steps_words()
                 } else if self.bar_empty(bar) && bar > 0 && !self.bar_empty(bar - 1) {
                     format!(
                         "Bar {} is empty. COPY: bar {bar} onto bar {}",
@@ -314,11 +322,11 @@ impl App {
                     )
                 } else if bar + 1 < bars {
                     format!(
-                        "Pads are the steps. Turn SELECT past {per}: bar {}{dots}",
+                        "SHIFT + pad: sound. Turn SELECT past {per}: bar {}{dots}",
                         bar + 2
                     )
                 } else if bars > 1 {
-                    format!("Pads are the steps. Turn SELECT back: bar {bar}{dots}")
+                    format!("SHIFT + pad: sound. Turn SELECT back: bar {bar}{dots}")
                 } else if !dots.is_empty() {
                     format!("Press pads to add steps{dots}. SHIFT + pad: sound")
                 } else {
@@ -369,11 +377,11 @@ impl App {
                     ),
                     None if self.swing_selected() => (
                         format!("Swing {:.0}%", sequence.swing * 100.0),
-                        "SELECT: swing. SHIFT+SNAP: tempo. Push: count-in on/off",
+                        "SELECT: swing. Push: done. SHIFT + push: count-in",
                     ),
                     None => (
                         format!("{} BPM", bpm_words(sequence.tempo)),
-                        "SELECT: BPM (SHIFT: 0.1). Push: count-in on/off",
+                        "SELECT: BPM (SHIFT: 0.1). Push: done. SHIFT + push: count-in",
                     ),
                 };
                 ("TEMPO".into(), Body::Words { big, small }, hint)
@@ -526,7 +534,12 @@ impl App {
     /// The knob turned a moment ago, with its value.
     fn popup(&self) -> Option<Popup> {
         let (knob, _) = self.popup.filter(|(_, at)| at.elapsed() < POPUP)?;
-        let (name, value, share) = match self.dials().get(knob) {
+        // A knob turned with SHIFT says what it set (tempo, swing, bars), even once SHIFT is up.
+        let (knob, dials) = match knob.checked_sub(SHIFTED) {
+            Some(knob) => (knob, self.dials_with(true)),
+            None => (knob, self.dials_with(false)),
+        };
+        let (name, value, share) = match dials.get(knob) {
             // Space is the reverb: said where its value shows big, for anyone looking for one.
             Some(dial) if dial.name == "Space" => {
                 ("Space (reverb)".to_owned(), dial.value.clone(), dial.share)
@@ -617,9 +630,10 @@ impl App {
                 "SAMPLE".into(),
                 meter(
                     "Ready",
-                    format!("Records {from}, then you press a pad for it"),
+                    format!("Records {from}. REC GAIN on the back sets the level"),
                 ),
-                "REC or push SELECT to start. REC GAIN on the back sets the level",
+                // Someone with a file in hand presses SAMPLE too: it says where files go.
+                "REC or push SELECT to start. Have a file? Drag it onto the window",
             ),
         }
     }
@@ -1116,6 +1130,11 @@ impl App {
     // ---------- the three knobs ----------
 
     pub fn dials(&self) -> [Dial; 3] {
+        self.dials_with(self.shift)
+    }
+
+    /// The knobs' dials, with or without SHIFT's tempo layer.
+    fn dials_with(&self, shift: bool) -> [Dial; 3] {
         let pad = self.pad().cloned().unwrap_or_default();
         let layer = self.selection.layer_of(&self.project);
         let sequence = self.sequence();
@@ -1130,7 +1149,7 @@ impl App {
         );
         // One SHIFT layer on every page: tempo, swing, bars. The click is METRONOME's. EXPORT
         // keeps SHIFT for its bit depth.
-        if self.shift && !matches!(self.screen, Screen::Sounds | Screen::Export) {
+        if shift && !matches!(self.screen, Screen::Sounds | Screen::Export) {
             return self.tempo_dials(bars_dial);
         }
         match self.screen {
@@ -1510,6 +1529,7 @@ impl App {
         let bars = 1 << choice(share, BAR_CHOICES);
         if self.shift && !matches!(self.screen, Screen::Sounds | Screen::Export) {
             self.shift_turned();
+            self.popup = Some((SHIFTED + index.min(2), std::time::Instant::now()));
             match index {
                 0 => self.set_tempo(tempo),
                 1 => self.edit_sequence("swing", |one| one.swing = swing),
@@ -1646,12 +1666,25 @@ impl App {
         });
     }
 
+    /// How much of a knob's range a hand's turn of it covers, against the usual whole range:
+    /// tempo turns slower, a BPM every few points of a drag, so 90 is easy to land on and a
+    /// long turn still goes from 60 to 180.
+    pub fn dial_reach(&self, index: usize) -> f64 {
+        match self.dials().get(index).map(|dial| dial.name) {
+            Some("Tempo") => TEMPO_REACH,
+            _ => 1.0,
+        }
+    }
+
     /// Turns a knob by one small step, for the keyboard.
     pub fn nudge(&mut self, index: usize, by: f64) {
         let dial = &self.dials()[index];
         if dial.name == "Tempo" {
             // A BPM a step; on the Tempo page SHIFT makes it 0.1 BPM.
             let fine = self.screen == Screen::Tempo && self.fine_tempo();
+            // Its big value pops up as every knob's does, also once SHIFT is up.
+            let shifted = if self.shift { SHIFTED } else { 0 };
+            self.popup = Some((shifted + index.min(2), std::time::Instant::now()));
             self.shift_turned();
             return self.step_tempo(by.signum() as i32, fine);
         }
@@ -1789,7 +1822,8 @@ impl App {
 
     fn set_effect(&mut self, kind: EffectKind, share: f64) {
         let amount = share as f32;
-        let off = (amount - neutral(kind)).abs() < 0.015;
+        // Off only within half a knob click of neutral, so the first click turns it on.
+        let off = (amount - neutral(kind)).abs() < 0.005;
         let full = self.pad().is_some_and(|pad| {
             pad.inserts.len() >= MAX_INSERTS && pad.inserts.iter().all(|one| one.kind != kind)
         });
@@ -1835,7 +1869,14 @@ impl App {
     pub fn turn_select(&mut self, steps: i32) {
         self.spend_shift();
         self.changed = true;
-        self.copy_offer = None;
+        self.select_turned = Some(std::time::Instant::now());
+        // Turning SELECT passes on the copy offer: its words go with it.
+        if self.copy_offer.take().is_some() {
+            self.say(format!(
+                "{} stays empty: SELECT was turned, so no copy",
+                self.sequence().name
+            ));
+        }
         if self.screen == Screen::Tempo {
             // SELECT steps the tempo here, a BPM a turn; with SHIFT held, 0.1 BPM. After
             // SHIFT + SNAP it steps the swing, a percent a turn.
@@ -1932,7 +1973,9 @@ impl App {
             Screen::Beats => self.push_beats(),
             Screen::Export if !self.exporting() => self.export(),
             Screen::Export => {}
-            Screen::Tempo => self.toggle_count_in(),
+            // A push confirms, as a beginner expects; the count-in is SHIFT's.
+            Screen::Tempo if self.shift => self.toggle_count_in(),
+            Screen::Tempo => self.back(),
             Screen::Sample => self.toggle_take(),
             // ERASE removes sounds of this beat only: the Add and Library rows do nothing.
             Screen::Sounds if self.erase && self.row == 0 => {
@@ -1993,6 +2036,9 @@ impl App {
             }
             Screen::Chop => self.push_chop(),
             Screen::Steps if self.shift => self.snap_hits(),
+            Screen::Steps if self.step().is_none() && self.pad_is_empty() => {
+                self.say(self.empty_steps_words());
+            }
             Screen::Steps => self.toggle_step(100),
             // A push hears the strip's pad; muting is MUTE's job, so it never happens by surprise.
             Screen::Mix => self.preview(),
@@ -2064,7 +2110,7 @@ impl App {
 
     /// The row of the SONG page a part is on, under the rows that add a sequence.
     fn part_row(&self, at: usize) -> usize {
-        self.project.sequences.len() + at
+        self.project.sequences.len() + SONG_MAKE + at
     }
 
     /// The row of the SONG page that adds a sequence: one each, on top, always in place.
@@ -2078,12 +2124,12 @@ impl App {
         let parts = self.project.song.len();
         match self.row {
             row if row < sequences => SongRow::Sequence(row),
-            row if row < sequences + parts => SongRow::Part(row - sequences),
-            row => match row - sequences - parts {
-                0 => SongRow::New,
-                1 => SongRow::Copy,
-                _ => SongRow::Beat,
-            },
+            row if row == sequences => SongRow::Copy,
+            row if row == sequences + 1 => SongRow::New,
+            row if row < sequences + SONG_MAKE + parts => {
+                SongRow::Part(row - sequences - SONG_MAKE)
+            }
+            _ => SongRow::Beat,
         }
     }
 
@@ -2117,8 +2163,8 @@ impl App {
     }
 
     /// The SONG page's rows, and its hint for the row SELECT is on. A row for each sequence
-    /// that adds it at the end, on top where they never move; the song's parts in the order
-    /// they play; then making a sequence, and the beat.
+    /// that adds it at the end, on top; then making a sequence; then the song's parts in
+    /// the order they play, so adding one never moves a row above; the beat is last.
     fn song_page(&self) -> (Vec<(String, String)>, String) {
         let shown = self.sequence().name.clone();
         let mut rows: Vec<(String, String)> = (self.project.sequences.iter())
@@ -2130,6 +2176,13 @@ impl App {
                 (format!("Add {} to the song", one.name), note)
             })
             .collect();
+        // The part the song is playing says so, as it plays.
+        let playing = (self.song && self.playing())
+            .then(|| crate::project::pattern::song_part(&self.project, self.rate, self.position()))
+            .flatten();
+        // The copy first: a variation of what is there is what a new part usually is.
+        rows.push((format!("Make a copy of {shown}"), String::new()));
+        rows.push(("Make a new, empty sequence".into(), String::new()));
         rows.extend(self.project.song.iter().enumerate().map(|(at, step)| {
             let name = self
                 .sequence_place(step.sequence)
@@ -2138,11 +2191,13 @@ impl App {
                 });
             (
                 format!("Part {}: {name}", at + 1),
-                format!("{}x", step.repeats),
+                if playing == Some(at) {
+                    format!("{}x, playing", step.repeats)
+                } else {
+                    format!("{}x", step.repeats)
+                },
             )
         }));
-        rows.push(("Make a new, empty sequence".into(), String::new()));
-        rows.push((format!("Make a copy of {shown}"), String::new()));
         rows.push(("Beat".into(), "save, new, open, export".into()));
         let next = format!("Sequence {}", self.project.sequences.len() + 1);
         let hint = match self.song_row() {
@@ -2159,7 +2214,7 @@ impl App {
                     .to_owned()
             }
             SongRow::New => format!("Push: {next}, empty, for the pads to fill"),
-            SongRow::Copy => format!("Push: {next}, with every hit of {shown}"),
+            SongRow::Copy => format!("Push or COPY: {next}, with every hit of {shown}"),
             SongRow::Beat => "Push: save, a new beat, open one, export. Or SHIFT + SONG".to_owned(),
         };
         (rows, hint)
@@ -2214,19 +2269,22 @@ impl App {
                 self.clamp_row();
             }
             SongRow::Sequence(index) => self.add_part(index),
-            SongRow::New | SongRow::Copy => {
-                let copy = self.song_row() == SongRow::Copy;
-                let from = self.sequence().name.clone();
-                self.new_sequence(copy);
-                let name = self.sequence().name.clone();
-                self.say(if copy {
-                    format!("{name} is a copy of {from}. Push: add it to the song")
-                } else {
-                    format!("{name} is made, empty. Push: add it to the song")
-                });
-            }
+            SongRow::New | SongRow::Copy => self.make_sequence(self.song_row() == SongRow::Copy),
             SongRow::Beat => self.open_beat_page(),
         }
+    }
+
+    /// SONG makes a sequence: a copy of the one the pads edit, or a new empty one. COPY on
+    /// SONG does the copy too, as its row does.
+    pub(super) fn make_sequence(&mut self, copy: bool) {
+        let from = self.sequence().name.clone();
+        self.new_sequence(copy);
+        let name = self.sequence().name.clone();
+        self.say(if copy {
+            format!("{name} is a copy of {from}. Push: add it to the song")
+        } else {
+            format!("{name} is made, empty. Push: add it to the song")
+        });
     }
 
     // ---------- BEAT ----------

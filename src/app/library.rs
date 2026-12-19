@@ -308,6 +308,7 @@ impl App {
         let hear = self.pending.hear;
         let shaped = self.screen == Screen::Sounds && hear != (0, 1.0);
         let selection = self.selection;
+        self.ready_now = Some(selection.pad);
         if let Some(pad) = selection.pad_mut(&mut self.project)
             && let Some(layer) = pad.layers.first_mut().filter(|one| one.sound == id)
         {
@@ -718,7 +719,9 @@ impl App {
             if let Some(sound) = project.sounds.get_mut(&id) {
                 // A tempo in the name was put there by whoever made the loop: it wins.
                 let named = crate::media::tempo::tempo_in_name(&sound.name);
-                (sound.bpm, sound.key) = (named.or(bpm), key.clone());
+                // A drum hit or a short shot has no key worth naming; it would only mislead.
+                let key = key.clone().filter(|_| sound.seconds() >= KEYED);
+                (sound.bpm, sound.key) = (named.or(bpm), key);
             }
         }
         self.touched();
@@ -1375,7 +1378,7 @@ pub(super) fn new_pad(id: SoundId, sound: &Sound) -> Pad {
     let (color, long) = match sound.origin {
         Origin::Stem { part, .. } => (part_color(part), true),
         Origin::Song => (3, true),
-        _ => (3, sound.seconds() > SONG),
+        _ => (color_by_name(&sound.name), sound.seconds() > SONG),
     };
     let mut layer = Layer::whole(id, sound);
     // Parts of a song keep their balance.
@@ -1390,6 +1393,25 @@ pub(super) fn new_pad(id: SoundId, sound: &Sound) -> Pad {
         mode,
         color,
         ..Pad::default()
+    }
+}
+
+/// The shortest sound that is named with a musical key, in seconds.
+const KEYED: f64 = 2.0;
+
+/// A brought-in sound's pad colour, from what its name says it is, as the kit is coloured:
+/// kicks and bass orange, snares and claps green, hats and cymbals blue, the rest white.
+fn color_by_name(name: &str) -> u8 {
+    let name = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    if has(&["kick", "808", "bass"]) {
+        0
+    } else if has(&["snare", "clap", "rim", "snap"]) {
+        1
+    } else if has(&["hat", "hh", "cymbal", "crash", "ride", "shaker", "tamb"]) {
+        2
+    } else {
+        3
     }
 }
 
@@ -1444,5 +1466,68 @@ mod tests {
                 "Zap"
             ]
         );
+    }
+
+    use super::*;
+
+    /// A file dropped from the computer plays on the very next tap of the pad it was put on:
+    /// its clip is made as it lands, not left to the worker.
+    #[test]
+    fn a_dropped_file_plays_on_the_next_tap() {
+        let home = std::env::temp_dir().join(format!("sampler-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: super::super::worker::Wake = Arc::new(|| {});
+        let mut app = App::new(&home, None, 48_000, &wake);
+        let frames = (0..24_000).map(|n| [(n as f32 * 0.05).sin(); 2]).collect();
+        let audio = Arc::new(crate::media::files::Audio {
+            frames,
+            rate: 48_000,
+        });
+        let added = Added {
+            to: Goes::Pad,
+            origin: Origin::File,
+            name: "Hey".into(),
+            file: "hey.wav".into(),
+            audio,
+        };
+        app.added(Goes::Pad, Ok(added));
+        // The pads show the first bank with room: bank A holds the starter kit.
+        let pad = app.bank * crate::app::PADS_PER_BANK + 4;
+        assert!(app.kit.0[pad].is_none());
+        app.press_pad(4, 100);
+        assert!(app.pads()[pad].layers.len() == 1, "the press put it there");
+        assert!(app.kit.0[pad].is_some(), "the next tap plays it");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Brought-in drums are coloured as the kit is, by what their names say.
+    #[test]
+    fn brought_in_drums_get_the_kits_colours() {
+        let colors: Vec<u8> = [
+            "Kick",
+            "Snare",
+            "Closed Hat",
+            "Open Hat",
+            "Clap",
+            "808",
+            "Vocal Hey",
+        ]
+        .iter()
+        .map(|name| super::color_by_name(name))
+        .collect();
+        assert_eq!(colors, [0, 1, 2, 2, 1, 0, 3]);
+    }
+
+    /// A drum hit is never named with a musical key, however the analysis heard it.
+    #[test]
+    fn a_short_hit_gets_no_key() {
+        let home = std::env::temp_dir().join(format!("sampler-keyed-{}", std::process::id()));
+        let wake: crate::app::worker::Wake = std::sync::Arc::new(|| {});
+        let mut app = crate::app::App::new(&home, None, 48_000, &wake);
+        let id = app.pads()[0].layers[0].sound;
+        app.analysed(id, None, Some("D major".into()));
+        assert_eq!(app.project.sounds[&id].key, None);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

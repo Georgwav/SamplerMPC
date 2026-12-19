@@ -4,7 +4,7 @@
 use std::sync::{Arc, LazyLock};
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, VariableFont};
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use crate::design;
 
@@ -239,19 +239,101 @@ struct Canvas {
     cut: Vec<String>,
 }
 
+/// Lays premultiplied `ink` over one pixel, `cover` of it.
+fn blend(pixel: &mut [u8], ink: [u8; 4], cover: f32) {
+    if cover <= 0.0 {
+        return;
+    }
+    let cover = (cover.min(1.0) * 256.0) as u32;
+    let keep = 256 - (u32::from(ink[3]) * cover + 128) / 255;
+    for (byte, ink) in pixel.iter_mut().zip(ink) {
+        *byte = ((u32::from(*byte) * keep + u32::from(ink) * cover + 128) >> 8) as u8;
+    }
+}
+
 impl Canvas {
     fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: Color) {
-        if let Some(rect) = Rect::from_xywh(x, y, width.max(0.5), height.max(0.5)) {
-            let mut paint = Paint::default();
-            paint.set_color(color);
-            self.pixels
-                .fill_rect(rect, &paint, Transform::identity(), None);
+        self.fill_box([x, y, width.max(0.5), height.max(0.5)], 0.0, color);
+    }
+
+    /// A filled box with corners rounded by `r`, the same shape the path in `rounded` makes,
+    /// its edges smoothed by how much of each pixel they cover. Drawn pixel by pixel, as
+    /// tiny-skia's path filling made the screens slow to draw: hundreds of shapes on a page.
+    fn fill_box(&mut self, [x, y, w, h]: [f32; 4], r: f32, color: Color) {
+        let (width, height) = (self.pixels.width() as f32, self.pixels.height() as f32);
+        let (left, right) = (x.max(0.0), (x + w).min(width));
+        let (top, bottom) = (y.max(0.0), (y + h).min(height));
+        if !(right > left && bottom > top) {
+            return;
+        }
+        let r = r.clamp(0.0, w.min(h) / 2.0);
+        // How much of a pixel from `at` to `at + 1` lies between `low` and `high`.
+        let share =
+            |at: f32, low: f32, high: f32| (high.min(at + 1.0) - low.max(at)).clamp(0.0, 1.0);
+        // Each corner is the curve `quad_to` draws: inside where √s + √t ≥ √r, s and t being
+        // how far in from the two edges that meet there.
+        let root = r.sqrt();
+        let inside = |px: f32, py: f32| {
+            if px < x || px > x + w || py < y || py > y + h {
+                return false;
+            }
+            let s = (px - x).min(x + w - px);
+            let t = (py - y).min(y + h - py);
+            s >= r || t >= r || s.sqrt() + t.sqrt() >= root
+        };
+        let ink = color.premultiply().to_color_u8();
+        let ink = [ink.red(), ink.green(), ink.blue(), ink.alpha()];
+        let stride = self.pixels.width() as usize * 4;
+        let (first, last) = (left.floor() as usize, right.ceil() as usize);
+        let data = self.pixels.data_mut();
+        for row in top.floor() as usize..bottom.ceil() as usize {
+            let fy = row as f32;
+            let down = share(fy, top, bottom);
+            // Rows through a corner are looked at closely within `r` of either side.
+            let corner = fy < y + r || fy + 1.0 > y + h - r;
+            let bend = if corner { r } else { 0.0 };
+            // Between these columns every pixel is covered all the way across.
+            let from = ((left.max(x + bend)).ceil() as usize).clamp(first, last);
+            let to = ((right.min(x + w - bend)).floor() as usize).clamp(from, last);
+            let line = &mut data[row * stride..][first * 4..last * 4];
+            for column in (first..from).chain(to..last) {
+                let fx = column as f32;
+                let cover = if corner {
+                    // Count which of 4 × 4 points in the pixel are inside.
+                    let mut hits = 0u8;
+                    for sy in 0..4 {
+                        for sx in 0..4 {
+                            let px = fx + 0.125 + sx as f32 * 0.25;
+                            let py = fy + 0.125 + sy as f32 * 0.25;
+                            hits += u8::from(inside(px, py));
+                        }
+                    }
+                    f32::from(hits) / 16.0
+                } else {
+                    down * share(fx, left, right)
+                };
+                let at = (column - first) * 4;
+                blend(&mut line[at..at + 4], ink, cover);
+            }
+            let middle = &mut line[(from - first) * 4..(to - first) * 4];
+            if down >= 1.0 && ink[3] == 255 {
+                for pixel in middle.as_chunks_mut::<4>().0 {
+                    pixel.copy_from_slice(&ink);
+                }
+            } else {
+                for pixel in middle.as_chunks_mut::<4>().0 {
+                    blend(pixel, ink, down);
+                }
+            }
         }
     }
 
     fn rounded(&mut self, [x, y, w, h]: [f32; 4], r: f32, color: Color, stroke: Option<f32>) {
-        let mut path = PathBuilder::new();
         let r = r.min(w / 2.0).min(h / 2.0);
+        let Some(width) = stroke else {
+            return self.fill_box([x, y, w, h], r, color);
+        };
+        let mut path = PathBuilder::new();
         path.move_to(x + r, y);
         path.line_to(x + w - r, y);
         path.quad_to(x + w, y, x + w, y + r);
@@ -266,25 +348,12 @@ impl Canvas {
         let mut paint = Paint::default();
         paint.set_color(color);
         paint.anti_alias = true;
-        match stroke {
-            Some(width) => {
-                let stroke = Stroke {
-                    width,
-                    ..Default::default()
-                };
-                self.pixels
-                    .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-            }
-            None => {
-                self.pixels.fill_path(
-                    &path,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-            }
-        }
+        let stroke = Stroke {
+            width,
+            ..Default::default()
+        };
+        self.pixels
+            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
 
     /// A back arrow pointing left, centred on `at`.
@@ -475,7 +544,8 @@ fn paint(page: &Page) -> Canvas {
     let hover = page.pointer.and_then(|(x, y)| spot(page, x, y));
     header(&mut canvas, page, &inks, hover);
     if let Some((what, leave)) = &page.banner {
-        banner(&mut canvas, what, leave, &inks);
+        let (_, taken) = right_block(page);
+        banner(&mut canvas, &page.title, what, leave, taken, &inks);
     }
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
     match &page.popup {
@@ -542,7 +612,25 @@ fn paint(page: &Page) -> Canvas {
 }
 
 /// The title in dot type with what it is about after it; the transport and tempo on the right.
+/// The note's size, and where the play counter and its mark start, from the right.
+fn right_block(page: &Page) -> (f32, f32) {
+    let right = ZOOM[0] - 24.0;
+    // A longer note, with the sequence in front, is written smaller so none of it is cut.
+    let size = 56.0 * (400.0 / measure(&DOTS, &page.note, 56.0)).min(1.0);
+    let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
+    if let Some(position) = &page.transport.position {
+        x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
+    }
+    let left = if page.transport.state == Run::Stopped {
+        x + 24.0
+    } else {
+        x - 32.0
+    };
+    (size, left)
+}
+
 fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
+    let (size, taken) = right_block(page);
     let mut x = EDGE;
     if page.back {
         if hover == Some(Spot::Title) {
@@ -556,7 +644,8 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         canvas.chevron((EDGE + 14.0, 52.0), 16.0, inks.ink);
         x += 50.0;
     }
-    let room = NOTE_FROM - 24.0 - x;
+    // Never into the note and play counter on the right, however far left they reach.
+    let room = (NOTE_FROM - 24.0).min(taken - 36.0) - x;
     canvas.write(&DOTS, &page.title, (x, 74.0), 64.0, inks.ink, 0.0, room);
     let wide = measure(&DOTS, &page.title, 64.0).min(room);
     let left = room - wide - 24.0;
@@ -566,7 +655,8 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         canvas.text(&page.subject, (after, 72.0), 40.0, inks.dim, 0.0, left);
         after += measure(&TEXT, &page.subject, 40.0).min(left) + 28.0;
     }
-    let saved_room = x + room - after - 30.0;
+    // Never under the play counter, which can reach left of the note's zone.
+    let saved_room = (x + room).min(taken - 24.0) - after - 30.0;
     if !page.saved.is_empty() && saved_room >= measure(&TEXT, page.saved, 28.0) {
         let mark = if page.saved == "Saved" {
             inks.dim
@@ -592,8 +682,6 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         );
     }
     let right = ZOOM[0] - 24.0;
-    // A longer note, with the sequence in front, is written smaller so none of it is cut.
-    let size = 56.0 * (400.0 / measure(&DOTS, &page.note, 56.0)).min(1.0);
     let ink = if page.note_lit { inks.accent } else { inks.ink };
     canvas.write(&DOTS, &page.note, (right, 74.0), size, ink, 1.0, 400.0);
     let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
@@ -619,15 +707,28 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
 
 /// A mode that changes what the pads do, over the title's zone: what it is in dot type, and how
 /// to leave it under that, light on the accent colour.
-fn banner(canvas: &mut Canvas, what: &str, leave: &str, inks: &Inks) {
+/// A pad mode, over the title zone. It starts with the page's title, so the page it covers is
+/// still named: "STEPS · MUTE".
+fn banner(canvas: &mut Canvas, title: &str, what: &str, leave: &str, taken: f32, inks: &Inks) {
     let on = rgb(design::color(&format!(
         "os.{}.onAccent",
         if inks.light { "light" } else { "dark" }
     )));
-    let (x, wide) = (EDGE - 18.0, NOTE_FROM - EDGE);
+    // It stops short of the play counter, so a mode never hides where the beat is.
+    let (x, wide) = (EDGE - 18.0, (NOTE_FROM - EDGE).min(taken - 12.0 - EDGE));
     canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
     let room = wide - 36.0;
-    let what = what.to_uppercase();
+    let (title, what) = (title.to_uppercase(), what.to_uppercase());
+    let both = format!("{title} · {what}");
+    // Only when both fit: the mode itself must never be cut short.
+    let what = if title.is_empty()
+        || what.starts_with(&title)
+        || measure(&DOTS, &both, 44.0 * 2.0 / 3.0) > room
+    {
+        what
+    } else {
+        both
+    };
     let size = fitting(&DOTS, &what, 44.0, room);
     canvas.write(&DOTS, &what, (EDGE, 52.0), size, on, 0.0, room);
     let size = fitting(&TEXT, leave, 28.0, room);
@@ -1192,6 +1293,61 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boxes_look_as_tiny_skia_draws_them() {
+        let ink = Color::from_rgba8(40, 90, 200, 180);
+        for (rect, r) in [
+            ([3.3, 4.6, 40.2, 20.7], 0.0),
+            ([10.0, 10.0, 1.5, 44.0], 0.0),
+            ([2.5, 3.25, 50.0, 30.0], 8.0),
+            ([20.2, 5.7, 14.0, 22.0], 7.0),
+            ([5.0, 40.0, 54.0, 9.0], 30.0),
+        ] {
+            let mut quick = Canvas {
+                pixels: Pixmap::new(64, 64).unwrap(),
+                cut: Vec::new(),
+            };
+            quick.pixels.fill(Color::WHITE);
+            let mut slow = Canvas {
+                pixels: quick.pixels.clone(),
+                cut: Vec::new(),
+            };
+            quick.fill_box(rect, r, ink);
+            let [x, y, w, h] = rect;
+            let r: f32 = f32::min(r, w.min(h) / 2.0);
+            let mut path = PathBuilder::new();
+            path.move_to(x + r, y);
+            path.line_to(x + w - r, y);
+            path.quad_to(x + w, y, x + w, y + r);
+            path.line_to(x + w, y + h - r);
+            path.quad_to(x + w, y + h, x + w - r, y + h);
+            path.line_to(x + r, y + h);
+            path.quad_to(x, y + h, x, y + h - r);
+            path.line_to(x, y + r);
+            path.quad_to(x, y, x + r, y);
+            path.close();
+            let mut paint = Paint::default();
+            paint.set_color(ink);
+            slow.pixels.fill_path(
+                &path.finish().unwrap(),
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+            let apart: Vec<i32> = quick
+                .pixels
+                .data()
+                .iter()
+                .zip(slow.pixels.data())
+                .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+                .collect();
+            let most = apart.iter().max().copied().unwrap_or(0);
+            let mean = apart.iter().sum::<i32>() as f32 / apart.len() as f32;
+            assert!(most <= 40 && mean < 0.5, "{rect:?} r {r}: {most} {mean}");
+        }
+    }
 
     fn page(body: Body) -> Page {
         let dial = |name| Dial {

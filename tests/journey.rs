@@ -200,7 +200,8 @@ fn add_a_loop_and_chop_it_onto_pads() {
     assert_eq!(player.app.selection.pad, 32);
     player.until(|player| player.tap(3) > 0.1);
     player.app.press(Key::Undo);
-    player.run(1.0);
+    // The loop played once when it went on its pad: it has ended by now.
+    player.run(2.5);
     assert_eq!(player.tap(2), 0.0);
     std::fs::remove_dir_all(&player.home).unwrap();
 }
@@ -314,6 +315,14 @@ fn a_bar_of_three_four_has_twelve_steps() {
 fn the_device_samples_itself() {
     let mut player = Player::new("sample");
     player.app.press(Key::Open(Screen::Sample));
+    // Someone with a file who pressed SAMPLE is told where files go.
+    assert!(
+        player
+            .app
+            .page()
+            .hint
+            .contains("Have a file? Drag it onto the window")
+    );
     player.app.set_dial(0, 1.0);
     player.app.push_select();
     player.run(0.3);
@@ -995,8 +1004,14 @@ fn the_pads_follow_one_mode_and_both_screens_name_it() {
     assert!(player.app.os_view().pads[2].mute);
     player.app.close_os();
     player.app.press(Key::Back);
+    // MUTE is off; the muted pad stays named so it isn't forgotten.
+    let (what, _) = player.app.page().banner.expect("the muted pad is named");
+    assert!(what.starts_with("Muted: "), "{what}");
+    assert_eq!(said(&mut player), "Mute keys off. Still muted: A03");
+    player.app.press(Key::Mute);
+    player.app.press_pad(2, 100);
+    player.app.press(Key::Mute);
     assert!(player.app.page().banner.is_none());
-    assert_eq!(said(&mut player), "Mute is off");
     // At HOME, BACK leaves NOTES before it stops anything.
     player.app.press(Key::Notes);
     player.app.press(Key::Back);
@@ -1147,7 +1162,13 @@ fn record_says_it_replaces_before_and_when_it_does() {
         player.app.page().hint.contains("old hits make way")
     });
     assert!(player.app.page().hint.contains("UNDO brings them back"));
+    // Stopped, it says how many hits went and from which sound.
     player.app.press(Key::Stop);
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Replaced 1 hit on") && hint.ends_with("UNDO brings them back"),
+        "{hint}"
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
@@ -1468,13 +1489,13 @@ fn build_a_song_on_the_device_in_any_order() {
     player.app.turn_select(1);
     player.app.turn_select(-1);
     assert_eq!(player.app.selection.sequence, playing);
-    // The parts are under the rows that add; on a part, knob 1 sets how many times it plays.
+    // The parts are under the rows that add and make; on a part, knob 1 sets how many times it plays.
     player.app.turn_select(-50);
-    player.app.turn_select(2);
+    player.app.turn_select(4);
     let Body::List { rows, .. } = player.app.page().body else {
         panic!()
     };
-    assert_eq!(rows[2].0, "Part 1: Sequence 1");
+    assert_eq!(rows[4].0, "Part 1: Sequence 1");
     player.app.set_dial(0, 1.0 / 63.0);
     assert_eq!(player.app.page().dials[0].value, "2x");
     player.app.turn_select(3);
@@ -2065,25 +2086,30 @@ fn the_tempo_page_steps_whole_bpm_tenths_with_shift_and_sets_the_count_in() {
     player.app.press(Key::Click);
     let page = player.app.page();
     assert!(page.hint.contains("(SHIFT: 0.1)"), "{}", page.hint);
-    assert!(page.hint.contains("Push: count-in on/off"), "{}", page.hint);
+    assert!(
+        page.hint.contains("SHIFT + push: count-in"),
+        "{}",
+        page.hint
+    );
     assert!(!page.hint.contains("arrow") && !page.hint.contains("Type"));
     let tempo = player.app.sequence().tempo;
     player.app.turn_select(-28);
     assert_eq!(player.app.sequence().tempo, tempo - 28.0);
-    // Pushing SELECT to confirm never leaves the tempo at tenths.
-    player.app.push_select();
-    player.app.turn_select(1);
-    assert_eq!(player.app.sequence().tempo, tempo - 27.0);
     player.app.set_shift(true);
     player.app.turn_select(3);
     player.app.set_shift(false);
-    assert!((player.app.sequence().tempo - (tempo - 26.7)).abs() < 0.01);
-    // That push set the count-in, and the page says so.
+    assert!((player.app.sequence().tempo - (tempo - 27.7)).abs() < 0.01);
+    // SHIFT + push sets the count-in, and the page says so.
+    player.app.set_shift(true);
+    player.app.push_select();
+    player.app.set_shift(false);
     let Body::Words { small, .. } = player.app.page().body else {
         panic!("TEMPO shows the BPM in words");
     };
     assert!(small.contains("count-in 1 bar"), "{small}");
-    player.app.press(Key::Back);
+    // A plain push confirms: done, back HOME.
+    player.app.push_select();
+    assert_eq!(player.app.screen, Screen::Home);
     player.app.press(Key::Record);
     let (_, words) = player.app.record_progress().expect("it counts in");
     assert!(words.starts_with("Count-in"), "{words}");
@@ -2351,8 +2377,8 @@ fn a_new_sequence_becomes_a_variation_with_one_push() {
         panic!("SONG is a list")
     };
     assert_eq!(
-        rows[at].0, "Add Sequence 2 to the song",
-        "it opens on the shown one"
+        rows[at].0, "Add Sequence 1 to the song",
+        "an empty song opens on the first sequence, where songs start"
     );
     let named: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
     assert_eq!(
@@ -2360,8 +2386,8 @@ fn a_new_sequence_becomes_a_variation_with_one_push() {
         [
             "Add Sequence 1 to the song",
             "Add Sequence 2 to the song",
-            "Make a new, empty sequence",
             "Make a copy of Sequence 2",
+            "Make a new, empty sequence",
         ]
     );
     player.app.press(Key::Open(Screen::Steps));
@@ -2550,9 +2576,14 @@ fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
         };
         rows[at].0.clone()
     };
-    // 1 1 2 1: each push adds at the end, and the add rows never move as the song grows.
+    // 1 1 2 1: each push adds at the end, and the rows above the parts never move as the
+    // song grows, so SELECT stays on what it was on and the rows to make one stay put.
     assert_eq!(row(&mut player), "Add Sequence 1 to the song");
     player.app.push_select();
+    assert_eq!(row(&mut player), "Add Sequence 1 to the song");
+    player.app.turn_select(2);
+    assert_eq!(row(&mut player), "Make a copy of Sequence 1");
+    player.app.turn_select(-2);
     player.app.push_select();
     player.app.turn_select(1);
     assert_eq!(row(&mut player), "Add Sequence 2 to the song");
@@ -2564,10 +2595,12 @@ fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
         panic!()
     };
     assert_eq!(rows[0].1, "3x in song");
-    assert_eq!(rows[2].0, "Part 1: Sequence 1");
-    assert_eq!(rows[6].0, "Make a new, empty sequence");
+    assert_eq!(rows[2].0, "Make a copy of Sequence 1");
+    assert_eq!(rows[3].0, "Make a new, empty sequence");
+    assert_eq!(rows[4].0, "Part 1: Sequence 1");
+    assert_eq!(rows[8].0, "Beat");
     // Making one is worded as such, and SELECT goes to the row that adds it.
-    player.app.turn_select(6);
+    player.app.turn_select(3);
     assert!(
         player
             .app
@@ -2799,5 +2832,111 @@ fn export_warns_of_muted_pads_and_next_seq_says_how_to_make_one() {
         panic!("EXPORT says what it writes")
     };
     assert!(small.contains("1 pad is muted"), "{small}");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn copy_on_song_copies_the_sequence_and_a_song_reopens_on_the_shown_one() {
+    let mut player = Player::new("song-copy");
+    player.tap(0);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 120);
+    let hits = player.events();
+    player.app.press(Key::Open(Screen::Song));
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Push: Sequence 1 starts the song"),
+        "{hint}"
+    );
+    player.app.push_select();
+    // COPY on a page about sequences copies the sequence, as its row does.
+    player.app.press(Key::Copy);
+    assert_eq!(player.app.project.sequences.len(), 2);
+    assert_eq!(player.app.sequence().name, "Sequence 2");
+    assert_eq!(player.events(), hits, "every hit is copied");
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Sequence 2 is a copy of Sequence 1. Push: add it"),
+        "{hint}"
+    );
+    assert!(
+        !player
+            .app
+            .page()
+            .banner
+            .is_some_and(|(top, _)| top.contains("Copy"))
+    );
+    player.app.push_select();
+    assert_eq!(player.app.page().subject, "plays 1 2");
+    // With parts in the song, SONG opens on the sequence the pads play.
+    player.app.press(Key::Open(Screen::Song));
+    player.app.press(Key::Open(Screen::Song));
+    let Body::List { rows, at } = player.app.page().body else {
+        panic!("SONG is a list")
+    };
+    assert_eq!(rows[at].0, "Add Sequence 2 to the song");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn one_click_of_space_turns_the_reverb_on() {
+    let mut player = Player::new("space-click");
+    assert_eq!(player.app.page().dials[2].name, "Space");
+    player.app.nudge(2, 1.0);
+    assert_eq!(player.app.page().dials[2].value, "1%");
+    player.app.nudge(2, 5.0);
+    assert_ne!(player.app.page().dials[2].value, "0%");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn steps_follow_the_playing_bar_until_select_is_turned() {
+    let mut player = Player::new("steps-follow");
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 100);
+    player.app.release_pad(0);
+    // SHIFT + COPY: two bars, the second playing what the first does.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Copy);
+    assert!(player.app.page().subject.ends_with("bar 1 of 2"));
+    player.app.press(Key::Play);
+    // At 120 BPM a bar lasts 2 s: by 2.5 s the second bar plays, and STEPS shows it.
+    player.until(|player| {
+        player.run(0.05);
+        player.app.page().subject.ends_with("bar 2 of 2")
+    });
+    player.app.press(Key::Stop);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn the_song_page_names_the_part_that_plays() {
+    let mut player = Player::new("song-playing");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    player.app.press(Key::Open(Screen::Song));
+    // Sequence 1, then Sequence 2: the rows on top add them at the end.
+    player.app.turn_select(-50);
+    player.app.push_select();
+    player.app.turn_select(1);
+    player.app.push_select();
+    player.app.press(Key::Play);
+    let playing = |player: &mut Player| {
+        let Body::List { rows, .. } = player.app.page().body else {
+            panic!("SONG is a list");
+        };
+        rows.iter()
+            .find(|(_, note)| note.ends_with("playing"))
+            .map(|(name, _)| name.clone())
+    };
+    player.run(0.2);
+    assert_eq!(playing(&mut player).as_deref(), Some("Part 1: Sequence 1"));
+    // A bar at 120 BPM is 2 s; then the second part plays.
+    player.until(|player| {
+        player.run(0.05);
+        playing(player).as_deref() == Some("Part 2: Sequence 2")
+    });
+    player.app.press(Key::Stop);
+    assert_eq!(playing(&mut player), None);
     std::fs::remove_dir_all(&player.home).unwrap();
 }

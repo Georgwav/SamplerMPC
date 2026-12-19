@@ -470,6 +470,18 @@
         "darken": 0.025
       }
     },
+    "dirt": {
+      "$comment": "A device that has been played: nothing on it is factory clean, and no two caps have aged alike. dust: fine grey dust settled everywhere in patches, showing most on the dark floor and the aluminium (share 0 to 1, patch size m, colour). grime: skin grease and dirt packed round the foot of each cap and down in the wells (share, colour). specks: loose grit and lint (cell m, share of cells that hold one, largest speck m). prints: oily fingerprints, glossier and darker, on the aluminium and on the caps (share of cells, cell m, ridge spacing m, strength). scratches: hairlines in the aluminium that catch the light (share of cells, cell m, width m, strength). edges: the anodising rubbed through to bright bare metal along the sharpest edges (strength, colour). age: how much the white caps have yellowed, each by its own amount. keys: the middle of each key polished and grubby from fingers (radius m, polish, darken). glass: dust and hairline scratches on the screen's cover glass.",
+      "dust": { "share": 0.55, "size": 0.012, "color": "#8C8983" },
+      "grime": { "share": 0.7, "color": "#5E574E" },
+      "specks": { "cell": 0.0025, "share": 0.14, "size": 0.0003 },
+      "prints": { "share": 0.4, "cell": 0.035, "ridge": 0.0005, "strength": 0.6 },
+      "scratches": { "share": 0.45, "cell": 0.018, "width": 0.00005, "strength": 0.7 },
+      "edges": { "strength": 0.85, "color": "#E4E5E7" },
+      "age": 0.5,
+      "keys": { "radius": 0.006, "polish": 0.18, "darken": 0.06 },
+      "glass": { "dust": 0.6, "scratches": 0.5 }
+    },
     "ringLight": {
       "$comment": "A knob's light ring: a frosted guide over a row of LEDs, so it shows each LED as a soft hot spot, is brightest along its middle, and leaks a little light past the lit end. hotspots: LEDs round the full circle; ripple: how much they show; leak: how much light runs past the end.",
       "hotspots": 24,

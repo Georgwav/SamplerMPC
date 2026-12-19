@@ -893,7 +893,7 @@ impl Stage {
 }
 
 /// Every part's lamp and finish: LEDs are lenses; pads, keys and knobs are moulded caps, each
-/// knowing where on it its LED sits; a knob's ring knows how far out it reaches.
+/// knowing where on it its LED sits and where it is touched; a knob's ring knows how far out it reaches.
 fn looks(parts: &[Part]) -> Vec<(Vec4, Vec4)> {
     let mut resting: Vec<Mat4> = Vec::with_capacity(parts.len());
     for part in parts {
@@ -925,7 +925,10 @@ fn looks(parts: &[Part]) -> Vec<(Vec4, Vec4)> {
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
             {
-                (Vec4::ZERO, Finish::Moulded.code())
+                // Where a finger lands, for the shine and grime it leaves.
+                let middle = lamp(part.min, part.max, index);
+                let finish = Finish::Moulded.code();
+                (Vec4::ZERO, Vec4::new(finish.x, 0.0, middle.x, middle.y))
             } else {
                 (Vec4::ZERO, Finish::Plain.code())
             }

@@ -19,6 +19,9 @@ pub(super) use sounds::Browse;
 
 use grid::KEY_HELD;
 
+pub(super) use main::PadWaves;
+
+use super::placing::Placing;
 use super::{App, Key, PadRole, Recording, Screen};
 use crate::project::model::{Length, PADS_PER_BANK, PPQ, PadMode, SoundId};
 use crate::screen::Dial;
@@ -36,6 +39,38 @@ fn knob(dial: &Dial) -> Knob {
         value: dial.value.clone(),
         share: dial.share,
     }
+}
+
+/// The device's keys are printed in capitals: BACK, SHIFT, SOFT TO HARD.
+fn names_a_key(sentence: &str) -> bool {
+    sentence
+        .split(|letter: char| !letter.is_ascii_alphabetic())
+        .any(|word| word.len() > 1 && word.chars().all(|letter| letter.is_ascii_uppercase()))
+}
+
+/// A line of the device's banner for the touch screen: what it says of the pads, without
+/// the sentences that name a key of the device, and then the key that is here.
+fn without_keys(device: &str) -> String {
+    device
+        .split(". ")
+        .filter(|sentence| !names_a_key(sentence))
+        .chain(["Leave: off"])
+        .collect::<Vec<_>>()
+        .join(". ")
+}
+
+/// What was just said, as the touch screen's hint: without the sentences about what only the
+/// device has, its SHIFT and SELECT, a BACK or Esc to press, pads that blink.
+fn said_on_touch(said: &str) -> String {
+    const DEVICE_ONLY: [&str; 5] = ["SHIFT", "SELECT", "BACK", "Esc", "link"];
+    let device_only = |sentence: &str| DEVICE_ONLY.iter().any(|word| sentence.contains(word));
+    if !device_only(said) {
+        return said.to_owned();
+    }
+    said.split(". ")
+        .filter(|sentence| !device_only(sentence))
+        .collect::<Vec<_>>()
+        .join(". ")
 }
 
 /// What the window has to do after a click.
@@ -86,6 +121,10 @@ impl App {
 
     pub fn os_view(&mut self) -> View {
         let tab = self.os.unwrap_or_default();
+        // The Sample tab works on the sound waiting for a pad, so it opens on that one.
+        if tab == Tab::Sample {
+            self.sample_takes_waiting();
+        }
         let sequence = self.sequence().clone();
         let grid = self.os_grid(&sequence);
         let first = self.bank * PADS_PER_BANK;
@@ -121,6 +160,8 @@ impl App {
                         plays: Some(plays),
                         level,
                         does: None,
+                        // Every pad plays the one sound here: its outline would say nothing.
+                        wave: Default::default(),
                     };
                 }
                 let pad = pads.get(index).cloned().unwrap_or_default();
@@ -137,6 +178,12 @@ impl App {
                     plays: None,
                     level: None,
                     does: self.pad_does(role, index),
+                    // Only the Main tab draws the pads' faces.
+                    wave: if tab == Tab::Main {
+                        self.pad_wave(index, pad.layers.first())
+                    } else {
+                        Default::default()
+                    },
                 }
             })
             .collect();
@@ -165,15 +212,27 @@ impl App {
             (Some(layer), Tab::Sample) => self.os_sample(layer),
             _ => None,
         };
+        // What was said on one tab is not about the next: it leaves with the tab it was first
+        // shown on, however that tab was left.
+        if let Some((_, said)) = &self.message {
+            match self.hint_on {
+                Some((shown, on)) if shown == *said => {
+                    if on != tab {
+                        self.message = None;
+                    }
+                }
+                _ => self.hint_on = Some((*said, tab)),
+            }
+        }
         // Every tab explains itself: the line under it only says what just happened.
         let hint = self
             .message
             .as_ref()
-            .map(|(message, _)| message.clone())
             // The tempo's hint goes with the keys it names.
-            .filter(|hint| {
+            .filter(|(hint, _)| {
                 hint != crate::app::tempo::TOUCH_TEMPO_HINT || self.typing_tempo.is_some()
             })
+            .map(|(message, _)| said_on_touch(message))
             .unwrap_or_default();
         View {
             tab,
@@ -293,9 +352,72 @@ impl App {
             project: self.os_project(),
             project_name: self.project.name.clone(),
             saved: self.save_state(),
-            banner: self.banner(),
+            banner: self.touch_banner(),
             placing: self.placing.is_some(),
         }
+    }
+
+    /// The mode banner in the touch screen's own words. The device's line names its keys and
+    /// its blinking pads; here the banner's Leave key leaves, and the pads say what they do.
+    pub(super) fn touch_banner(&self) -> Option<(String, String)> {
+        let (what, device) = self.banner()?;
+        if let Some(take) = &self.take {
+            let leave = if take.started {
+                "Stop or Leave: it ends, then tap a pad for it"
+            } else {
+                "It starts with the first sound. Leave: cancel"
+            };
+            return Some((what, leave.to_owned()));
+        }
+        let leave = match self.pad_role() {
+            PadRole::Place => {
+                let fresh = self.placing.as_ref().and_then(|one| self.fresh_for(one));
+                match (fresh, &self.placing) {
+                    (Some(fresh), _) if fresh.take => {
+                        "Empty pads say Put it here. Leave: throw the take away".to_owned()
+                    }
+                    (Some(_), _) => "Empty pads say Put it here. Leave: it stays in Sounds".into(),
+                    (None, Some(Placing::Sound(_))) => "Empty pads say Put it here; \
+                        on a used pad it takes the sound's place. Leave: cancel"
+                        .into(),
+                    _ => "Empty pads say Put it here. Leave: cancel".into(),
+                }
+            }
+            PadRole::Copy { .. } => "Tap the pad to copy it to. Leave: cancel".into(),
+            PadRole::Solo => "Tap pads to hear only those. Leave: off".into(),
+            PadRole::Mute => "Tap pads to mute them. Leave: off".into(),
+            PadRole::Clear => match self.clear_asked() {
+                Some(pad) => format!(
+                    "Tap {} again to remove {}. Leave: cancel",
+                    Self::label_of(pad),
+                    self.sound_on(pad).unwrap_or_default()
+                ),
+                None => "Tap a pad twice to take its sound off. Leave: off".into(),
+            },
+            PadRole::EraseStep => "Tap a lit step to take it away. Leave: off".into(),
+            PadRole::Erase if self.playing() => {
+                "Hold a pad: erases as it passes. Leave: off".into()
+            }
+            PadRole::Erase => "Tap a pad: all its hits go. Leave: off".into(),
+            PadRole::Pick => format!(
+                "Tap the pad whose sound the pads play. Now: {}",
+                self.name()
+            ),
+            PadRole::Put(_) | PadRole::Play if !self.solo.is_empty() => {
+                "Only these are heard. Leave: every pad is heard again".into()
+            }
+            // Muted pads say Muted on their faces here, and that is no mode to leave.
+            PadRole::Play
+                if self.screen == Screen::Home
+                    && (self.pads().iter()).any(|pad| pad.mute && !pad.layers.is_empty()) =>
+            {
+                return None;
+            }
+            PadRole::Put(_) | PadRole::Play => "Tap a pad again to stop it. Leave: all stop".into(),
+            // Notes, Soft to hard, FX pads: what the pads do, and the key that ends it.
+            _ => without_keys(&device),
+        };
+        Some((what, leave))
     }
 
     /// Where the playing sequence is, counted from one: "Bar 2  Beat 3".

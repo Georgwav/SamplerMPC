@@ -317,6 +317,21 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
                 ui.fill([px, py + ph - tall, pw, RADIUS.medium], 0.0, fill);
             }
         }
+        // What the pad plays, as a small outline across its face: sixteen parts of one loop
+        // all carry its name, and each still looks like itself. Quieter on a muted pad.
+        if pad.used && pad.level.is_none() && pad.plays.is_none() && !pad.wave.is_empty() {
+            let (from, room) = (px + 12.0, pw - 24.0);
+            let (middle, reach) = (py + ph * 0.5, (ph * 0.2).min(ph / 2.0 - 34.0).max(4.0));
+            let each = room / pad.wave.len() as f32;
+            let bar = (each * 0.62).max(1.5);
+            let share = if pad.mute { 0.14 } else { 0.42 + pad.lit * 0.3 };
+            let ink = mix(base, color, share);
+            for (point, peak) in pad.wave.iter().enumerate() {
+                let tall = (reach * 2.0 * peak.clamp(0.0, 1.0)).max(2.0);
+                let bx = from + point as f32 * each + (each - bar) / 2.0;
+                ui.fill([bx, middle - tall / 2.0, bar, tall], bar / 2.0, ink);
+            }
+        }
         if pad.used && !pad.mute {
             // With Repeat on, the mark says how often a held pad repeats.
             match &view.repeat {

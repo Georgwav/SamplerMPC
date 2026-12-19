@@ -5,8 +5,8 @@ use crate::app::TIMINGS;
 use crate::project::model::PPQ;
 use crate::project::model::{Event, Sequence};
 use crate::screen::os::{
-    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, lane_level, lane_words, length_at, length_level,
-    length_words,
+    Grid, GridTool, Keys, LANE_HELP, LANES, NOTE_LENGTHS, lane_level, lane_says, length_at,
+    length_level,
 };
 
 /// Keys of the piano roll the grid shows at once.
@@ -207,7 +207,11 @@ impl App {
                     }
                 }
             }
-            Spot::LaneKind(kind) => self.os_lane = kind.min(LANES.len() - 1),
+            // The lane chosen says what it sets and how, in the line under the page.
+            Spot::LaneKind(kind) => {
+                self.os_lane = kind.min(LANES.len() - 1);
+                self.say(LANE_HELP[self.os_lane]);
+            }
             Spot::Notes => {
                 self.os_notes = match self.os_notes {
                     Some(_) => None,
@@ -227,10 +231,10 @@ impl App {
             }
             Spot::Lane { .. } => self.set_lane(hit, x, y, true),
             Spot::Snap(index) => {
-                let (name, ticks) = TIMINGS[index.min(TIMINGS.len() - 1)];
-                self.grid = ticks;
+                let index = index.min(TIMINGS.len() - 1);
+                self.grid = TIMINGS[index].1;
                 self.grid_from = 0;
-                self.say(format!("The grid and recording snap to {name}"));
+                self.say(snap_says(index));
             }
             Spot::Tool(tool) => self.grid_tool(tool),
             Spot::SwingBy(by) => {
@@ -366,13 +370,21 @@ impl App {
     fn set_lane(&mut self, hit: Hit, x: f32, y: f32, tap: bool) {
         let up = lane_level(hit.rect, y);
         match self.os_lane {
+            // A finger hides the bar it sets, so the line under the page says the value and
+            // what it does to the hit.
             1 => {
                 let chance = (up * 100.0).round().clamp(1.0, 100.0) as u8;
-                self.set_on_step(hit, x, y, "chance", move |event| event.chance = chance);
+                if self.length_here(hit, x, y).is_some() {
+                    self.set_on_step(hit, x, y, "chance", move |event| event.chance = chance);
+                    self.say(lane_says(1, f32::from(chance) / 100.0));
+                }
             }
             2 => {
                 let ratchet = (up * 8.0).round().clamp(1.0, 8.0) as u8;
-                self.set_on_step(hit, x, y, "roll", move |event| event.ratchet = ratchet);
+                if self.length_here(hit, x, y).is_some() {
+                    self.set_on_step(hit, x, y, "roll", move |event| event.ratchet = ratchet);
+                    self.say(lane_says(2, f32::from(ratchet) / 8.0));
+                }
             }
             3 => {
                 // Only where the selected pad has a hit.
@@ -387,7 +399,7 @@ impl App {
                 };
                 let length = sixteenths * (PPQ / 4);
                 self.set_on_step(hit, x, y, "length", move |event| event.length = length);
-                self.say(format!("Length {}", length_words(sixteenths)));
+                self.say(lane_says(3, length_level(sixteenths)));
             }
             _ => self.set_velocity(hit, x, y),
         }
@@ -463,10 +475,7 @@ impl App {
                 }
             }
         });
-        self.say(format!(
-            "Strength {}",
-            lane_words(0, f32::from(velocity) / 127.0)
-        ));
+        self.say(lane_says(0, f32::from(velocity) / 127.0));
     }
 
     /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
@@ -554,14 +563,46 @@ impl App {
                     sequence.moves.extend(moves);
                     sequence.length = Length::Bars(bars * 2);
                 });
-                self.say(if self.screen == Screen::Steps && self.os.is_none() {
-                    format!("{} bars now. Turn SELECT past 16 to see them", bars * 2)
+                let bars = bars * 2;
+                self.say(if self.os.is_none() && self.screen == Screen::Steps {
+                    format!("{bars} bars now. Turn SELECT past 16 to see them")
+                } else if self.os.is_none() {
+                    // The device's small screen has room for a few words.
+                    format!("{bars} bars, playing what was there twice")
+                } else if bars as usize * self.bar_cells() <= self.per_page() {
+                    // The grid now shows twice the cells, each half as wide: it says why.
+                    format!(
+                        "Now {bars} bars: the same beat twice. The grid shows them all, so its cells are narrower"
+                    )
                 } else {
-                    format!("{} bars, playing what was there twice", bars * 2)
+                    format!(
+                        "Now {bars} bars: the same beat twice. Bars shown, at the top, moves through them"
+                    )
                 });
             }
         }
     }
+}
+
+/// What choosing a Snap says: the cells of the grid are that size now, so that is what a tap
+/// or a swipe paints and where recorded hits land. `index` is its place in TIMINGS.
+fn snap_says(index: usize) -> String {
+    let (name, notes) = [
+        ("1/8", "8th notes"),
+        ("1/16", "16th notes"),
+        ("1/16T", "16th triplets"),
+        ("1/32", "32nd notes"),
+    ]
+    .get(index)
+    .copied()
+    .unwrap_or_default();
+    if notes.is_empty() {
+        return "Snap off: recorded hits stay as you played them. A tap or swipe paints 16th notes"
+            .to_owned();
+    }
+    format!(
+        "Snap {name}: each cell is one of the {notes}. A tap or swipe paints them; recording lands on them"
+    )
 }
 
 /// Moves the hits `which` picks onto the nearest line of a `snap`-tick grid. Two hits pulled

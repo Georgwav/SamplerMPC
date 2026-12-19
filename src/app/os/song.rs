@@ -74,6 +74,7 @@ impl App {
             parts,
             at,
             sequences,
+            shown: self.sequence().name.clone(),
             length,
             playing: self.song && self.playing(),
         }
@@ -326,6 +327,29 @@ mod tests {
         press(&mut app, Spot::SongAdd(0));
         let length = app.os_song().length;
         assert!(length.starts_with("1 part, 1 bar, "), "{length}");
+    }
+
+    #[test]
+    fn the_song_tab_makes_a_copy_of_the_shown_sequence_to_add() {
+        let mut app = app();
+        crate::app::os::tests::hit_on(&mut app);
+        let hit = find_on(&mut app, Tab::Song, |spot| *spot == Spot::CopySequence);
+        let new = find_on(&mut app, Tab::Song, |spot| *spot == Spot::NewSequence);
+        assert!(
+            hit.rect[0] < new.rect[0],
+            "the copy comes first, as on SONG"
+        );
+        app.os_press(hit, middle(hit));
+        assert_eq!(app.project.sequences.len(), 2);
+        assert_eq!(app.selection.sequence, 1, "the copy is shown");
+        assert_eq!(app.sequence().tracks[0].events.len(), 1, "with its hits");
+        assert_eq!(
+            app.os_view().hint,
+            "Sequence 2 is a copy of Sequence 1. Tap + Sequence 2 to add it to the song"
+        );
+        assert_eq!(app.os_song().shown, "Sequence 2");
+        app.undo(true);
+        assert_eq!(app.project.sequences.len(), 1, "one UNDO takes it away");
     }
 
     #[test]

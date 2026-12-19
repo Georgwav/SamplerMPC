@@ -1,7 +1,7 @@
 //! Where the camera stands for each view of the device.
 
 use glam::camera::rh::{proj::directx, view::look_at_mat4};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 const FOV: f32 = 22.0;
 const TILT: f32 = 12.0;
@@ -86,6 +86,28 @@ impl Pose {
             target: self.target.lerp(to.target, share),
             up: self.up.lerp(to.up, share).normalize_or(Vec3::Y),
         }
+    }
+
+    /// The whole camera swung round a point, `right` and `up` in radians, as a head moves
+    /// round what it looks at: that point stays exactly where it shows, what stands nearer
+    /// slides one way and what lies deeper the other.
+    pub fn swung(self, pivot: Vec3, right: f32, up: f32) -> Self {
+        let ahead = (self.target - self.eye).normalize();
+        let side = ahead.cross(self.up).normalize();
+        let turn = Quat::from_axis_angle(side.cross(ahead), right) * Quat::from_axis_angle(side, -up);
+        Self {
+            eye: pivot + turn * (self.eye - pivot),
+            target: pivot + turn * (self.target - pivot),
+            up: turn * self.up,
+        }
+    }
+
+    /// The ray through a point of the picture (-1 to 1 right and up): where it starts and
+    /// which way it goes.
+    pub fn ray(&self, aspect: f32, point: Vec2) -> (Vec3, Vec3) {
+        let back = self.matrix(aspect).inverse();
+        let place = |depth| back.project_point3(point.extend(depth));
+        (place(0.0), (place(1.0) - place(0.0)).normalize())
     }
 
     pub fn matrix(&self, aspect: f32) -> Mat4 {

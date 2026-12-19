@@ -408,6 +408,7 @@ impl ApplicationHandler<Event> for Desk {
             // Gathered, so a drop of many files is added as one.
             WindowEvent::DroppedFile(path) => self.dropped.push(path),
             WindowEvent::CursorLeft { .. } => {
+                self.stage.point(None);
                 self.app.set_help(None);
                 if self.app.os.is_some() && self.os_held.is_none() {
                     self.os_hover = None;
@@ -422,6 +423,12 @@ impl ApplicationHandler<Event> for Desk {
                     .map_or(1.0, |shown| shown.window.scale_factor());
                 let point = position.to_logical::<f32>(scale);
                 self.pointer = Vec2::new(point.x, point.y);
+                // The viewer leans toward what they reach for, unless the touch screen covers it.
+                let covered = self.app.os.is_some() && self.app.big_screen;
+                if let Some((size, _, _)) = self.view() {
+                    self.stage
+                        .point((!covered).then_some(self.pointer / size));
+                }
                 self.drag();
             }
             WindowEvent::MouseInput {
@@ -594,9 +601,9 @@ impl Desk {
         if self.painting {
             return;
         }
-        let Some((_, _, pose)) = self.view() else {
+        if self.shown.is_none() {
             return;
-        };
+        }
         self.stage.follow(&mut self.app);
         let now = Instant::now();
         // After a rest the clock starts afresh, so nothing leaps.
@@ -605,6 +612,11 @@ impl Desk {
             .map_or(1.0 / 60.0, |last| (now - last).as_secs_f64());
         let moving = self.stage.step(self.now(), since.min(1.0 / 30.0));
         self.land_or_lift();
+        // The camera as it stands after this step: what is drawn is what the next click is
+        // measured against.
+        let Some((_, _, pose)) = self.view() else {
+            return;
+        };
         let zoomed = self.stage.view() == View::Screen;
         if self.app.zoomed != zoomed {
             self.app.zoomed = zoomed;

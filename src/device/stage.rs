@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
 use super::camera::{Pose, View};
-use super::hand::Hand;
+use super::hand::{Grip, Hand};
 use super::model::{Model, Part};
 use super::motion::{Feel, Press, Spring};
 use super::render::{Finish, PartState, Placement};
@@ -49,6 +49,22 @@ const HARD_HIT: f64 = 1.1;
 /// How hard a full-strength hit knocks the device in the hand, as spin (rad/s) per metre the
 /// pad is from its middle: about half a degree for a corner pad.
 const KNOCK: f32 = 3.0;
+/// What a full-strength pad hit pushes into the device on the table: straight down (m/s),
+/// and as a tip toward the pad (rad/s per metre it is from the middle). The feet give a
+/// fifth of a millimetre and a tenth of a degree, no more: it is a kilo of aluminium.
+const THUD: (f32, f32) = (0.018, 1.4);
+/// Softer hits than this share of full strength move nothing but the pad.
+const THUD_FROM: f32 = 0.45;
+/// A key pressed home pushes this share of a hard pad hit into the feet.
+const KEY_THUD: f32 = 0.3;
+/// How far the viewer's head swings round what the pointer is on, with the pointer at the
+/// window's side and at its top or bottom (radians): enough to show that knobs stand up.
+const HEAD: Vec2 = Vec2::new(0.06, 0.04);
+/// The head follows the pointer softly and never swings past.
+const LEAN_IN: Feel = Feel {
+    stiffness: 60.0,
+    damping: 15.5,
+};
 /// How much brighter a knob's ring or the fader's dots glow while held.
 const HELD_GLOW: f32 = 1.6;
 const TURN: Feel = Feel {
@@ -165,6 +181,9 @@ pub struct Stage {
     view: View,
     from: Pose,
     blend: Spring,
+    /// Where the viewer's head leans, after the pointer: -1 to 1 right and up from the
+    /// middle of the window.
+    head: [Spring; 2],
     slide: Spring,
     lights: HashMap<String, Light>,
     meter: [f32; 2],
@@ -453,6 +472,7 @@ impl Stage {
             view: View::Top,
             from: Pose::of(View::Top, model.max - model.min, screen, 1.0),
             blend: Spring::at(1.0),
+            head: [Spring::default(); 2],
             slide: Spring::default(),
             lights,
             meter: [0.0; 2],
@@ -483,10 +503,49 @@ impl Stage {
         }
     }
 
-    /// Where the camera is now, on its way to the view.
+    /// Where the camera is now: on its way to the view, and leaning with the viewer's head.
+    /// This is the one pose that is drawn and that every click is measured against.
     pub fn camera(&self, aspect: f32) -> Pose {
+        let straight = self.straight(aspect);
+        let lean = Vec2::new(self.head[0].value as f32, self.head[1].value as f32);
+        if lean == Vec2::ZERO {
+            return straight;
+        }
+        let swing = lean * HEAD;
+        straight.swung(self.pointed(&straight, aspect, lean), swing.x, swing.y)
+    }
+
+    /// The camera on its way to the view, as if the viewer held their head still.
+    fn straight(&self, aspect: f32) -> Pose {
         self.from
             .mix(self.pose(self.view, aspect), self.blend.value as f32)
+    }
+
+    /// The spot the head swings round: where the pointer's ray meets the device's face when
+    /// it is looked down on, else the plane the camera faces. Swinging round what is pointed
+    /// at keeps it still under the pointer.
+    fn pointed(&self, pose: &Pose, aspect: f32, point: Vec2) -> Vec3 {
+        let back = (pose.eye - pose.target).normalize();
+        let down = ((back.y - 0.5) / 0.4).clamp(0.0, 1.0);
+        let normal = back.lerp(Vec3::Y, down).normalize();
+        let lift = (self.frame.1.y - pose.target.y) * down / back.y.max(0.5);
+        let through = pose.target + back * lift;
+        let (from, way) = pose.ray(aspect, point);
+        from + way * ((through - from).dot(normal) / way.dot(normal))
+    }
+
+    /// The pointer is here in the window (0 to 1 across and down), or has left it: the
+    /// viewer leans a little toward it, or sits back. A knob or the fader held in the hand,
+    /// or the device itself, keeps the head where it is, so nothing swims under the hand.
+    pub fn point(&mut self, at: Option<Vec2>) {
+        if self.held.is_some() || self.hand.grip == Grip::Held {
+            return;
+        }
+        let lean = at.map_or(Vec2::ZERO, |at| {
+            (Vec2::new(at.x, 1.0 - at.y) * 2.0 - 1.0).clamp(Vec2::NEG_ONE, Vec2::ONE)
+        });
+        self.head[0].target = lean.x.into();
+        self.head[1].target = lean.y.into();
     }
 
     pub fn view(&self) -> View {
@@ -496,7 +555,7 @@ impl Stage {
     /// The camera flows over to another view, from wherever it is now.
     pub fn look(&mut self, view: View, aspect: f32) {
         if view != self.view {
-            self.from = self.camera(aspect);
+            self.from = self.straight(aspect);
             self.view = view;
             self.blend = Spring {
                 target: 1.0,
@@ -521,7 +580,7 @@ impl Stage {
         let centre = (self.min + self.max) / 2.0;
         let up = self.hand.height(self.max - self.min);
         Mat4::from_translation(centre + Vec3::Y * up)
-            * Mat4::from_quat(self.hand.orientation)
+            * Mat4::from_quat(self.hand.attitude())
             * Mat4::from_translation(-centre)
     }
 
@@ -639,6 +698,9 @@ impl Stage {
         if matches!(control, Control::Knob(_) | Control::Fader) {
             self.held = down.then_some(control);
         }
+        if down && matches!(control, Control::Key(_)) {
+            self.thud(control, KEY_THUD);
+        }
         for target in self
             .targets
             .iter()
@@ -659,7 +721,6 @@ impl Stage {
     pub fn hit(&mut self, control: Control, at: Vec2, strength: f32, now: f64) {
         let strength = strength.clamp(0.0, 1.0);
         let share = SOFT_HIT + (HARD_HIT - SOFT_HIT) * f64::from(strength);
-        let mut knock = None;
         for target in self
             .targets
             .iter()
@@ -671,13 +732,29 @@ impl Stage {
             if let Some((lean, _)) = self.leans.get_mut(&target.part) {
                 *lean = (at - Vec2::splat(0.5)).clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
             }
-            knock.get_or_insert((target.min + target.max) / 2.0);
         }
         // Held in the hand, a hit tips the whole device a little round where it landed.
-        if let Some(landed) = knock {
-            let from_middle = (landed - (self.min + self.max) / 2.0).with_y(0.0);
-            let spin = from_middle.cross(Vec3::NEG_Y) * KNOCK * strength;
-            self.hand.nudge(self.hand.orientation * spin);
+        if let Some(spin) = self.toward(control) {
+            self.hand.nudge(self.hand.orientation * spin * KNOCK * strength);
+        }
+        self.thud(control, ((strength - THUD_FROM) / (1.0 - THUD_FROM)).max(0.0));
+    }
+
+    /// The spin that tips the device toward a control, per metre it is from the middle.
+    fn toward(&self, control: Control) -> Option<Vec3> {
+        let target = self.targets.iter().find(|it| it.control == control)?;
+        let landed = (target.min + target.max) / 2.0;
+        let from_middle = (landed - (self.min + self.max) / 2.0).with_y(0.0);
+        Some(from_middle.cross(Vec3::NEG_Y))
+    }
+
+    /// A control struck on the device where it stands on the table, `share` of a full pad
+    /// hit: the whole of it dips a hair on its rubber feet, toward the blow.
+    fn thud(&mut self, control: Control, share: f32) {
+        if share > 0.0
+            && let Some(spin) = self.toward(control)
+        {
+            self.hand.push(THUD.0 * share, spin * THUD.1 * share);
         }
     }
 
@@ -741,6 +818,9 @@ impl Stage {
     pub fn step(&mut self, now: f64, dt: f64) -> bool {
         let mut moving = self.hand.step(dt);
         moving |= self.blend.step(VIEW, dt, 1e-4);
+        for lean in &mut self.head {
+            moving |= lean.step(LEAN_IN, dt, 1e-4);
+        }
         for press in self.presses.values_mut() {
             moving |= press.step(now, dt);
         }
@@ -970,6 +1050,162 @@ mod tests {
                 assert!((touch.at - 0.5).length() < 0.2, "{name} {}", touch.at);
             }
         }
+    }
+
+    /// Steps until nothing moves; the frames it took at 60 a second.
+    fn settle(stage: &mut Stage) -> usize {
+        let frames = (1..600)
+            .take_while(|frame| stage.step(f64::from(*frame) / 60.0, 1.0 / 60.0))
+            .count();
+        assert!(frames < 599, "still moving");
+        frames
+    }
+
+    /// Where a point of the device shows, in pixels of a window 1600 wide.
+    fn shown(pose: &Pose, aspect: f32, at: Vec3) -> Vec2 {
+        let place = pose.matrix(aspect).project_point3(at);
+        Vec2::new(place.x + 1.0, 1.0 - place.y) / 2.0 * Vec2::new(1600.0, 1600.0 / aspect)
+    }
+
+    #[test]
+    fn the_head_leans_toward_the_pointer_and_sits_back_when_it_leaves() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        for view in [View::Top, View::Screen, View::Front, View::Back] {
+            stage.look(view, 1.6);
+            settle(&mut stage);
+            let straight = stage.camera(1.6);
+            assert_eq!(straight, stage.pose(view, 1.6));
+            stage.point(Some(Vec2::new(0.9, 0.5)));
+            stage.step(0.0, 1.0 / 60.0);
+            assert_ne!(stage.camera(1.6), straight, "it starts on the very next frame");
+            assert!(settle(&mut stage) < 90, "the pointer at rest needs no frames");
+            let leaning = stage.camera(1.6);
+            assert_eq!(leaning, stage.camera(1.6));
+            let right = (straight.target - straight.eye).cross(straight.up).normalize();
+            let moved = (leaning.eye - straight.eye).dot(right);
+            assert!(moved > 0.005 && moved < 0.08, "{view:?} {moved}");
+            stage.point(None);
+            settle(&mut stage);
+            assert_eq!(stage.camera(1.6), straight, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn what_the_pointer_is_on_stays_under_it_while_a_knob_shows_its_height() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        let aspect = 1.6;
+        let straight = stage.pose(View::Top, aspect);
+        let (low, high) = stage.extent("knob-volume").unwrap();
+        let face = stage.frame.1.y;
+        let (base, cap) = (
+            ((low + high) / 2.0).with_y(face),
+            ((low + high) / 2.0).with_y(high.y),
+        );
+        let stands = |pose: &Pose| (shown(pose, aspect, cap) - shown(pose, aspect, base)).x;
+        let mut sides = [0.0; 2];
+        for (side, across) in [0.02, 0.98].into_iter().enumerate() {
+            for down in [0.1, 0.5, 0.9] {
+                let point = Vec2::new(across, down);
+                let (from, way) = straight.ray(aspect, Vec2::new(across, 1.0 - down) * 2.0 - 1.0);
+                let spot = from + way * ((face - from.y) / way.y);
+                stage.point(Some(point));
+                settle(&mut stage);
+                let leaning = stage.camera(aspect);
+                let slid = shown(&leaning, aspect, spot) - shown(&straight, aspect, spot);
+                assert!(slid.length() < 0.5, "{point}: slid {slid} px");
+                sides[side] = stands(&leaning);
+            }
+        }
+        // Seen from the right the knob's top stands left of its foot, and the other way round.
+        assert!(sides[0] - sides[1] > 3.0, "{sides:?}");
+    }
+
+    #[test]
+    fn a_control_under_the_pointer_is_the_one_a_click_gets_however_the_head_leans() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        for aspect in [0.8, 1.6, 2.4] {
+            let straight = stage.pose(View::Top, aspect);
+            for name in ["pad-0", "pad-15", "key-play", "key-undo", "knob-speed", "knob-volume", "fader-cap"] {
+                let wanted = control(name).unwrap();
+                let point = stage.find(name, &straight, aspect).unwrap();
+                stage.point(Some(point));
+                // On the way there and once arrived.
+                for _ in 0..3 {
+                    stage.step(0.0, 0.05);
+                    let touch = stage.touch(&stage.camera(aspect), aspect, point).unwrap();
+                    assert_eq!(touch.control, wanted, "{name} at {aspect}");
+                }
+                settle(&mut stage);
+                let touch = stage.touch(&stage.camera(aspect), aspect, point).unwrap();
+                assert_eq!(touch.control, wanted, "{name} at {aspect}");
+                assert!((touch.at - 0.5).length() < 0.25, "{name} {}", touch.at);
+            }
+        }
+    }
+
+    #[test]
+    fn a_knob_in_the_hand_keeps_the_head_still() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        stage.point(Some(Vec2::new(0.3, 0.4)));
+        settle(&mut stage);
+        let before = stage.camera(1.6);
+        stage.press(Control::Knob(VOLUME), true, 0.0);
+        stage.point(Some(Vec2::new(0.3, 0.9)));
+        settle(&mut stage);
+        assert_eq!(stage.camera(1.6), before);
+        stage.press(Control::Knob(VOLUME), false, 0.1);
+        stage.point(Some(Vec2::new(0.3, 0.9)));
+        settle(&mut stage);
+        assert_ne!(stage.camera(1.6), before);
+    }
+
+    #[test]
+    fn a_hard_hit_on_the_table_dips_the_device_a_hair_and_a_soft_tap_moves_nothing() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        let rest = stage.placement().world;
+        let (low, high) = stage.extent("pad-3").unwrap();
+        let corner = (low + high) / 2.0;
+        stage.hit(Control::Pad(3), Vec2::splat(0.5), 0.3, 0.0);
+        stage.step(0.01, 0.01);
+        assert_eq!(stage.placement().world, rest, "a soft tap moves only the pad");
+        stage.press(Control::Pad(3), false, 0.02);
+        settle(&mut stage);
+        let dip = |stage: &mut Stage| {
+            (1..=40)
+                .map(|frame| {
+                    stage.step(f64::from(frame) / 240.0, 1.0 / 240.0);
+                    stage.placement().world.transform_point3(corner).y - corner.y
+                })
+                .fold(0.0f32, f32::min)
+        };
+        stage.hit(Control::Pad(3), Vec2::splat(0.5), 1.0, 0.0);
+        let hard = dip(&mut stage);
+        assert!((-0.0008..-0.0001).contains(&hard), "under the hit it dips: {hard}");
+        stage.press(Control::Pad(3), false, 0.2);
+        assert!(settle(&mut stage) < 30);
+        assert_eq!(stage.placement().world, rest);
+        stage.press(Control::Key(Key::Play), true, 0.0);
+        let key = dip(&mut stage);
+        assert!(key < 0.0 && key > hard / 2.0, "a key gives less: {key}");
+        stage.press(Control::Key(Key::Play), false, 0.2);
+        settle(&mut stage);
+        assert_eq!(stage.placement().world, rest);
+    }
+
+    #[test]
+    fn put_down_the_device_ends_exactly_where_it_stood() {
+        let mut stage = Stage::new(&Model::load().unwrap());
+        let rest = stage.placement().world;
+        stage.pick_up(1.6);
+        stage.hand.turn(Vec3::X, 0.8);
+        settle(&mut stage);
+        assert_eq!(stage.hand.lift.value, 1.0);
+        stage.hand.let_go();
+        stage.put_down(1.6);
+        settle(&mut stage);
+        assert_eq!(stage.hand.lift.value, 0.0);
+        assert_eq!(stage.placement().world, rest);
+        assert_eq!(stage.camera(1.6), stage.pose(View::Top, 1.6));
     }
 
     #[test]

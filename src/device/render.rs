@@ -1056,6 +1056,7 @@ fn lit_source() -> String {
         ("TABLE_MOTTLE", number("material.table.mottle")),
         ("OCCLUSION", number("material.occlusion.strength")),
         ("SCREEN_GLASS", number("material.glass.reflection")),
+        ("SCREEN_GLOW", number("material.glass.glow")),
         ("ROOM_TONE", number("studio.room")),
         ("LENS_COLOR", format!("vec3f({lr:?}, {lg:?}, {lb:?})")),
         ("LENS_ROUGHNESS", number("material.lens.roughness")),

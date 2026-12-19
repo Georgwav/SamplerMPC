@@ -820,7 +820,10 @@ fn the_pads_follow_one_mode_and_both_screens_name_it() {
     // MUTE is off; the muted pad stays named so it isn't forgotten.
     let (what, _) = player.app.page().banner.expect("the muted pad is named");
     assert!(what.starts_with("Muted: "), "{what}");
-    assert_eq!(said(&mut player), "Mute is off");
+    assert_eq!(
+        said(&mut player),
+        "Mute keys off. The muted pad stays muted"
+    );
     player.app.press(Key::Mute);
     player.app.press_pad(2, 100);
     player.app.press(Key::Mute);

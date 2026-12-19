@@ -20,6 +20,8 @@ const BARS: usize = 220;
 pub(super) const FADER: usize = 4;
 /// The popup for the REC GAIN knob on the back.
 pub(super) const GAIN: usize = 5;
+/// Added to a knob's popup index when it was turned with SHIFT held.
+pub(super) const SHIFTED: usize = 8;
 pub(super) const POPUP: std::time::Duration = std::time::Duration::from_millis(1200);
 const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 /// Chops a part a beat long, at the sound's own tempo.
@@ -519,7 +521,12 @@ impl App {
     /// The knob turned a moment ago, with its value.
     fn popup(&self) -> Option<Popup> {
         let (knob, _) = self.popup.filter(|(_, at)| at.elapsed() < POPUP)?;
-        let (name, value, share) = match self.dials().get(knob) {
+        // A knob turned with SHIFT says what it set (tempo, swing, bars), even once SHIFT is up.
+        let (knob, dials) = match knob.checked_sub(SHIFTED) {
+            Some(knob) => (knob, self.dials_with(true)),
+            None => (knob, self.dials_with(false)),
+        };
+        let (name, value, share) = match dials.get(knob) {
             // Space is the reverb: said where its value shows big, for anyone looking for one.
             Some(dial) if dial.name == "Space" => {
                 ("Space (reverb)".to_owned(), dial.value.clone(), dial.share)
@@ -1038,6 +1045,11 @@ impl App {
     // ---------- the three knobs ----------
 
     pub fn dials(&self) -> [Dial; 3] {
+        self.dials_with(self.shift)
+    }
+
+    /// The knobs' dials, with or without SHIFT's tempo layer.
+    fn dials_with(&self, shift: bool) -> [Dial; 3] {
         let pad = self.pad().cloned().unwrap_or_default();
         let layer = self.selection.layer_of(&self.project);
         let sequence = self.sequence();
@@ -1052,7 +1064,7 @@ impl App {
         );
         // One SHIFT layer on every page: tempo, swing, bars. The click is METRONOME's. EXPORT
         // keeps SHIFT for its bit depth.
-        if self.shift && !matches!(self.screen, Screen::Sounds | Screen::Export) {
+        if shift && !matches!(self.screen, Screen::Sounds | Screen::Export) {
             return self.tempo_dials(bars_dial);
         }
         match self.screen {
@@ -1432,6 +1444,7 @@ impl App {
         let bars = 1 << choice(share, BAR_CHOICES);
         if self.shift && !matches!(self.screen, Screen::Sounds | Screen::Export) {
             self.shift_turned();
+            self.popup = Some((SHIFTED + index.min(2), std::time::Instant::now()));
             match index {
                 0 => self.set_tempo(tempo),
                 1 => self.edit_sequence("swing", |one| one.swing = swing),
@@ -1759,7 +1772,10 @@ impl App {
         self.spend_shift();
         self.changed = true;
         self.select_turned = Some(std::time::Instant::now());
-        self.copy_offer = None;
+        // Turning SELECT passes on the copy offer: its words go with it.
+        if self.copy_offer.take().is_some() {
+            self.message = None;
+        }
         if self.screen == Screen::Tempo {
             // SELECT steps the tempo here, a BPM a turn; with SHIFT held, 0.1 BPM. After
             // SHIFT + SNAP it steps the swing, a percent a turn.

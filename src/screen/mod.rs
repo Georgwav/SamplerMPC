@@ -470,7 +470,8 @@ fn paint(page: &Page) -> Canvas {
     let hover = page.pointer.and_then(|(x, y)| spot(page, x, y));
     header(&mut canvas, page, &inks, hover);
     if let Some((what, leave)) = &page.banner {
-        banner(&mut canvas, &page.title, what, leave, &inks);
+        let (_, taken) = right_block(page);
+        banner(&mut canvas, &page.title, what, leave, taken, &inks);
     }
     zoom(&mut canvas, page.zoomed, hover == Some(Spot::Zoom), &inks);
     match &page.popup {
@@ -537,7 +538,25 @@ fn paint(page: &Page) -> Canvas {
 }
 
 /// The title in dot type with what it is about after it; the transport and tempo on the right.
+/// The note's size, and where the play counter and its mark start, from the right.
+fn right_block(page: &Page) -> (f32, f32) {
+    let right = ZOOM[0] - 24.0;
+    // A longer note, with the sequence in front, is written smaller so none of it is cut.
+    let size = 56.0 * (400.0 / measure(&DOTS, &page.note, 56.0)).min(1.0);
+    let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
+    if let Some(position) = &page.transport.position {
+        x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
+    }
+    let left = if page.transport.state == Run::Stopped {
+        x + 24.0
+    } else {
+        x - 32.0
+    };
+    (size, left)
+}
+
 fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
+    let (size, taken) = right_block(page);
     let mut x = EDGE;
     if page.back {
         if hover == Some(Spot::Title) {
@@ -561,7 +580,8 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         canvas.text(&page.subject, (after, 72.0), 40.0, inks.dim, 0.0, left);
         after += measure(&TEXT, &page.subject, 40.0).min(left) + 28.0;
     }
-    let saved_room = x + room - after - 30.0;
+    // Never under the play counter, which can reach left of the note's zone.
+    let saved_room = (x + room).min(taken - 24.0) - after - 30.0;
     if !page.saved.is_empty() && saved_room >= measure(&TEXT, page.saved, 28.0) {
         let mark = if page.saved == "Saved" {
             inks.dim
@@ -587,8 +607,6 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         );
     }
     let right = ZOOM[0] - 24.0;
-    // A longer note, with the sequence in front, is written smaller so none of it is cut.
-    let size = 56.0 * (400.0 / measure(&DOTS, &page.note, 56.0)).min(1.0);
     let ink = if page.note_lit { inks.accent } else { inks.ink };
     canvas.write(&DOTS, &page.note, (right, 74.0), size, ink, 1.0, 400.0);
     let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
@@ -616,12 +634,13 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
 /// to leave it under that, light on the accent colour.
 /// A pad mode, over the title zone. It starts with the page's title, so the page it covers is
 /// still named: "STEPS · MUTE".
-fn banner(canvas: &mut Canvas, title: &str, what: &str, leave: &str, inks: &Inks) {
+fn banner(canvas: &mut Canvas, title: &str, what: &str, leave: &str, taken: f32, inks: &Inks) {
     let on = rgb(design::color(&format!(
         "os.{}.onAccent",
         if inks.light { "light" } else { "dark" }
     )));
-    let (x, wide) = (EDGE - 18.0, NOTE_FROM - EDGE);
+    // It stops short of the play counter, so a mode never hides where the beat is.
+    let (x, wide) = (EDGE - 18.0, (NOTE_FROM - EDGE).min(taken - 12.0 - EDGE));
     canvas.rounded([x, 6.0, wide, 96.0], 20.0, inks.accent, None);
     let room = wide - 36.0;
     let (title, what) = (title.to_uppercase(), what.to_uppercase());

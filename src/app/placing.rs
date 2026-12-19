@@ -555,7 +555,13 @@ impl App {
             }
             Takes::Mute => {
                 self.mute = false;
-                self.say("Mute is off");
+                // Like solo: leaving the keys doesn't unmute anything, so say what stays muted.
+                let muted = self.muted_pads().len();
+                match muted {
+                    0 => self.say("Mute is off"),
+                    1 => self.say("Mute keys off. The muted pad stays muted"),
+                    _ => self.say(format!("Mute keys off. The {muted} muted pads stay muted")),
+                }
             }
             Takes::Erase => {
                 (self.erase, self.clearing) = (false, false);

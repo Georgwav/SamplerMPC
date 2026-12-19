@@ -361,27 +361,27 @@ fn fader(ui: &mut Ui, strip: &MixStrip, heard: bool, rect: [f32; 4], spot: Spot)
     let groove = [sx + strip_w / 2.0 - 7.0, fader_y, 14.0, fader_h];
     ui.fill(groove, 7.0, ui.inks.tile);
     let level = strip.level.clamp(0.0, 1.0);
-    // Only a strip that is heard fills in; a quiet one keeps just its cap.
+    // Only a strip that is heard fills in, as a slim line in the dark groove; a quiet one
+    // keeps just its cap.
     if heard && level > 0.0 {
         let filled = [
-            groove[0],
+            groove[0] + 4.0,
             fader_y + fader_h * (1.0 - level),
-            14.0,
+            6.0,
             fader_h * level,
         ];
-        ui.fill(filled, 7.0, pad_color(strip.color, ui.inks.light));
+        ui.fill(filled, 3.0, pad_color(strip.color, ui.inks.light));
     }
-    // A cap with a grip line across, so it reads as something to slide.
+    // A cap wider than the groove, ringed in the screen's dark and with a grip line across,
+    // so it stands off any fill and reads as something to slide.
     let cap_y = fader_y + fader_h * (1.0 - level);
     let cap_w = strip_w.min(36.0);
-    let cap_h = if over { 16.0 } else { 14.0 };
+    let cap_h = if over { 22.0 } else { 20.0 };
     let cap_x = sx + (strip_w - cap_w) / 2.0;
     let cap = if heard { ui.inks.ink } else { ui.inks.dim };
-    ui.fill(
-        [cap_x, cap_y - cap_h / 2.0, cap_w, cap_h],
-        RADIUS.small,
-        cap,
-    );
+    let rect_cap = [cap_x, cap_y - cap_h / 2.0, cap_w, cap_h];
+    ui.fill(rect_cap, RADIUS.small, cap);
+    ui.outline(rect_cap, RADIUS.small, ui.inks.back, 2.0);
     ui.fill(
         [cap_x + 6.0, cap_y - 1.0, cap_w - 12.0, 2.0],
         1.0,

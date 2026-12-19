@@ -5,7 +5,8 @@ use crate::app::TIMINGS;
 use crate::project::model::PPQ;
 use crate::project::model::{Event, Sequence};
 use crate::screen::os::{
-    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, lane_level, length_at, length_level, length_words,
+    Grid, GridTool, Keys, LANES, NOTE_LENGTHS, lane_level, lane_words, length_at, length_level,
+    length_words,
 };
 
 /// Keys of the piano roll the grid shows at once.
@@ -441,13 +442,26 @@ impl App {
         let cell = self.cell_ticks();
         let shown =
             move |tune: i8| notes.is_none_or(|low| (low..low.saturating_add(KEYS)).contains(&tune));
+        let here = |event: &Event| {
+            event.pad == pad && (event.tick / cell) as usize == step && shown(event.tune)
+        };
+        // Anywhere in the step's column: the hit there takes the strength, and the line
+        // under the page says it, since a finger hides the bar it sets.
+        if !self.sequence().tracks[track].events.iter().any(here) {
+            self.say(format!("{} has no hit on this step", self.name()));
+            return;
+        }
         self.edit_sequence("strength", |sequence| {
             for event in &mut sequence.tracks[track].events {
-                if event.pad == pad && (event.tick / cell) as usize == step && shown(event.tune) {
+                if here(event) {
                     event.velocity = velocity;
                 }
             }
         });
+        self.say(format!(
+            "Strength {}",
+            lane_words(0, f32::from(velocity) / 127.0)
+        ));
     }
 
     /// A key of the edit row: the selected pad's hits, or the whole sequence for Double.
@@ -585,5 +599,42 @@ mod erase_tests {
         app.os_press(cells, (x + step_w * 2.5, row_y));
         app.os_release(cells);
         assert!(!app.has_hit(pad, 2, None), "and not put back");
+    }
+
+    /// A tap anywhere in a step's column of the Strength lane sets that hit, high or low,
+    /// on the stem or beside it, and the line under the page says how strong.
+    #[test]
+    fn a_tap_anywhere_in_a_column_sets_its_strength_and_says_it() {
+        let mut app = app();
+        let events = &mut app.sequence_mut_for_test().tracks[0].events;
+        events.clear();
+        events.push(Event {
+            tick: 2 * STEP,
+            pad: 0,
+            velocity: 100,
+            tune: 0,
+            length: STEP,
+            chance: 100,
+            ratchet: 1,
+            shape: Default::default(),
+        });
+        app.select(0);
+        let lane = find_on(&mut app, Tab::Grid, |spot| {
+            matches!(spot, Spot::Lane { .. })
+        });
+        let [x, _, w, _] = lane.rect;
+        let step_w = w / app.os_view().grid.steps as f32;
+        let (floor, room) = (lane.rect[1] + lane.rect[3] - 2.0, lane.rect[3] - 20.0);
+        // Near the column's left edge, well off the stem, at 40% of the way up.
+        app.os_press(lane, (x + step_w * 2.1, floor - room * 0.4));
+        app.os_release(lane);
+        let velocity = app.sequence().tracks[0].events[0].velocity;
+        assert!((49..=53).contains(&velocity), "{velocity}");
+        let percent = (f32::from(velocity) / 127.0 * 100.0).round();
+        assert_eq!(app.os_view().hint, format!("Strength {percent}%"));
+        // A column with no hit of the pad says so, and changes nothing.
+        app.os_press(lane, (x + step_w * 5.5, floor - room * 0.9));
+        assert!(app.os_view().hint.contains("no hit on this step"));
+        assert_eq!(app.sequence().tracks[0].events[0].velocity, velocity);
     }
 }

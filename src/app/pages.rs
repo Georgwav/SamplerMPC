@@ -28,8 +28,8 @@ const TAKE_BARS: [u32; 5] = [0, 1, 2, 4, 8];
 pub(super) const BY_BEAT: usize = usize::MAX;
 /// Chops a part a bar long.
 pub(super) const BY_BAR: usize = usize::MAX - 1;
-/// Ways to cut a sound: at its hits, by beats or bars, or into equal parts.
-pub(super) const PARTS: [usize; 8] = [0, BY_BEAT, BY_BAR, 2, 4, 8, 16, 32];
+/// Ways to cut a sound: at its hits, into equal parts, or by beats or bars.
+pub(super) const PARTS: [usize; 8] = [0, 2, 4, 8, 16, 32, BY_BEAT, BY_BAR];
 /// Time signatures, the common ones first. None has more than sixteen steps a bar.
 pub(super) const METERS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (2, 4)];
 pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
@@ -202,6 +202,21 @@ impl App {
         let sounds_hint: String;
         let (title, body, hint) = match self.screen {
             Screen::Home => self.home(),
+            // SHIFT held where a pad picks or takes a sound: the bank by name, as at HOME.
+            Screen::Steps | Screen::Sounds if self.shift_held && self.os.is_none() => {
+                let hint = if self.screen == Screen::Steps {
+                    "What each pad plays. A pad now: STEPS edits its sound"
+                } else {
+                    "What each pad plays now. Let go of SHIFT, then a pad: it takes the sound"
+                };
+                let (_, body, _) = self.names_of_pads(hint);
+                let title = if self.screen == Screen::Steps {
+                    "STEPS"
+                } else {
+                    "SOUNDS"
+                };
+                (title.into(), body, hint)
+            }
             Screen::Sounds => {
                 sounds_hint = self.sounds_hint();
                 (
@@ -340,16 +355,21 @@ impl App {
                         bar + 1
                     )
                 } else if bar + 1 < bars {
+                    // Each bar has its own steps: said, so an edit here isn't expected in the next.
                     format!(
-                        "SHIFT + pad: sound. Turn SELECT past {per}: bar {}{dots}",
+                        "Bar {} only. Turn SELECT past {per}: bar {}. SHIFT + pad: sound{dots}",
+                        bar + 1,
                         bar + 2
                     )
                 } else if bars > 1 {
-                    format!("SHIFT + pad: sound. Turn SELECT back: bar {bar}{dots}")
+                    format!(
+                        "Bar {} only. Turn SELECT back: bar {bar}. SHIFT + pad: sound{dots}",
+                        bar + 1
+                    )
                 } else if !dots.is_empty() {
                     format!("Press pads to add steps{dots}. SHIFT + pad: sound")
                 } else {
-                    "Pads are the steps. SHIFT + pad picks the sound. SHIFT + COPY: 2 bars".into()
+                    "Pads are the steps. SHIFT + pad picks the sound. SHIFT + COPY: a 2nd bar like this".into()
                 };
                 ("STEPS".into(), body, steps_hint.as_str())
             }
@@ -363,7 +383,12 @@ impl App {
                         used: !pad.layers.is_empty(),
                     })
                     .collect();
-                let at = self.selection.pad - from;
+                // The pads may show another bank while a sound waits for one.
+                let at = if self.selection.pad / PADS_PER_BANK == self.bank {
+                    self.selection.pad - from
+                } else {
+                    PADS_PER_BANK
+                };
                 mix_hint = format!(
                     "SELECT or a pad picks a strip; push hears it. Main volume {}: MAIN VOLUME",
                     percent(self.volume)
@@ -513,8 +538,8 @@ impl App {
             },
             Screen::Song => self.song_order(),
             Screen::Chop => match self.cuts().len() {
-                1 => "1 part".into(),
-                parts => format!("{parts} parts"),
+                1 => "1 slice".into(),
+                parts => format!("{parts} slices"),
             },
             Screen::Steps => {
                 let per = self.bar_steps();
@@ -667,10 +692,14 @@ impl App {
         let empty = self.selection.layer_of(&self.project).is_none();
         if self.screen == Screen::Chop && self.row == 0 && index == 1 && !empty {
             if self.marks.is_some() {
-                return Some("Sense rests: the cuts are by hand. Knob 1 cuts at the hits".into());
+                return Some(
+                    "Sensitivity rests: the cuts are by hand. Knob 1 cuts at the hits".into(),
+                );
             }
             if PARTS[self.parts.min(PARTS.len() - 1)] != 0 {
-                return Some("Sense only works when Parts = Hits. Knob 1 sets Parts".into());
+                return Some(
+                    "Sensitivity only works when Slices = Hits. Knob 1 sets Slices".into(),
+                );
             }
         }
         if dial.value != "-" {
@@ -690,8 +719,9 @@ impl App {
 
     pub(super) fn name(&self) -> String {
         self.selection
-            .sound_of(&self.project)
-            .map_or("Empty pad".into(), |sound| sound.name.clone())
+            .layer_of(&self.project)
+            .and_then(|layer| self.project.layer_name(layer))
+            .unwrap_or_else(|| "Empty pad".into())
     }
 
     fn nothing(&self) -> Body {
@@ -802,6 +832,11 @@ impl App {
         if !self.shift || self.pad_role() != super::placing::PadRole::Play {
             return None;
         }
+        Some(self.names_of_pads("What each pad plays. SHIFT + a key: the small name under it"))
+    }
+
+    /// Every pad of the bank by name, laid out as the pads are.
+    fn names_of_pads(&mut self, hint: &'static str) -> (String, Body, &'static str) {
         self.pad_map_seen = true;
         let from = self.bank * PADS_PER_BANK;
         let names = (from..from + PADS_PER_BANK)
@@ -810,8 +845,7 @@ impl App {
         let at = (self.selection.pad / PADS_PER_BANK == self.bank)
             .then_some(self.selection.pad % PADS_PER_BANK);
         let title = format!("BANK {}", bank_letter(self.bank));
-        let hint = "What each pad plays. SHIFT + a key: the small name under it";
-        Some((title, Body::Pads { names, at }, hint))
+        (title, Body::Pads { names, at }, hint)
     }
 
     /// The letter of the bank the pads are on, when none of its pads has a sound but another
@@ -825,13 +859,18 @@ impl App {
     }
 
     fn empty_bank_body(&self, bank: char) -> Body {
+        let (on, back) = (self.next_bank(false), self.next_bank(true));
         Body::Words {
             big: format!("Bank {bank} is empty"),
-            small: format!(
-                "BANK goes on to {}, SHIFT + BANK back to {}",
-                bank_letter((self.bank + 1) % 8),
-                bank_letter((self.bank + 7) % 8)
-            ),
+            small: if on == back {
+                format!("BANK goes back to {}", bank_letter(on))
+            } else {
+                format!(
+                    "BANK goes on to {}, SHIFT + BANK back to {}",
+                    bank_letter(on),
+                    bank_letter(back)
+                )
+            },
         }
     }
 
@@ -925,6 +964,11 @@ impl App {
             "Push SELECT to add a sound file. Turn it to hear the sounds".into()
         } else if self.row > self.project.sounds.len() {
             "Press a pad: this sound comes in on it, in place of what was there".into()
+        } else if self.pending.layered.is_some() && self.sound_turned_to().is_none() {
+            format!(
+                "Press {} to hear its layers. Turn SELECT for more",
+                self.pad_name()
+            )
         } else {
             format!(
                 "Press a pad: it goes there. SHIFT + push: add it as a layer of {}",
@@ -943,7 +987,7 @@ impl App {
         let target = match self.row {
             0 => return self.name(),
             row if row <= count => {
-                let id = self.project.sounds.keys().rev().nth(row - 1).copied();
+                let id = self.listed_sound(row);
                 id.and_then(|id| self.place_pad(id))
             }
             // From the Library, it lands where a new sound would.
@@ -1029,7 +1073,10 @@ impl App {
 
     fn sound_rows(&self) -> Vec<(String, String)> {
         let mut rows = vec![("Add a file".to_owned(), "or drop it here".to_owned())];
-        rows.extend(self.project.sounds.values().rev().map(|sound| {
+        // Where a sound sits on the pads says most; a sound on none says what it is.
+        let pads = self.pads();
+        rows.extend(self.project.listed().into_iter().map(|id| {
+            let sound = &self.project.sounds[&id];
             let kind = match sound.origin {
                 Origin::Kit => "Kit",
                 Origin::Song => "Song",
@@ -1037,10 +1084,9 @@ impl App {
                 Origin::Take => "Take",
                 Origin::File => "Sound",
             };
-            (
-                sound.name.clone(),
-                format!("{kind}  {:.1} s", sound.seconds()),
-            )
+            let note = super::os::sounds::pads_of_sound(pads, id, 2)
+                .unwrap_or_else(|| format!("{kind}  {:.1} s", sound.seconds()));
+            (sound.name.clone(), note)
         }));
         // Then the Library: sounds of your other beats and your samples folder.
         rows.extend(self.shelf_rows());
@@ -1114,11 +1160,20 @@ impl App {
             .sound_of(&self.project)
             .map_or(1, |sound| sound.frames.max(1));
         let cuts = self.cuts();
-        let mut lines: Vec<f32> = cuts
-            .iter()
-            .map(|(start, _)| *start as f32 / length as f32)
+        // A line between each two parts, so 6 parts show 5 cuts. On the Trim row the two
+        // ends show too, where the sound is trimmed.
+        let trim = self.screen == Screen::Chop && self.row == 1;
+        let ends = cuts.first().map(|(start, _)| *start).into_iter();
+        let ends = ends.chain(cuts.last().map(|(_, end)| *end));
+        let ends = ends.filter(|&frame| trim && frame > 0 && (frame as u64) < length);
+        let mut lines: Vec<usize> = cuts.iter().skip(1).map(|(start, _)| *start).collect();
+        lines.extend(ends);
+        lines.sort_unstable();
+        lines.dedup();
+        let lines = lines
+            .into_iter()
+            .map(|frame| frame as f32 / length as f32)
             .collect();
-        lines.extend(cuts.last().map(|(_, end)| *end as f32 / length as f32));
         (lines, cuts.len())
     }
 
@@ -1132,7 +1187,37 @@ impl App {
         if parts.is_empty() {
             return;
         }
+        let count = parts.len();
         self.start_placing(super::placing::Placing::Parts { layer, parts });
+        // The pads show a bank with room for them in a row, if the one shown has none.
+        let pads = self.pads();
+        let need = count.min(PADS_PER_BANK);
+        let room = |bank: usize| {
+            let from = bank * PADS_PER_BANK;
+            (from..=from + PADS_PER_BANK - need).any(|start| {
+                (start..start + need).all(|pad| pads.get(pad).is_some_and(|p| p.layers.is_empty()))
+            })
+        };
+        let banks = pads.len() / PADS_PER_BANK;
+        let bank = if room(self.bank) {
+            None
+        } else {
+            (0..banks)
+                .find(|&bank| room(bank))
+                .or_else(|| self.first_empty_pad().map(|pad| pad / PADS_PER_BANK))
+        };
+        if let Some(bank) = bank.filter(|&bank| bank != self.bank) {
+            self.bank = bank;
+            let on = if count > PADS_PER_BANK {
+                ", on into the next bank"
+            } else {
+                ""
+            };
+            self.say(format!(
+                "Bank {} has room: press a blinking pad for slice 1 of {count}{on}",
+                bank_letter(bank)
+            ));
+        }
     }
 
     /// The parts of a sound, the first on pad `at` and the rest on the empty pads after it.
@@ -1149,12 +1234,13 @@ impl App {
         let color = self.pad().map_or(0, |pad| pad.color);
         // Only the pads change: no new sequence, no other bank.
         self.edit("chop", |project, selection| {
-            for (&(start, end), &pad) in parts.iter().zip(&free) {
+            for (number, (&(start, end), &pad)) in parts.iter().zip(&free).enumerate() {
                 let target = crate::project::model::Selection { pad, ..selection };
                 if let Some(pad) = target.pad_mut(project) {
                     let part = Layer {
                         start: start as u64,
                         end: end as u64,
+                        part: Some(number as u16 + 1),
                         ..layer.clone()
                     };
                     *pad = Pad {
@@ -1171,14 +1257,39 @@ impl App {
             self.screen = Screen::Home;
         }
         let pad = self.pad_name();
-        self.say(match placed {
+        let last = free
+            .get(placed.saturating_sub(1))
+            .map_or(pad.clone(), |&last| short_label(last));
+        let words = match placed {
             0 => "No empty pads left".to_owned(),
             1 => format!("It is on pad {pad}. Play it, or press RECORD to record it"),
             _ if placed < parts.len() => {
-                format!("{placed} of {} parts fit on the pads", parts.len())
+                format!(
+                    "{placed} of {} slices fit, on pads {pad} to {last}",
+                    parts.len()
+                )
             }
-            _ => format!("{placed} parts are on the pads, from {pad}"),
-        });
+            _ => format!("{placed} slices are on pads {pad} to {last}"),
+        };
+        // Parts that go past the bank's last pad go on to the next bank: said, never a surprise.
+        let banks = free[..placed]
+            .iter()
+            .map(|pad| pad / PADS_PER_BANK)
+            .collect::<std::collections::BTreeSet<_>>();
+        let words = if banks.len() > 1 {
+            let more: Vec<String> = banks
+                .iter()
+                .skip(1)
+                .map(|&bank| bank_letter(bank).to_string())
+                .collect();
+            format!("{words}. Press BANK for bank {}", more.join(", "))
+        } else {
+            words
+        };
+        self.say(words);
+        if placed > 0 {
+            self.follow_loop(layer.sound);
+        }
     }
 
     // ---------- the three knobs ----------
@@ -1577,9 +1688,16 @@ impl App {
                         layer.velocity.0.to_string(),
                         f64::from(layer.velocity.0) / 127.0,
                     ),
+                    // Layers not split soft to hard all play on every hit: together.
                     dial(
                         "Pick",
-                        if cycle { "In turn" } else { "By hit" },
+                        if cycle {
+                            "In turn"
+                        } else if split(pad) {
+                            "By hit"
+                        } else {
+                            "Together"
+                        },
                         f64::from(u8::from(cycle)),
                     ),
                 ]
@@ -1788,7 +1906,7 @@ impl App {
             "Start" | "End" if self.screen == Screen::Chop => 200.0,
             name if let Some(steps) = self.dial_steps(name) => steps,
             "Pitch" | "Hear pitch" => 48.0,
-            "Parts" => PARTS.len() as f64 - 1.0,
+            "Slices" => PARTS.len() as f64 - 1.0,
             "Time" => 2.0,
             "Bars" => (BAR_CHOICES - 1) as f64,
             "Mode" => 2.0,
@@ -1994,7 +2112,7 @@ impl App {
         }
         if self.count() == 0 {
             let from = self.bank * PADS_PER_BANK;
-            let pad = (self.selection.pad - from) as i32 + steps;
+            let pad = (self.selection.pad % PADS_PER_BANK) as i32 + steps;
             self.select(from + pad.rem_euclid(PADS_PER_BANK as i32) as usize);
             return;
         }
@@ -2009,11 +2127,13 @@ impl App {
     pub(super) fn hear_row(&mut self) {
         // ERASE asked about another sound: turning away keeps it.
         self.pending.removing = None;
+        // A sound just layered: turned to again, a pad press puts it there once more.
+        self.pending.layered = None;
         let count = self.project.sounds.len();
         match self.row {
             0 => {}
             row if row <= count => {
-                if let Some(id) = self.project.sounds.keys().rev().nth(row - 1).copied() {
+                if let Some(id) = self.listed_sound(row) {
                     self.hear_sound(id);
                 }
             }
@@ -2099,20 +2219,27 @@ impl App {
                         if self.place(fresh.id) {
                             self.settle_put(fresh.id);
                             self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
+                            self.follow_loop(fresh.id);
                         }
                     }
                     None => self.bring_in_at(at),
                 }
             }
             Screen::Sounds => {
-                let id = self.project.sounds.keys().rev().nth(self.row - 1).copied();
+                let id = self.listed_sound(self.row);
                 if let Some(id) = id.filter(|_| self.erase) {
                     // ERASE, then a push on a sound: it leaves the project, asked first when it
                     // is on pads. UNDO brings it back. ERASE stays on, as it does for pads.
                     self.ask_remove_sound(id);
                     self.row = self.row.min(self.project.sounds.len());
                 } else if let Some(id) = id.filter(|_| self.shift) {
+                    // Layered, it is done: nothing waits for a pad, so the next press plays.
+                    if self.placing.take().is_some() {
+                        self.pending.replace_at = None;
+                        self.back_from_placing();
+                    }
                     self.add_layer(id);
+                    self.pending.layered = Some(id);
                 } else if let Some(id) = id {
                     // Push, then the pad it should go on. A second push: where it already is,
                     // or the next empty pad.
@@ -2120,10 +2247,14 @@ impl App {
                     {
                         self.placing = None;
                         let new = self.place_pad(id).is_some_and(|(_, on)| !on);
-                        if self.place(id) && new {
+                        let put = self.place(id) && new;
+                        if put {
                             self.settle_put(id);
                         }
                         self.say(format!("{} is on pad {}", self.name(), self.pad_name()));
+                        if put {
+                            self.follow_loop(id);
+                        }
                     } else {
                         self.start_placing(super::placing::Placing::Sound(id));
                     }
@@ -2592,4 +2723,9 @@ fn pan(pan: f32) -> String {
         _ if pan < 0.0 => format!("L {:.0}", -pan * 100.0),
         _ => format!("R {:.0}", pan * 100.0),
     }
+}
+
+/// A pad as people say it: B1, C16.
+pub(super) fn short_label(index: usize) -> String {
+    App::label_of(index)
 }

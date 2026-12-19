@@ -60,6 +60,7 @@ pub fn seed(home: &Path) {
     let folder = home.join("Beat");
     let mut project = Project::new("Beat".to_owned());
     let _ = std::fs::create_dir_all(folder.join("audio"));
+    let mut ids = Vec::new();
     for (index, (name, color, choke, seconds, pitch)) in PADS.into_iter().enumerate() {
         let audio = sound(seconds, pitch);
         let file = format!("audio/{name}.wav");
@@ -75,6 +76,7 @@ pub fn seed(home: &Path) {
             key: None,
             origin: Origin::Kit,
         });
+        ids.push(id);
         let layer = library::first_layer(id, &project.sounds[&id]);
         let selection = Selection {
             pad: index,
@@ -85,6 +87,10 @@ pub fn seed(home: &Path) {
             pad.choke = choke;
             pad.color = color;
         }
+    }
+    // They came together, so they are one kit, as a dropped folder of drums is.
+    if let (Some(&first), Some(&last)) = (ids.first(), ids.last()) {
+        project.came_together(first, last);
     }
     let _ = store::save(&folder, &project);
 }

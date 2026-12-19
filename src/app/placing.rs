@@ -72,10 +72,23 @@ impl App {
     /// come up, so there is something to press.
     pub(super) fn start_placing(&mut self, placing: Placing) {
         let words = match &placing {
-            Placing::Parts { parts, .. } if parts.len() > 1 => {
-                "Press the pad for part 1; the rest go on the empty pads after it".to_owned()
+            Placing::Parts { parts, .. } if parts.len() > super::PADS_PER_BANK => format!(
+                "Press the pad for slice 1: the {} slices take {} empty pads from it, on into the next bank",
+                parts.len(),
+                parts.len()
+            ),
+            Placing::Parts { parts, .. } if parts.len() > 1 => format!(
+                "Press the pad for slice 1: the {} slices take {} empty pads from it",
+                parts.len(),
+                parts.len()
+            ),
+            _ if self.empty_on_bank() => {
+                "Press a pad to put it on. Blinking pads are empty".to_owned()
             }
-            _ => "Press the pad to put it on. Lit pads are empty".to_owned(),
+            _ if self.first_empty_pad().is_some() => {
+                "Press a pad to replace its sound, or BANK for empty pads".to_owned()
+            }
+            _ => "Every pad is used: press a pad to replace its sound".to_owned(),
         };
         // A sound brought in on another tab goes back there once it is on a pad, to work on it.
         self.placing_tab = match (&placing, self.os) {
@@ -83,6 +96,7 @@ impl App {
             _ => None,
         };
         self.placing = Some(placing);
+        self.pending.replace_at = None;
         if self.os.is_some() {
             self.os = Some(Tab::Main);
         }
@@ -90,7 +104,101 @@ impl App {
         self.changed = true;
     }
 
+    /// A page key while something waits for its pad. CHOP, SAMPLE and PAD are about a sound
+    /// just brought in: it goes on the first empty pad, selected, and the page opens on it. Any
+    /// other page key leaves it in SOUNDS; what else waits is not put anywhere. True if the
+    /// key did all there is to do.
+    pub(super) fn page_key_while_placing(&mut self, screen: Screen) -> bool {
+        let fresh = self.placing.as_ref().and_then(|one| self.fresh_for(one));
+        let Some(fresh) = fresh else {
+            self.cancel_placing();
+            return false;
+        };
+        if !matches!(screen, Screen::Chop | Screen::Sample | Screen::Pad) {
+            // Kept, a take too: only UNDO or BACK throw it away.
+            if let Some(waiting) = &mut self.pending.fresh {
+                waiting.take = false;
+            }
+            self.leave_fresh();
+            return false;
+        }
+        let Some(at) = self.first_empty_pad() else {
+            self.say("Every pad is used: press a pad to replace its sound");
+            return true;
+        };
+        self.placing = None;
+        self.put(Placing::Sound(fresh.id), at);
+        let on = format!("{} is on pad {}", self.name(), self.pad_name());
+        self.say(if screen == Screen::Chop {
+            format!("{on}. Push SELECT to put its slices on pads")
+        } else {
+            on
+        });
+        // The page opens, or stays open: it is about this sound now.
+        if self.os.is_none() && self.screen == screen {
+            self.screen = Screen::Home;
+        }
+        false
+    }
+
+    /// A pad pressed while something waits for one. Parts never land on a used pad at the
+    /// first press: it says what is there, and a second press on it replaces it. What lands
+    /// plays, so the press is heard.
+    pub(super) fn place_on(&mut self, index: usize) {
+        if let (Some(Placing::Parts { .. }), Some(name)) = (&self.placing, self.sound_on(index))
+            && self.pending.replace_at != Some(index)
+        {
+            self.pending.replace_at = Some(index);
+            let or = if self.empty_on_bank() {
+                "press a blinking pad"
+            } else {
+                "BANK for empty pads"
+            };
+            self.say(format!(
+                "{} has {name}. Press it again to replace it, or {or}",
+                super::pages::short_label(index)
+            ));
+            self.changed = true;
+            return;
+        }
+        self.pending.replace_at = None;
+        if let Some(placing) = self.placing.take() {
+            self.put(placing, index);
+            self.back_from_placing();
+            self.hear_placed(index);
+        }
+    }
+
+    /// The bank the pads show has an empty pad, one that blinks while something waits.
+    pub(super) fn empty_on_bank(&self) -> bool {
+        (self.pads().iter().skip(self.bank * super::PADS_PER_BANK))
+            .take(super::PADS_PER_BANK)
+            .any(|pad| pad.layers.is_empty())
+    }
+
+    /// Plays pad `index` once, as soon as its audio is ready: it may still be on its way.
+    /// Only heard, never recorded.
+    pub(super) fn hear_placed(&mut self, index: usize) {
+        self.pending.audition = Some((index, std::time::Instant::now()));
+        self.follow_audition();
+    }
+
+    /// The pad waiting to be heard plays once its audio is ready. A sound that takes longer
+    /// than a moment is not played late, out of nowhere.
+    pub(super) fn follow_audition(&mut self) {
+        let Some((index, since)) = self.pending.audition else {
+            return;
+        };
+        if since.elapsed() > std::time::Duration::from_millis(1500) {
+            self.pending.audition = None;
+        } else if let Some(clip) = self.last.get(&(index, 0)).cloned() {
+            self.pending.audition = None;
+            self.send(super::Command::Preview(clip));
+        }
+    }
+
     pub(super) fn cancel_placing(&mut self) {
+        self.pending.replace_at = None;
         if self.leave_fresh() {
             self.back_from_placing();
             return;
@@ -120,9 +228,7 @@ impl App {
                     return;
                 };
                 let pad = super::library::new_pad(id, sound);
-                let was = self.pads().get(at).and_then(|pad| pad.layers.first());
-                let was = was.and_then(|layer| self.project.sounds.get(&layer.sound));
-                let was = was.map(|sound| sound.name.clone());
+                let was = self.sound_on(at);
                 self.select(at);
                 self.ready_now = Some(at);
                 // On a pad in use only the sound changes: its level, pan, effects and mode
@@ -147,6 +253,7 @@ impl App {
                         self.pad_name()
                     ),
                 });
+                self.follow_loop(id);
             }
             Placing::Parts { layer, parts } => {
                 self.put_parts(layer, &parts, at);
@@ -161,7 +268,14 @@ impl App {
         if self.screen != Screen::Sounds || self.row == 0 || self.taken().is_some() {
             return None;
         }
-        self.project.sounds.keys().rev().nth(self.row - 1).copied()
+        // Just layered with SHIFT + push: the pads play, to hear it.
+        self.listed_sound(self.row)
+            .filter(|id| self.pending.layered != Some(*id))
+    }
+
+    /// The sound on a row of SOUNDS, counted from one, as the list shows them.
+    pub(super) fn listed_sound(&self, row: usize) -> Option<SoundId> {
+        self.project.listed().get(row.checked_sub(1)?).copied()
     }
 
     /// The key that has taken the pads over, if one has. Only one at a time.
@@ -316,12 +430,7 @@ impl App {
 
     /// The name of the sound on a pad, if it has one.
     pub(super) fn sound_on(&self, index: usize) -> Option<String> {
-        let pad = self.pads().get(index)?;
-        let layer = pad.layers.first()?;
-        self.project
-            .sounds
-            .get(&layer.sound)
-            .map(|sound| sound.name.clone())
+        self.project.pad_name(self.pads().get(index)?)
     }
 
     /// While a key changes what the pads do: what is on, and how to leave it. Both screens
@@ -384,14 +493,11 @@ impl App {
                         .get(id)
                         .map_or_else(String::new, |sound| sound.name.clone()),
                     Placing::Parts { parts, .. } if parts.len() > 1 => {
-                        format!("{} parts", parts.len())
+                        format!("{} slices, on {} pads", parts.len(), parts.len())
                     }
-                    Placing::Parts { .. } => "The part".to_owned(),
+                    Placing::Parts { .. } => "The slice".to_owned(),
                 };
-                (
-                    format!("Press a pad: {what}"),
-                    self.placing_leave().to_owned(),
-                )
+                (format!("Press a pad: {what}"), self.placing_leave())
             }
             PadRole::Copy { from } => (
                 format!(
@@ -790,6 +896,46 @@ mod pad_role_tests {
         assert!(hint.contains("Turn SELECT back: bar 1"), "{hint}");
         app.press(Key::Undo);
         assert!(app.bar_empty(1));
+    }
+
+    #[test]
+    fn copy_onto_a_bar_with_hits_copies_only_the_sound_shown() {
+        let mut app = app();
+        steps(&mut app, 0, &[0, 8]);
+        app.edit_sequence("bars", |one| one.length = Length::Bars(2));
+        // Pad 1 plays something of its own in bar 2.
+        steps(&mut app, 1, &[]);
+        app.press(Key::Open(Screen::Steps));
+        app.turn_select(16);
+        app.press_pad(4, 100);
+        app.press(Key::Back);
+        // Back on pad 0, bar 1: COPY puts its bar 1 on bar 2 and leaves pad 1's hit there.
+        app.select(0);
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Copy);
+        assert!(said(&app).contains("Only "), "{}", said(&app));
+        assert_eq!(
+            app.step_levels()
+                .iter()
+                .filter(|level| **level > 0.0)
+                .count(),
+            4
+        );
+        app.select(1);
+        let levels = app.step_levels();
+        assert!(levels[16 + 4] > 0.0, "pad 1's own bar 2 hit stays");
+    }
+
+    #[test]
+    fn a_page_key_ends_erase_so_the_next_page_is_safe() {
+        let mut app = app();
+        app.press(Key::Erase);
+        assert!(app.erase);
+        app.press(Key::Open(Screen::Song));
+        assert!(
+            !app.erase,
+            "SONG opens with ERASE off: a push there deletes nothing"
+        );
     }
 
     #[test]

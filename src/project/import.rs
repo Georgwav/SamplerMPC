@@ -126,6 +126,7 @@ pub fn import(old: &Path, home: &Path) -> Result<(PathBuf, Vec<String>), String>
     let mut missing = Vec::new();
     let mut copied: HashMap<String, (String, u64, u32)> = HashMap::new();
     let mut layers: HashMap<String, (Layer, u8)> = HashMap::new();
+    let mut ids = Vec::new();
     for sample in found.samples {
         if !copied.contains_key(&sample.path) {
             match copy(old, &sample.path, &audio) {
@@ -152,7 +153,12 @@ pub fn import(old: &Path, home: &Path) -> Result<(PathBuf, Vec<String>), String>
             },
         };
         let id = project.add_sound(sound);
+        ids.push(id);
         layers.insert(sample.id.clone(), (layer(id, &project, &sample), color));
+    }
+    // They came in together: SOUNDS keeps them in the old project's order.
+    if let (Some(&first), Some(&last)) = (ids.first(), ids.last()) {
+        project.came_together(first, last);
     }
     for old in found.pads {
         let Some((layer, color)) = old.sample_id.and_then(|id| layers.get(&id).cloned()) else {

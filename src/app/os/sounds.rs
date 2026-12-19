@@ -35,16 +35,16 @@ pub(super) fn pad_label(pad: usize) -> String {
     )
 }
 
-/// The pads a sound is on, for its tag in the list: "A01 A06", the first three and how many
-/// more. None when it is on no pad.
-fn pads_of_sound(pads: &[Pad], id: SoundId) -> Option<String> {
+/// The pads a sound is on, for its tag in the list: "A01 A06", the first `most` and how many
+/// more. None when it is on no pad. The device and the touch screen both say it so.
+pub(in crate::app) fn pads_of_sound(pads: &[Pad], id: SoundId, most: usize) -> Option<String> {
     let on: Vec<String> = (pads.iter().enumerate())
         .filter(|(_, pad)| pad.layers.iter().any(|layer| layer.sound == id))
         .map(|(at, _)| pad_label(at))
         .collect();
-    let mut words = on.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
-    if on.len() > 3 {
-        words += &format!(" +{}", on.len() - 3);
+    let mut words = on.iter().take(most).cloned().collect::<Vec<_>>().join(" ");
+    if on.len() > most {
+        words += &format!(" +{}", on.len() - most);
     }
     (!on.is_empty()).then_some(words)
 }
@@ -75,11 +75,11 @@ impl App {
 
     fn browse_ids(&self) -> Vec<SoundId> {
         let search = self.search.to_lowercase();
-        let mut found: Vec<_> = self
-            .project
-            .sounds
-            .iter()
-            .rev()
+        // Newest first, as the device's SOUNDS lists them.
+        let sounds = &self.project.sounds;
+        let listed = self.project.listed();
+        let mut found: Vec<_> = (listed.iter())
+            .map(|id| (id, &sounds[id]))
             .filter(|(_, sound)| in_folder(self.browse.folder, sound.origin))
             .filter(|(_, sound)| sound.name.to_lowercase().contains(&search))
             .collect();
@@ -211,7 +211,7 @@ impl App {
         let ids = self.browse_ids();
         self.browse.from = self.browse.from.min(ids.len().saturating_sub(1));
         let pads = self.pads().to_vec();
-        let pad_of = |id: SoundId| pads_of_sound(&pads, id);
+        let pad_of = |id: SoundId| pads_of_sound(&pads, id, 3);
         let rows = ids
             .iter()
             .map(|id| {

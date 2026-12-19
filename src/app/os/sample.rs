@@ -368,7 +368,7 @@ impl App {
         };
         // The newest first, as SOUNDS lists them: what was just brought in is at the top.
         let mut rows = Vec::with_capacity(sounds.len());
-        for id in sounds.keys().rev().filter(|id| song_of(id).is_none()) {
+        for id in (self.project.listed().iter()).filter(|id| song_of(id).is_none()) {
             rows.push(row(*id, false));
             for stem in sounds.keys().filter(|stem| song_of(stem) == Some(*id)) {
                 rows.push(row(*stem, true));
@@ -686,7 +686,7 @@ mod tests {
     #[test]
     fn cuts_are_added_moved_and_taken_away_by_hand() {
         let mut app = with_tone();
-        app.parts = 3; // two parts
+        app.parts = 1; // two parts
         assert_eq!(app.cuts().len(), 2);
         app.add_cut(0.25);
         assert_eq!(app.cuts().len(), 3);
@@ -704,7 +704,7 @@ mod tests {
         // A way of chopping replaces what was done by hand, but only when pressed again.
         let chop = Hit {
             rect: [0.0; 4],
-            spot: Spot::Chop(4),
+            spot: Spot::Chop(2),
         };
         app.sample_press(chop, 0.0);
         assert_eq!(app.cuts().len(), 2, "the cuts by hand stay");
@@ -870,15 +870,15 @@ mod tests {
         assert!(view.hint.starts_with("Loop is on pad B02"), "{}", view.hint);
         let list = app.os_sound_list(Tab::Sample);
         assert!(list.rows[0].name == "Loop" && list.rows[0].shown);
-        // Its chop tools work on it, and its parts go on pads as any sound's do.
-        app.parts = 3; // two parts
+        // Its chop tools work on it, and its slices go on pads as any sound's do.
+        app.parts = 1; // two parts
         assert_eq!(app.cuts().len(), 2);
         let send = Hit {
             rect: [0.0; 4],
             spot: Spot::SendParts,
         };
         app.sample_press(send, 0.0);
-        assert_eq!(app.banner().unwrap().0, "Press a pad: 2 parts");
+        assert_eq!(app.banner().unwrap().0, "Press a pad: 2 slices, on 2 pads");
         app.cancel_placing();
         // One undo takes the dropped sound off its pad and out of the beat together.
         app.undo(true);
@@ -986,7 +986,7 @@ mod tests {
         let mut app = with_tone();
         app.edit_sequence("tempo", |one| one.tempo = 120.0);
         let before = app.project.sequences.len();
-        app.parts = 4; // four parts of a quarter second: half a beat each
+        app.parts = 2; // four parts of a quarter second: half a beat each
         app.send_parts();
         assert_eq!(
             app.project.sequences.len(),
@@ -1017,9 +1017,9 @@ mod tests {
     fn chops_by_beats_and_bars_at_the_tempo() {
         let mut app = with_tone();
         app.edit_sequence("tempo", |one| one.tempo = 120.0);
-        app.parts = 1; // beats: half a second each
+        app.parts = 6; // beats: half a second each
         assert_eq!(app.cuts(), [(0, 24_000), (24_000, 48_000)]);
-        app.parts = 2; // a 4/4 bar is two seconds: one part
+        app.parts = 7; // a 4/4 bar is two seconds: one part
         assert_eq!(app.cuts().len(), 1);
     }
 

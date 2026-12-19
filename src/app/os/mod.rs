@@ -11,7 +11,7 @@ mod record;
 mod sample;
 mod shelf;
 mod song;
-mod sounds;
+pub(super) mod sounds;
 
 pub(super) use export::ExportChoice;
 pub(super) use shelf::Shelf;
@@ -165,11 +165,7 @@ impl App {
                     };
                 }
                 let pad = pads.get(index).cloned().unwrap_or_default();
-                let name = pad
-                    .layers
-                    .first()
-                    .and_then(|layer| self.project.sounds.get(&layer.sound))
-                    .map_or_else(String::new, |sound| sound.name.clone());
+                let name = self.project.pad_name(&pad).unwrap_or_default();
                 let lit = self.lit.get(&index).map_or(0.0, |(at, strength)| {
                     strength * (1.0 - at.elapsed().as_secs_f32() / GLOW).max(0.0)
                 });

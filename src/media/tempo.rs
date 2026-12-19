@@ -24,6 +24,42 @@ pub fn fit_speed(source: f64, target: f64) -> f64 {
     ratio
 }
 
+/// A tempo written in a file's name, as in "Soul Loop 90bpm", "Keys 92 BPM" or "loop_90_Am".
+pub fn tempo_in_name(name: &str) -> Option<f64> {
+    let lower = name.to_lowercase();
+    let bytes = lower.as_bytes();
+    let likely = |bpm: f64| (50.0..=250.0).contains(&bpm).then_some(bpm);
+    let mut at = 0;
+    while at < bytes.len() {
+        if !bytes[at].is_ascii_digit() || (at > 0 && bytes[at - 1].is_ascii_alphanumeric()) {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && (bytes[at].is_ascii_digit() || bytes[at] == b'.') {
+            at += 1;
+        }
+        let Ok(number) = lower[start..at].trim_end_matches('.').parse::<f64>() else {
+            continue;
+        };
+        let rest = lower[at..].trim_start_matches([' ', '-', '_']);
+        if rest.starts_with("bpm") {
+            if let Some(bpm) = likely(number) {
+                return Some(bpm);
+            }
+        } else if start > 0
+            && bytes[start - 1] == b'_'
+            && bytes
+                .get(at)
+                .is_none_or(|next| *next == b'_' || *next == b'.')
+            && let Some(bpm) = likely(number)
+        {
+            return Some(bpm);
+        }
+    }
+    None
+}
+
 /// 0 for C up to 11 for B, from names such as "C#", "Eb" or "A minor".
 pub fn pitch_class(key: &str) -> Option<i32> {
     let mut letters = key.trim_start().chars();
@@ -75,6 +111,20 @@ mod tests {
         assert_eq!(fit_speed(70.0, 140.0), 1.0);
         assert_eq!(fit_speed(140.0, 70.0), 1.0);
         assert!((fit_speed(100.0, 120.0) - 1.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_tempo_in_a_name_is_found() {
+        assert_eq!(tempo_in_name("Soul Loop 90bpm"), Some(90.0));
+        assert_eq!(tempo_in_name("Keys 92 BPM"), Some(92.0));
+        assert_eq!(tempo_in_name("Drums-87.5-bpm"), Some(87.5));
+        assert_eq!(tempo_in_name("loop_90_Am"), Some(90.0));
+        assert_eq!(tempo_in_name("break_128"), Some(128.0));
+        assert_eq!(tempo_in_name("Soul Loop 2"), None);
+        assert_eq!(tempo_in_name("Track 128"), None);
+        assert_eq!(tempo_in_name("808"), None);
+        assert_eq!(tempo_in_name("TR808_kick_1"), None);
+        assert_eq!(tempo_in_name("loop 4bpm"), None);
     }
 
     #[test]

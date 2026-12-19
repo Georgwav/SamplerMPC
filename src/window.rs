@@ -437,6 +437,14 @@ impl ApplicationHandler<Event> for Desk {
                     self.app.release_pad(pad);
                     self.stage.press(Control::Pad(pad), false, self.now());
                 }
+                // A held REPEAT or ERASE never gets its key-up once the window is left.
+                for code in std::mem::take(&mut self.alt_keys) {
+                    if let Some(shortcut) = keys::shortcut(code) {
+                        self.stage
+                            .press(Control::Key(shortcut.key), false, self.now());
+                        self.app.let_go(shortcut.key);
+                    }
+                }
             }
             _ => return,
         }

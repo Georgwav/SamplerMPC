@@ -1697,7 +1697,7 @@ fn a_new_beat_asks_first_and_starts_with_no_mode_on() {
     // SHIFT + knob 3 on EXPORT sets the bit depth.
     player.app.screen = Screen::Export;
     player.app.press(Key::Shift);
-    assert_eq!(player.app.page().dials[2].name, "Bit depth");
+    assert_eq!(player.app.page().dials[2].name, "Quality");
     player.app.set_dial(2, 0.0);
     assert_eq!(player.app.page().dials[2].value, "16-bit");
     player.app.press(Key::Back);

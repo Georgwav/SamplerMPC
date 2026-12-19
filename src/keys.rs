@@ -118,6 +118,7 @@ pub const GROUPS: [(&str, &[Shortcut]); 4] = [
         &[
             one(KeyCode::KeyB, Key::Bank, "B", "Next Bank"),
             held(KeyCode::KeyG, Key::Repeat, alt!("G"), "Repeat"),
+            held(KeyCode::BracketLeft, Key::Fx, alt!("["), "FX Pads"),
             held(KeyCode::KeyH, Key::Levels, alt!("H"), "Soft to Hard"),
             held(KeyCode::KeyN, Key::Notes, alt!("N"), "Notes"),
             held(KeyCode::Semicolon, Key::Full, alt!(";"), "Always Hard"),
@@ -132,7 +133,6 @@ pub const GROUPS: [(&str, &[Shortcut]); 4] = [
         &[
             one(KeyCode::Quote, Key::Tc, "'", "Snap"),
             one(KeyCode::Comma, Key::Seq, ",", "Next Sequence"),
-            held(KeyCode::BracketLeft, Key::Fx, alt!("["), "FX Pads"),
             one(KeyCode::BracketRight, Key::Auto, "]", "Knob Rec"),
         ],
     ),

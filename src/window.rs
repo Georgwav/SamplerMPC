@@ -1276,6 +1276,17 @@ impl Desk {
             self.app.release_pad(pad);
             return;
         }
+        // So does a held REPEAT or ERASE: Cmd/Ctrl or typing never eats its key-up.
+        if !down
+            && busy
+            && self.alt_keys.contains(&code)
+            && let Some(shortcut) = keys::shortcut(code)
+        {
+            self.alt_keys.retain(|held| *held != code);
+            self.hold(Control::Key(shortcut.key), false);
+            self.app.let_go(shortcut.key);
+            return;
+        }
         // Command keys belong to the menu bar.
         #[cfg(target_os = "macos")]
         if self.modifiers.super_key() {
@@ -1329,7 +1340,9 @@ impl Desk {
         if let Some(pad) = keys::pad(code) {
             if !event.repeat {
                 if down {
-                    let velocity = keys::velocity(self.modifiers.alt_key());
+                    // Alt held for REPEAT or another pad-mode key is not a soft hit.
+                    let soft = self.modifiers.alt_key() && self.alt_keys.is_empty();
+                    let velocity = keys::velocity(soft);
                     self.strike(pad, Vec2::splat(0.5), velocity);
                     self.app.press_pad(pad, velocity)
                 } else {

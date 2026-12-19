@@ -79,7 +79,7 @@ impl App {
     }
 
     /// Which part of the song is playing, and how far through it.
-    fn song_now(&self) -> Option<(usize, f32)> {
+    pub(in crate::app) fn song_now(&self) -> Option<(usize, f32)> {
         let lengths: Vec<u64> = self
             .project
             .song
@@ -274,6 +274,26 @@ mod tests {
         );
         app.undo(true);
         assert_eq!(order(&app).len(), 3);
+    }
+
+    #[test]
+    fn the_song_tab_makes_a_new_sequence_next_to_the_others() {
+        let mut app = app();
+        press(&mut app, Spot::NewSequence);
+        assert_eq!(app.project.sequences.len(), 2);
+        assert_eq!(app.selection.sequence, 1, "the new one is shown");
+        assert!(
+            app.sequence()
+                .tracks
+                .iter()
+                .all(|track| track.events.is_empty())
+        );
+        // It is there to add at once, and one UNDO takes it away.
+        press(&mut app, Spot::SongAdd(1));
+        assert_eq!(order(&app), [(1, 1)]);
+        app.undo(true);
+        app.undo(true);
+        assert_eq!(app.project.sequences.len(), 1);
     }
 
     #[test]

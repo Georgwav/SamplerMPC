@@ -378,6 +378,7 @@ impl App {
             Spot::Value(value) => self.set_value(value, hit.across(x)),
             Spot::AddFile => return Ask::ChooseFile,
             Spot::Export(_) => self.open_export(),
+            Spot::Project(_) => self.open_project_sheet(false),
             Spot::FindFile => {
                 if let Some(id) = self.browse_chosen() {
                     return Ask::FindFile(id);

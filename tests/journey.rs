@@ -1548,10 +1548,10 @@ fn build_a_song_on_the_device_in_any_order() {
     // SELECT is on the new part, so knob 1 sets how many times it plays.
     player.app.set_dial(0, 1.0 / 63.0);
     assert_eq!(player.app.page().dials[0].value, "2x");
-    // Rows: the part, "Add a part", then the sequences.
-    player.app.turn_select(3);
-    player.app.push_select();
+    // Rows: "Add a part", the part, then the sequences.
     player.app.turn_select(2);
+    player.app.push_select();
+    player.app.turn_select(1);
     player.app.push_select();
     let song = |player: &Player| -> Vec<(usize, u32)> {
         let place = |id| ids.iter().position(|one| *one == id).unwrap();
@@ -1563,8 +1563,8 @@ fn build_a_song_on_the_device_in_any_order() {
     let Body::List { rows, .. } = player.app.page().body else {
         panic!()
     };
-    assert_eq!(rows[0].1, "2x");
-    assert!(rows[2].0.starts_with("3. "));
+    assert_eq!(rows[1].1, "2x");
+    assert!(rows[3].0.starts_with("Part 3: "), "{}", rows[3].0);
     // On a part: knob 2 moves it, knob 3 picks its sequence.
     player.app.set_dial(1, 0.0);
     assert_eq!(song(&player), [(0, 1), (0, 2), (1, 1)]);
@@ -1590,9 +1590,15 @@ fn a_new_beat_asks_first_and_starts_with_no_mode_on() {
     player.app.push_select();
     assert_eq!(player.app.screen, Screen::Beats);
     // The open beat says so rather than doing nothing.
+    let Body::List { rows, .. } = player.app.page().body else {
+        panic!("BEAT is a list")
+    };
+    let open = rows.iter().position(|row| row.1 == "open now").unwrap();
+    player.app.turn_select(open as i32);
     player.app.push_select();
     assert_eq!(player.app.page().hint, "This beat is already open");
     player.app.turn_select(-50);
+    player.app.turn_select(1);
     player.app.push_select();
     assert_eq!(player.app.project.name, was, "it asks first");
     player.app.push_select();
@@ -1733,4 +1739,141 @@ fn record_or_overdub_on_steps_goes_home_so_the_pads_play() {
         player.app.press(Key::Stop);
         std::fs::remove_dir_all(&player.home).unwrap();
     }
+}
+
+fn save_shows_the_beat_page_with_new_open_and_export() {
+    let mut player = Player::new("save-beat");
+    player.tap(0);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 120);
+    // SHIFT + SONG, printed SAVE: saved, and everything done with the beat is on one page.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Song));
+    let page = player.app.page();
+    assert_eq!((page.title.as_str(), page.saved), ("BEAT", "Saved"));
+    assert_eq!(page.hint, format!("{} is saved", player.app.project.name));
+    let Body::List { rows, at } = page.body else {
+        panic!("BEAT is a list")
+    };
+    let names: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(&names[..3], ["Saved", "New beat", "Export"]);
+    assert_eq!(at, 0);
+    // A push on Saved saves again; Export is two turns down.
+    player.app.push_select();
+    assert!(player.app.page().hint.ends_with("is saved"));
+    player.app.turn_select(2);
+    player.app.push_select();
+    assert_eq!(player.app.page().title, "EXPORT");
+    player.app.push_select();
+    player.until(|player| {
+        player.run(0.01);
+        player.app.page().hint.starts_with("Exported")
+    });
+    // BACK: to BEAT, then to the page SAVE was pressed on.
+    player.app.press(Key::Back);
+    assert_eq!(player.app.page().title, "BEAT");
+    player.app.press(Key::Back);
+    assert_eq!(player.app.screen, Screen::Steps);
+    // A second beat, then the first is opened again from the same page.
+    let first = player.app.project.name.clone();
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Song));
+    player.app.turn_select(1);
+    player.app.push_select();
+    player.app.push_select();
+    assert_ne!(player.app.project.name, first);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Open(Screen::Song));
+    let Body::List { rows, .. } = player.app.page().body else {
+        panic!("BEAT is a list")
+    };
+    let at = rows.iter().position(|row| row.0 == first).expect("listed");
+    assert_eq!(rows[at].1, "push: open");
+    player.app.turn_select(at as i32);
+    player.app.push_select();
+    assert_eq!(player.app.project.name, first);
+    // SONG keeps a row that leads to BEAT.
+    player.app.press(Key::Open(Screen::Song));
+    player.app.turn_select(50);
+    let Body::List { rows, at } = player.app.page().body else {
+        panic!("SONG is a list")
+    };
+    assert_eq!(rows[at].0, "Beat");
+    player.app.push_select();
+    assert_eq!(player.app.screen, Screen::Beats);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_new_sequence_becomes_a_variation_with_one_push() {
+    let mut player = Player::new("variation");
+    player.tap(0);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 120);
+    player.app.press_pad(8, 120);
+    let hits = player.events();
+    assert_eq!(hits.len(), 2);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    assert!(player.events().is_empty());
+    let hint = player.app.page().hint;
+    assert!(
+        hint.contains("Push SELECT to copy Sequence 1 instead"),
+        "{hint}"
+    );
+    player.app.push_select();
+    assert_eq!(player.app.project.sequences.len(), 2);
+    assert_eq!(player.app.sequence().name, "Sequence 1 copy");
+    assert_eq!(player.events(), hits, "every hit is copied");
+    // The push did not also put a step in, and one UNDO takes the whole sequence away.
+    player.app.press(Key::Undo);
+    assert_eq!(player.app.project.sequences.len(), 1);
+    assert_eq!(player.app.page().hint, "Undone: new sequence");
+    // Once something else is pressed, a push on SELECT does what it always does.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    player.app.press(Key::Click);
+    player.app.push_select();
+    assert_eq!(player.app.sequence().name, "Sequence 2");
+    assert_eq!(player.events().len(), 1, "the push put a step in");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn song_shows_its_order_at_a_glance_with_add_on_top() {
+    let mut player = Player::new("song-order");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Seq);
+    player.app.press(Key::Seq);
+    player.app.press(Key::Open(Screen::Song));
+    assert_eq!(player.app.page().subject, "No parts yet");
+    // SONG opens on "Add a part", at the top: each push puts in the shown sequence.
+    let add = |player: &mut Player| {
+        let Body::List { rows, at } = player.app.page().body else {
+            panic!("SONG is a list")
+        };
+        assert_eq!((rows[at].0.as_str(), at), ("Add a part", 0));
+        player.app.push_select();
+    };
+    add(&mut player);
+    player.app.turn_select(-50);
+    add(&mut player);
+    player.app.press(Key::Seq);
+    player.app.turn_select(-50);
+    add(&mut player);
+    player.app.press(Key::Seq);
+    player.app.turn_select(-50);
+    add(&mut player);
+    // The part SELECT is on is marked.
+    assert_eq!(player.app.page().subject, "Order 1 1 2 [1]");
+    player.app.turn_select(-50);
+    assert_eq!(player.app.page().subject, "Order 1 1 2 1");
+    // Parts and sequences are named apart.
+    let Body::List { rows, .. } = player.app.page().body else {
+        panic!()
+    };
+    assert_eq!(rows[1].0, "Part 1: Sequence 1");
+    assert_eq!(rows[5].0, "Sequence 1");
+    assert_eq!(rows[5].1, "3x in song");
+    std::fs::remove_dir_all(&player.home).unwrap();
 }

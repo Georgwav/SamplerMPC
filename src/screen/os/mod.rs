@@ -949,11 +949,15 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
         1.0,
         wide * 0.2,
     );
-    // The project, and that it is saved: everything saves by itself, and this says so.
+    // The beat, and that it is saved: everything saves by itself, and this says so. It is a
+    // key too, to the Beat sheet: save, a new beat, open another, export.
     if !view.project_name.is_empty() {
         let words = format!("{}  ·  {}", view.project_name, view.saved);
-        let x = wide - EDGE - pad_w - 28.0;
-        ui.text(&words, x, base, 13.0, ui.inks.dim, 1.0, wide * 0.18);
+        let w = measure(&TEXT, &words, 13.0).min(wide * 0.18) + 24.0;
+        let key = [wide - EDGE - pad_w - 22.0 - w, base - 19.0, w, 26.0];
+        let ink = ui.face(key, false);
+        ui.text(&words, key[0] + 12.0, base, 13.0, ink, 0.0, w - 24.0);
+        ui.hit(key, Spot::Project(ProjectSpot::Show));
     }
     if let Some((share, words)) = &view.progress {
         ui.fill([EDGE, base - 12.0, 12.0, 12.0], 6.0, ui.inks.accent);

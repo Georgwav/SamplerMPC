@@ -241,7 +241,7 @@ fn knobs_always_change_the_sound_on_screen() {
         .expect("a turned knob shows its value");
     assert_eq!(
         (popup.name.as_str(), popup.value.as_str()),
-        ("Pitch", "+24")
+        ("Pitch", "+24 semitones")
     );
     player.app.popup = None;
     assert!(player.app.page().popup.is_none());

@@ -22,9 +22,10 @@ impl Player {
             std::env::temp_dir().join(format!("samplermpc-small-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let (remote, engine) = engine(RATE);
+        samplermpc::app::test_kit::seed(&home);
         let app = App::new(&home, Some(remote), RATE, &(Arc::new(|| {}) as Arc<_>));
         let mut player = Self { app, engine, home };
-        // The starter kit loads in the background: wait until a pad sounds.
+        // The test kit loads in the background: wait until a pad sounds.
         player.until(|player| {
             player.app.press_pad(15, 127);
             let heard = player.run(0.01) > 0.01;

@@ -47,7 +47,7 @@ impl App {
                 continue;
             };
             for sound in project.sounds.values() {
-                // The starter kit is in every project already.
+                // The kit older beats were given is not something you brought.
                 if sound.origin == Origin::Kit || !seen.insert((sound.name.clone(), sound.frames)) {
                     continue;
                 }

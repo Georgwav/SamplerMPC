@@ -803,6 +803,15 @@ impl App {
             }
             None => "Play the pads. STEPS builds a beat, PLAY plays it",
         };
+        if self.pads().iter().all(|pad| pad.layers.is_empty()) {
+            // A new beat has no sounds of its own: say how they get here.
+            let body = Body::Words {
+                big: "No sounds yet".into(),
+                small: "Drag a sound or a drum folder onto the window".into(),
+            };
+            let hint = "Drag sounds onto the window. SAMPLE records one, SOUNDS lists them";
+            return (self.name(), body, hint);
+        }
         if let Some(bank) = self.empty_bank() {
             return (format!("BANK {bank}"), self.empty_bank_body(bank), hint);
         }

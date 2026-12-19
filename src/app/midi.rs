@@ -465,6 +465,7 @@ mod tests {
         ));
         let wake: crate::app::worker::Wake = Arc::new(|| {});
         let (remote, engine) = engine(48_000);
+        crate::app::test_kit::seed(&home);
         (App::new(&home, Some(remote), 48_000, &wake), engine)
     }
 

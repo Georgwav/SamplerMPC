@@ -27,6 +27,7 @@ impl Player {
 
     fn open(home: PathBuf) -> Self {
         let (remote, engine) = engine(RATE);
+        samplermpc::app::test_kit::seed(&home);
         let app = App::new(&home, Some(remote), RATE, &(Arc::new(|| {}) as Arc<_>));
         let mut player = Self { app, engine, home };
         player.until(|player| {
@@ -692,7 +693,12 @@ fn projects_stay_apart() {
     player.app.choose_project(0);
     assert_eq!(player.app.project.name, "Beat 2");
     assert!(player.events().is_empty());
-    player.until(|player| player.tap(0) > 0.1);
+    // A new beat brings no sounds of its own: its pads are empty and silent.
+    assert!(player.tap(0) < 0.01);
+    assert_eq!(
+        player.app.page().hint,
+        "This pad is empty. SOUNDS puts one on it"
+    );
     let beat = player.app.projects().iter().position(|row| row.0 == "Beat");
     player.app.choose_project(beat.unwrap());
     assert_eq!(

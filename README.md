@@ -10,7 +10,7 @@
 
 ## Make a beat
 
-1. **Hit a pad.** A drum kit is already loaded.
+1. **Bring your sounds.** Drag drums, loops or a whole folder onto the window. Nothing is preloaded: every sound is yours.
 2. **Press STEPS** and tap pads to place hits. **PLAY** loops it.
 3. Drop in any song or **SAMPLE** your own sound, **CHOP** it, and the slices land on the pads.
 4. **SHIFT + SONG** saves. Export the mix as a WAV.

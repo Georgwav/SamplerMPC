@@ -10,6 +10,7 @@ fn app() -> App {
     ));
     let _ = std::fs::remove_dir_all(&home);
     let wake: worker::Wake = Arc::new(|| {});
+    crate::app::test_kit::seed(&home);
     App::new(&home, None, 48_000, &wake)
 }
 
@@ -86,4 +87,24 @@ fn song_says_which_sequence_became_which_part() {
     app.turn_select(-1);
     let hint = app.page().hint;
     assert!(hint.ends_with("ERASE + push: delete Sequence 1"), "{hint}");
+}
+
+/// The device ships no sounds: a new beat starts with empty pads, HOME says how sounds
+/// get here, and an empty pad says so when it is pressed.
+#[test]
+fn a_new_beat_starts_empty_and_says_how_sounds_get_here() {
+    let home = std::env::temp_dir().join(format!("sampler-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let wake: worker::Wake = Arc::new(|| {});
+    let mut app = App::new(&home, None, 48_000, &wake);
+    assert!(app.project.sounds.is_empty());
+    assert!(app.pads().iter().all(|pad| pad.layers.is_empty()));
+    assert!(!home.join("Beat/audio").read_dir().unwrap().any(|_| true));
+    let page = app.page();
+    assert!(matches!(&page.body, crate::screen::Body::Words { big, .. } if big == "No sounds yet"));
+    assert!(page.hint.starts_with("Drag sounds onto the window"));
+    app.press_pad(0, 100);
+    assert_eq!(app.page().hint, "This pad is empty. SOUNDS puts one on it");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&home);
 }

@@ -18,6 +18,8 @@ mod mute_tests;
 mod repeat_tests;
 mod rows;
 mod tempo;
+#[doc(hidden)]
+pub mod test_kit;
 mod text;
 #[cfg(test)]
 mod wording_tests;
@@ -40,11 +42,11 @@ use worker::{Done, Goes, Job, Wake, Worker};
 use crate::audio::engine::{Arp, Clip, Command, Kit, KitLayer, KitPad, Remote, Report};
 use crate::audio::master::Master;
 use crate::audio::touch::{Touch, Touches};
+use crate::media::click;
 use crate::media::files::{self, Audio};
-use crate::media::kit;
 use crate::project::model::{
-    Effect, EffectKind, Event, Layer, Length, Move, Origin, PADS, PADS_PER_BANK, PPQ, Pad, PadMode,
-    Project, Selection, Sequence, Shape, Sound, SoundId, TrackKind, WholeMix,
+    Effect, EffectKind, Event, Layer, Length, Move, PADS, PADS_PER_BANK, PPQ, Pad, PadMode,
+    Project, Selection, Sequence, Shape, SoundId, TrackKind, WholeMix,
 };
 use crate::project::{pattern, store};
 
@@ -627,7 +629,7 @@ type Chopped = (
 );
 
 impl App {
-    /// Opens the project changed last, or starts one with the starter kit.
+    /// Opens the project changed last, or starts a new, empty one.
     pub fn new(home: &Path, remote: Option<Remote>, rate: u32, wake: &Wake) -> Self {
         let opened = store::latest(home).map(|folder| (store::load(&folder), folder));
         let (project, folder, message) = match opened {
@@ -1347,7 +1349,7 @@ impl App {
             }));
         }
         kit.extend([false, true].map(|accent| {
-            let clip = Arc::new(Clip::new(kit::click(accent)));
+            let clip = Arc::new(Clip::new(click::click(accent)));
             let layers = vec![KitLayer {
                 clip,
                 velocity: (1, 127),
@@ -4187,45 +4189,15 @@ pub(crate) fn blink() -> bool {
     START.elapsed().as_millis() % 1000 < 500
 }
 
-/// A new project with the starter kit on its first sixteen pads.
+/// A new project: empty pads, waiting for the sounds you bring.
 fn fresh(folder: &Path) -> Project {
     let name = folder
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let mut project = Project::new(name);
+    let project = Project::new(name);
     let _ = std::fs::create_dir_all(folder.join("audio"));
-    let mut ids = Vec::new();
-    for (index, made) in kit::starter().into_iter().enumerate() {
-        let file = format!("audio/{}.wav", made.name);
-        if files::write(&folder.join(&file), &made.audio, kit::RATE).is_err() {
-            continue;
-        }
-        let id = project.add_sound(Sound {
-            name: made.name.into(),
-            file,
-            frames: made.audio.len() as u64,
-            rate: kit::RATE,
-            bpm: None,
-            key: None,
-            origin: Origin::Kit,
-        });
-        ids.push(id);
-        let layer = library::first_layer(id, &project.sounds[&id]);
-        let selection = Selection {
-            pad: index,
-            ..Selection::default()
-        };
-        if let Some(pad) = selection.pad_mut(&mut project) {
-            pad.layers = vec![layer];
-            pad.choke = made.choke;
-            pad.color = made.color;
-        }
-    }
-    if let (Some(&first), Some(&last)) = (ids.first(), ids.last()) {
-        project.came_together(first, last);
-    }
     let _ = store::save(folder, &project);
     project
 }
@@ -4273,6 +4245,7 @@ mod light_tests {
         ));
         let _ = std::fs::remove_dir_all(&home);
         let wake: worker::Wake = Arc::new(|| {});
+        crate::app::test_kit::seed(&home);
         App::new(&home, None, 48_000, &wake)
     }
 
@@ -4407,7 +4380,7 @@ mod light_tests {
     #[test]
     fn erase_lights_only_pads_with_hits() {
         let mut app = app();
-        assert!(app.pad_light(0).1 > 0.0, "the starter kit's pads are lit");
+        assert!(app.pad_light(0).1 > 0.0, "the kit's pads are lit");
         app.press(Key::Erase);
         assert_eq!(
             light(&app, "led-erase").0,
@@ -4736,6 +4709,7 @@ mod swarm_tests {
         ));
         let _ = std::fs::remove_dir_all(&home);
         let wake: worker::Wake = Arc::new(|| {});
+        crate::app::test_kit::seed(&home);
         App::new(&home, None, 48_000, &wake)
     }
 
@@ -4910,6 +4884,7 @@ mod undo_tests {
         ));
         let _ = std::fs::remove_dir_all(&home);
         let wake: worker::Wake = Arc::new(|| {});
+        crate::app::test_kit::seed(&home);
         App::new(&home, None, 48_000, &wake)
     }
 
@@ -5032,6 +5007,7 @@ mod fit_tests {
         ));
         let _ = std::fs::remove_dir_all(&home);
         let wake: worker::Wake = Arc::new(|| {});
+        crate::app::test_kit::seed(&home);
         App::new(&home, None, 48_000, &wake)
     }
 
@@ -5225,6 +5201,7 @@ mod touch_tests {
         let _ = std::fs::remove_dir_all(&home);
         let wake: worker::Wake = Arc::new(|| {});
         let (remote, engine) = engine(48_000);
+        crate::app::test_kit::seed(&home);
         (App::new(&home, Some(remote), 48_000, &wake), engine)
     }
 

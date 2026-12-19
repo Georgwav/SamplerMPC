@@ -20,6 +20,9 @@ pub struct Seat {
     /// A cap clearly bigger than the usual key, or one of the transport keys, which sit on
     /// firmer switches: lower and fuller under the finger.
     pub heavy: bool,
+    /// How far its own pitch lies below (-1) or above (1) others of its kind: no two switches
+    /// off the line sound quite alike, and each keeps its voice for good.
+    pub tune: f32,
 }
 
 pub struct Seats(Vec<(Control, Seat)>);
@@ -64,17 +67,22 @@ impl Seats {
             .collect();
         keys.sort_by(f32::total_cmp);
         let usual = keys.get(keys.len() / 2).copied().unwrap_or(f32::MAX);
-        let seats = found.iter().map(|(control, min, max)| {
-            let seat = Seat {
-                side: ((min.x + max.x) / 2.0 / reach).clamp(-1.0, 1.0),
-                heavy: match control {
-                    Control::Key(Key::Record | Key::Stop | Key::Play) => true,
-                    Control::Key(_) => area(min, max) > usual * HEAVY,
-                    _ => false,
-                },
-            };
-            (*control, seat)
-        });
+        let seats = found
+            .iter()
+            .enumerate()
+            .map(|(index, (control, min, max))| {
+                let seat = Seat {
+                    side: ((min.x + max.x) / 2.0 / reach).clamp(-1.0, 1.0),
+                    heavy: match control {
+                        Control::Key(Key::Record | Key::Stop | Key::Play) => true,
+                        Control::Key(_) => area(min, max) > usual * HEAVY,
+                        _ => false,
+                    },
+                    // Scattered evenly, the same at every start.
+                    tune: (index as f32 * 0.618_034).fract() * 2.0 - 1.0,
+                };
+                (*control, seat)
+            });
         Self(seats.collect())
     }
 

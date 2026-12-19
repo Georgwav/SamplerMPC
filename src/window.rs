@@ -217,6 +217,12 @@ struct Desk {
     last_detent: Instant,
     /// Where each control sits on the device, for its sound.
     seats: Seats,
+    /// The velocity of the pad hit the pointer is still down from, for the pads it slides on to.
+    slid_from: u8,
+    /// How bright the screen's backlight was when last drawn, 0 to 1.
+    backlit: f32,
+    /// POWER was pressed: the app goes once the device is dark.
+    quitting: bool,
     /// When a smooth control last made its friction, and how far it has travelled since.
     slid: (Instant, f32),
     /// The device is off the table.
@@ -278,7 +284,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.light = setting(3);
     app.big_screen = setting(4);
     let model = Model::load()?;
-    let stage = Stage::new(&model);
+    let mut stage = Stage::new(&model);
+    stage.switch_on();
     let seats = Seats::new(&stage);
     let mut desk = Desk {
         app,
@@ -312,6 +319,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         turning: None,
         last_detent: Instant::now(),
         seats,
+        slid_from: 0,
+        backlit: 1.0,
+        quitting: false,
         slid: (Instant::now(), 0.0),
         aloft: false,
         falling: 0.0,
@@ -438,7 +448,7 @@ impl ApplicationHandler<Event> for Desk {
                 button: MouseButton::Left,
                 ..
             } => match state {
-                ElementState::Pressed => self.mouse_down(events),
+                ElementState::Pressed => self.mouse_down(),
                 ElementState::Released => self.mouse_up(),
             },
             WindowEvent::MouseWheel { delta, .. } => self.wheel(match delta {
@@ -488,6 +498,9 @@ impl ApplicationHandler<Event> for Desk {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        if self.quitting && self.stage.dark() {
+            events.exit();
+        }
         if !self.dropped.is_empty() {
             let dropped = std::mem::take(&mut self.dropped);
             self.app.add_files(dropped);
@@ -575,7 +588,8 @@ impl Desk {
 
     /// A control makes its small sound, from where it sits on the device.
     fn sound(&mut self, sound: Sound, control: Control, force: f32) {
-        self.app.touch(sound, force, self.seats.of(control).side);
+        let seat = self.seats.of(control);
+        self.app.touch(sound, force, seat.side, seat.tune);
     }
 
     fn now(&self) -> f64 {
@@ -633,6 +647,12 @@ impl Desk {
             self.app.zoomed = zoomed;
             self.app.changed = true;
         }
+        // While the power comes up or dies the screen's backlight goes with it.
+        let backlight = self.stage.backlight();
+        if backlight != self.backlit {
+            self.backlit = backlight;
+            self.app.changed = true;
+        }
         let step = self.app.moving();
         let redraw = self.app.changed || step != self.seen;
         self.seen = step;
@@ -680,6 +700,16 @@ impl Desk {
                 drawn,
             )
         };
+        let on_screen = on_screen.map(|mut pixels| {
+            if backlight < 1.0 {
+                for pixel in pixels.chunks_exact_mut(4) {
+                    for channel in &mut pixel[..3] {
+                        *channel = (f32::from(*channel) * backlight) as u8;
+                    }
+                }
+            }
+            pixels
+        });
         let Some(shown) = &self.shown else { return };
         let picture = Picture {
             size,
@@ -781,11 +811,11 @@ impl Desk {
         }
         if !self.aloft && lift.value > LIFTED.0 {
             self.aloft = true;
-            self.app.touch(Sound::Lift, 1.0, 0.0);
+            self.app.touch(Sound::Lift, 1.0, 0.0, 0.0);
         } else if self.aloft && lift.target <= 0.0 && lift.value < LIFTED.1 {
             self.aloft = false;
-            self.app
-                .touch(Sound::Land, (self.falling / LAND_FAST) as f32, 0.0);
+            let force = (self.falling / LAND_FAST) as f32;
+            self.app.touch(Sound::Land, force, 0.0, 0.0);
         }
     }
 
@@ -804,7 +834,7 @@ impl Desk {
     }
 
     /// Something pressed on a wall of the device.
-    fn wall(&mut self, control: Control, events: Option<&ActiveEventLoop>) {
+    fn wall(&mut self, control: Control) {
         match control {
             Control::Setting(which) => {
                 let on = !self.app.setting(which);
@@ -815,12 +845,16 @@ impl Desk {
                 }
                 Prefs::of(&self.app).save();
             }
+            // Switched off, its lights die away first; then the app goes.
             Control::Port(port) if PORTS[port] == "power" => {
-                if let Some(events) = events {
-                    events.exit();
-                }
+                self.sound(Sound::Switch, control, 1.0);
+                self.stage.switch_off();
+                self.quitting = true;
             }
-            Control::Port(port) => self.app.port(PORTS[port]),
+            Control::Port(port) => {
+                self.sound(Sound::Jack, control, 1.0);
+                self.app.port(PORTS[port]);
+            }
             _ => {}
         }
     }
@@ -870,11 +904,12 @@ impl Desk {
         })
     }
 
-    fn mouse_down(&mut self, events: &ActiveEventLoop) {
+    fn mouse_down(&mut self) {
         if self.app.os.is_some() {
             match self.os_point() {
                 Some(point) => {
                     if let Some(hit) = os::hit_at(&self.os_hits, point) {
+                        self.app.touch(Sound::Glass, 1.0, 0.0, 0.0);
                         self.os_held = Some((hit, self.pointer));
                         match self.app.os_press(hit, point) {
                             Ask::ChooseFile => self.choose_file(),
@@ -942,30 +977,18 @@ impl Desk {
             // Higher up on the pad is harder.
             Control::Pad(pad) => {
                 let velocity = (127.0 - touch.at.y * 75.0) as u8;
+                self.slid_from = velocity;
                 self.strike(pad, touch.at, velocity);
                 self.app.press_pad(pad, velocity);
             }
             Control::Knob(VOLUME) if twice => self.app.set_volume(0.8),
             Control::Knob(GAIN) if twice => self.app.set_gain(0.5),
             Control::Knob(knob) if twice && knob != SELECT => self.app.reset_dial(knob),
-            Control::Screen => match screen::spot(&self.app.page(), touch.at.x, touch.at.y) {
-                // The corner button opens the screen to the whole window.
-                Some(Spot::Zoom) => {
-                    self.release_os_pointer();
-                    self.app.open_os();
-                }
-                // The values on the screen move by a click or a drag along their bars, no knob needed.
-                Some(Spot::Dial(index, share)) => {
-                    self.screen_dial = Some(index);
-                    self.set(Control::Knob(index), share.into());
-                }
-                _ => {
-                    if self.app.click_screen(touch.at.x, touch.at.y) {
-                        self.choose_file();
-                    }
-                }
-            },
-            Control::Setting(_) | Control::Port(_) => self.wall(control, Some(events)),
+            Control::Screen => {
+                self.sound(Sound::Glass, control, 1.0);
+                self.touch_screen(touch.at);
+            }
+            Control::Setting(_) | Control::Port(_) => self.wall(control),
             Control::Knob(_) | Control::Fader => {}
         }
         if matches!(control, Control::Knob(_) | Control::Fader) {
@@ -977,6 +1000,27 @@ impl Desk {
                 share,
                 moved: 0.0,
             });
+        }
+    }
+
+    /// A finger on the small screen, at this point of it (0 to 1 across and down).
+    fn touch_screen(&mut self, at: Vec2) {
+        match screen::spot(&self.app.page(), at.x, at.y) {
+            // The corner button opens the screen to the whole window.
+            Some(Spot::Zoom) => {
+                self.release_os_pointer();
+                self.app.open_os();
+            }
+            // The values on the screen move by a click or a drag along their bars, no knob needed.
+            Some(Spot::Dial(index, share)) => {
+                self.screen_dial = Some(index);
+                self.set(Control::Knob(index), share.into());
+            }
+            _ => {
+                if self.app.click_screen(at.x, at.y) {
+                    self.choose_file();
+                }
+            }
         }
     }
 
@@ -1039,6 +1083,9 @@ impl Desk {
                 self.set(Control::Knob(index), share.into());
             }
             return;
+        }
+        if let Some(Control::Pad(held)) = self.pressed {
+            self.slide_on_pads(held);
         }
         let Some(mut grip) = self.grip.take() else {
             self.hover_screen();
@@ -1135,6 +1182,23 @@ impl Desk {
         }
         self.os_hover = None;
         self.app.os_pointer = None;
+    }
+
+    /// A finger held down and moved over the pads: the pad under it rocks after it, and when
+    /// it crosses onto the next pad that one is struck as hard as the first, as on any pads.
+    fn slide_on_pads(&mut self, held: usize) {
+        let Some(touch) = self.under() else { return };
+        match touch.control {
+            Control::Pad(pad) if pad == held => self.stage.lean(touch.control, touch.at),
+            Control::Pad(pad) => {
+                self.hold(Control::Pad(held), false);
+                self.app.release_pad(held);
+                self.pressed = Some(touch.control);
+                self.strike(pad, touch.at, self.slid_from);
+                self.app.press_pad(pad, self.slid_from);
+            }
+            _ => {}
+        }
     }
 
     fn mouse_up(&mut self) {

@@ -558,11 +558,12 @@ impl App {
             None => (knob, self.dials_with(false)),
         };
         let (name, value, share) = match dials.get(knob) {
-            // Space is the reverb: said where its value shows big, for anyone looking for one.
-            Some(dial) if dial.name == "Space" => {
-                ("Space (reverb)".to_owned(), dial.value.clone(), dial.share)
+            // A knob that cannot act says why on the hint line, not "= -".
+            Some(dial) if dial.value == "-" => return None,
+            Some(dial) => {
+                let (name, value) = self.spelled(dial.name, &dial.value);
+                (name, value, dial.share)
             }
-            Some(dial) => (dial.name.to_owned(), dial.value.clone(), dial.share),
             None if knob == FADER => (
                 format!(
                     "Pad {}{:02} level (main volume {})",
@@ -585,6 +586,73 @@ impl App {
             value,
             share,
             knob,
+        })
+    }
+
+    /// A knob's name and value spelled out for the big popup, where there is room for whole
+    /// words and units: the small value under the knob stays short.
+    fn spelled(&self, name: &'static str, value: &str) -> (String, String) {
+        let count = |unit: &str| match value {
+            "+1" | "-1" => format!("{value} {unit}"),
+            _ => format!("{value} {unit}s"),
+        };
+        let chop_row = (self.screen == Screen::Chop).then_some(self.row);
+        let (name, value) = match (name, value) {
+            // Space is the reverb: said where its value shows big, for anyone looking for one.
+            ("Space", _) => ("Space (reverb)", value.to_owned()),
+            ("Pitch", _) => (name, count("semitone")),
+            ("Fine", _) if self.screen == Screen::Pad => (name, count("cent")),
+            ("Filter", _) if let Some(amount) = value.strip_prefix("Low ") => {
+                (name, format!("Darker {amount}"))
+            }
+            ("Filter", _) if let Some(amount) = value.strip_prefix("High ") => {
+                (name, format!("Brighter {amount}"))
+            }
+            ("Tilt", _) if let Some(amount) = value.strip_prefix('+') => {
+                (name, format!("Brighter {amount}"))
+            }
+            ("Tilt", _) if let Some(amount) = value.strip_prefix('-') => {
+                (name, format!("Darker {amount}"))
+            }
+            ("Warp", "Warp") => (name, "Keeps pitch".to_owned()),
+            ("Warp", "Vinyl") => (name, "Like vinyl".to_owned()),
+            ("Swing", "50%") => (name, "Off".to_owned()),
+            ("Start", "At once") if self.screen == Screen::Sample => ("Starts", value.to_owned()),
+            ("Start", _) if self.screen == Screen::Sample => {
+                ("Starts when louder than", value.to_owned())
+            }
+            ("Start" | "End", _) if chop_row == Some(1) => (name, format!("{value} s")),
+            ("Place", _) if chop_row == Some(3) => (name, format!("{value} s")),
+            _ => (name, value.to_owned()),
+        };
+        (name.to_owned(), value)
+    }
+
+    /// Why the knob cannot act right now, in plain words; none when it can.
+    fn dead_knob(&self, index: usize) -> Option<String> {
+        let dials = self.dials();
+        let dial = dials.get(index)?;
+        let empty = self.selection.layer_of(&self.project).is_none();
+        if self.screen == Screen::Chop && self.row == 0 && index == 1 && !empty {
+            if self.marks.is_some() {
+                return Some("Sense rests: the cuts are by hand. Knob 1 cuts at the hits".into());
+            }
+            if PARTS[self.parts.min(PARTS.len() - 1)] != 0 {
+                return Some("Sense only works when Parts = Hits. Knob 1 sets Parts".into());
+            }
+        }
+        if dial.value != "-" {
+            return None;
+        }
+        let name = dial.name;
+        Some(match (self.screen, name) {
+            (Screen::Steps, _) => format!("{name}: light a step first, then hold it and turn"),
+            (Screen::Sounds, _) => format!("{name} is set once the sound is on a pad"),
+            _ if empty => format!("{name}: nothing on this pad yet. SOUNDS puts a sound on it"),
+            (Screen::Pad, "Hits") => {
+                "Hits needs two sounds on the pad: it picks which plays".into()
+            }
+            _ => format!("{name} has nothing to set right now"),
         })
     }
 
@@ -1485,6 +1553,8 @@ impl App {
             }
             return;
         }
+        let dead = self.dead_knob(index.min(2));
+        let said = self.message.as_ref().map(|(_, at)| *at);
         match (self.screen, index) {
             (Screen::Beats, _) => {
                 self.popup = None;
@@ -1592,6 +1662,14 @@ impl App {
                 self.edit_sequence("meter", |one| one.meter = meter);
             }
             (Screen::Song, _) => self.edit_sequence("bars", |one| one.length = Length::Bars(bars)),
+        }
+        // A knob that could not act pops no "= -": the hint line says why, unless the turn
+        // itself already said something.
+        if let Some(why) = dead {
+            self.popup = None;
+            if self.message.as_ref().map(|(_, at)| *at) == said {
+                self.say(why);
+            }
         }
     }
 

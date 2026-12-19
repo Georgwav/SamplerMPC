@@ -10,6 +10,8 @@ pub use placing::PadRole;
 mod key_tests;
 #[cfg(test)]
 mod repeat_tests;
+#[cfg(test)]
+mod knob_unit_tests;
 mod rows;
 mod tempo;
 mod text;

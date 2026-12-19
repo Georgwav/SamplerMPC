@@ -486,7 +486,10 @@ mod tests {
     }
 
     fn peak(audio: &[Frame]) -> f32 {
-        audio.iter().flatten().fold(0.0, |peak, x| peak.max(x.abs()))
+        audio
+            .iter()
+            .flatten()
+            .fold(0.0, |peak, x| peak.max(x.abs()))
     }
 
     /// Noise between -1 and 1, the same every time.
@@ -557,7 +560,11 @@ mod tests {
             let mut limiter = Limiter::new(rate);
             for mut audio in hard_cases(rate) {
                 limiter.process(&mut audio);
-                assert!(peak(&audio) <= CEILING + 1e-6, "{rate} Hz: {}", peak(&audio));
+                assert!(
+                    peak(&audio) <= CEILING + 1e-6,
+                    "{rate} Hz: {}",
+                    peak(&audio)
+                );
             }
         }
     }
@@ -570,7 +577,10 @@ mod tests {
         limiter.process(&mut audio);
         let late = limiter.latency();
         assert!((audio[100 + late][0] + CEILING).abs() < 1e-5);
-        assert!((audio[100 + late][1] - CEILING / 5.0).abs() < 1e-5, "both sides turn down alike");
+        assert!(
+            (audio[100 + late][1] - CEILING / 5.0).abs() < 1e-5,
+            "both sides turn down alike"
+        );
     }
 
     #[test]
@@ -587,7 +597,12 @@ mod tests {
         assert!(out[..late].iter().all(|frame| *frame == [0.0; 2]));
         assert!(out[late..] == quiet[..quiet.len() - late]);
         // And again once a loud moment is over.
-        limiter.process(&mut noise(5000).iter().map(|f| f.map(|x| x * 6.0)).collect::<Vec<_>>());
+        limiter.process(
+            &mut noise(5000)
+                .iter()
+                .map(|f| f.map(|x| x * 6.0))
+                .collect::<Vec<_>>(),
+        );
         limiter.process(&mut vec![[0.0; 2]; 48_000]);
         let mut out = quiet.clone();
         limiter.process(&mut out);

@@ -45,7 +45,7 @@ pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
 const BEAT_HEAD: usize = 3;
 /// How much of the tempo's range a hand's turn of its knob covers: 60 BPM a usual turn.
 const TEMPO_REACH: f64 = 0.3;
-/// SONG's rows between the sequences and the parts: a new sequence and a copy.
+/// SONG's rows between the sequences and the parts: a copy and a new sequence.
 const SONG_MAKE: usize = 2;
 /// The row of BEAT that opens EXPORT, where BACK from EXPORT lands.
 pub(super) const BEAT_EXPORT_ROW: usize = 2;
@@ -2035,8 +2035,8 @@ impl App {
         let parts = self.project.song.len();
         match self.row {
             row if row < sequences => SongRow::Sequence(row),
-            row if row == sequences => SongRow::New,
-            row if row == sequences + 1 => SongRow::Copy,
+            row if row == sequences => SongRow::Copy,
+            row if row == sequences + 1 => SongRow::New,
             row if row < sequences + SONG_MAKE + parts => {
                 SongRow::Part(row - sequences - SONG_MAKE)
             }
@@ -2091,8 +2091,9 @@ impl App {
         let playing = (self.song && self.playing())
             .then(|| crate::project::pattern::song_part(&self.project, self.rate, self.position()))
             .flatten();
-        rows.push(("Make a new, empty sequence".into(), String::new()));
+        // The copy first: a variation of what is there is what a new part usually is.
         rows.push((format!("Make a copy of {shown}"), String::new()));
+        rows.push(("Make a new, empty sequence".into(), String::new()));
         rows.extend(self.project.song.iter().enumerate().map(|(at, step)| {
             let name = self
                 .sequence_place(step.sequence)
@@ -2124,7 +2125,7 @@ impl App {
                     .to_owned()
             }
             SongRow::New => format!("Push: {next}, empty, for the pads to fill"),
-            SongRow::Copy => format!("Push: {next}, with every hit of {shown}"),
+            SongRow::Copy => format!("Push or COPY: {next}, with every hit of {shown}"),
             SongRow::Beat => "Push: save, a new beat, open one, export. Or SHIFT + SONG".to_owned(),
         };
         (rows, hint)
@@ -2179,19 +2180,22 @@ impl App {
                 self.clamp_row();
             }
             SongRow::Sequence(index) => self.add_part(index),
-            SongRow::New | SongRow::Copy => {
-                let copy = self.song_row() == SongRow::Copy;
-                let from = self.sequence().name.clone();
-                self.new_sequence(copy);
-                let name = self.sequence().name.clone();
-                self.say(if copy {
-                    format!("{name} is a copy of {from}. Push: add it to the song")
-                } else {
-                    format!("{name} is made, empty. Push: add it to the song")
-                });
-            }
+            SongRow::New | SongRow::Copy => self.make_sequence(self.song_row() == SongRow::Copy),
             SongRow::Beat => self.open_beat_page(),
         }
+    }
+
+    /// SONG makes a sequence: a copy of the one the pads edit, or a new empty one. COPY on
+    /// SONG does the copy too, as its row does.
+    pub(super) fn make_sequence(&mut self, copy: bool) {
+        let from = self.sequence().name.clone();
+        self.new_sequence(copy);
+        let name = self.sequence().name.clone();
+        self.say(if copy {
+            format!("{name} is a copy of {from}. Push: add it to the song")
+        } else {
+            format!("{name} is made, empty. Push: add it to the song")
+        });
     }
 
     // ---------- BEAT ----------

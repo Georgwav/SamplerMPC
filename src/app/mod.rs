@@ -2417,9 +2417,14 @@ impl App {
                 } else {
                     screen
                 };
-                // SONG opens on the row that adds the sequence the pads play.
+                // SONG opens on the row that adds the sequence the pads play; an empty song
+                // on the first sequence's, as songs start there.
                 self.row = if self.screen == Screen::Song {
-                    self.sequence_row(self.selection.sequence)
+                    if self.project.song.is_empty() {
+                        self.sequence_row(0)
+                    } else {
+                        self.sequence_row(self.selection.sequence)
+                    }
                 } else {
                     0
                 };
@@ -2495,6 +2500,9 @@ impl App {
                     self.mode_off(placing::Takes::Copy);
                 } else if self.screen == Screen::Steps && self.os.is_none() {
                     self.copy_bar();
+                } else if self.screen == Screen::Song && self.os.is_none() {
+                    // The page is about sequences: COPY copies the one the pads edit.
+                    self.make_sequence(true);
                 } else if self.pad().is_none_or(|pad| pad.layers.is_empty()) {
                     self.say("Pick a pad with a sound, then COPY");
                 } else {

@@ -1897,8 +1897,8 @@ fn a_new_sequence_becomes_a_variation_with_one_push() {
         panic!("SONG is a list")
     };
     assert_eq!(
-        rows[at].0, "Add Sequence 2 to the song",
-        "it opens on the shown one"
+        rows[at].0, "Add Sequence 1 to the song",
+        "an empty song opens on the first sequence, where songs start"
     );
     let named: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
     assert_eq!(
@@ -1906,8 +1906,8 @@ fn a_new_sequence_becomes_a_variation_with_one_push() {
         [
             "Add Sequence 1 to the song",
             "Add Sequence 2 to the song",
-            "Make a new, empty sequence",
             "Make a copy of Sequence 2",
+            "Make a new, empty sequence",
         ]
     );
     player.app.press(Key::Open(Screen::Steps));
@@ -1922,6 +1922,49 @@ fn a_new_sequence_becomes_a_variation_with_one_push() {
     player.app.push_select();
     assert_eq!(player.app.sequence().name, "Sequence 2");
     assert_eq!(player.events().len(), 1, "the push put a step in");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn copy_on_song_copies_the_sequence_and_a_song_reopens_on_the_shown_one() {
+    let mut player = Player::new("song-copy");
+    player.tap(0);
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 120);
+    let hits = player.events();
+    player.app.press(Key::Open(Screen::Song));
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Push: Sequence 1 starts the song"),
+        "{hint}"
+    );
+    player.app.push_select();
+    // COPY on a page about sequences copies the sequence, as its row does.
+    player.app.press(Key::Copy);
+    assert_eq!(player.app.project.sequences.len(), 2);
+    assert_eq!(player.app.sequence().name, "Sequence 2");
+    assert_eq!(player.events(), hits, "every hit is copied");
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Sequence 2 is a copy of Sequence 1. Push: add it"),
+        "{hint}"
+    );
+    assert!(
+        !player
+            .app
+            .page()
+            .banner
+            .is_some_and(|(top, _)| top.contains("Copy"))
+    );
+    player.app.push_select();
+    assert_eq!(player.app.page().subject, "plays 1 2");
+    // With parts in the song, SONG opens on the sequence the pads play.
+    player.app.press(Key::Open(Screen::Song));
+    player.app.press(Key::Open(Screen::Song));
+    let Body::List { rows, at } = player.app.page().body else {
+        panic!("SONG is a list")
+    };
+    assert_eq!(rows[at].0, "Add Sequence 2 to the song");
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
@@ -1944,9 +1987,9 @@ fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
     assert_eq!(row(&mut player), "Add Sequence 1 to the song");
     player.app.push_select();
     assert_eq!(row(&mut player), "Add Sequence 1 to the song");
-    player.app.turn_select(3);
+    player.app.turn_select(2);
     assert_eq!(row(&mut player), "Make a copy of Sequence 1");
-    player.app.turn_select(-3);
+    player.app.turn_select(-2);
     player.app.push_select();
     player.app.turn_select(1);
     assert_eq!(row(&mut player), "Add Sequence 2 to the song");
@@ -1958,11 +2001,12 @@ fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
         panic!()
     };
     assert_eq!(rows[0].1, "3x in song");
-    assert_eq!(rows[2].0, "Make a new, empty sequence");
+    assert_eq!(rows[2].0, "Make a copy of Sequence 1");
+    assert_eq!(rows[3].0, "Make a new, empty sequence");
     assert_eq!(rows[4].0, "Part 1: Sequence 1");
     assert_eq!(rows[8].0, "Beat");
     // Making one is worded as such, and SELECT goes to the row that adds it.
-    player.app.turn_select(2);
+    player.app.turn_select(3);
     assert!(
         player
             .app

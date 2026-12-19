@@ -398,7 +398,7 @@ impl App {
                 "Erase".to_owned(),
                 "Press a pad to erase its hits, or push on a sound. ERASE again: off".to_owned(),
             ),
-            PadRole::Erase if self.playing() => (
+            PadRole::Erase if self.playing() && !self.song => (
                 "Erase".to_owned(),
                 "Hold a pad: erases as it passes. ERASE again: off".to_owned(),
             ),

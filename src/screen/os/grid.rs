@@ -119,7 +119,7 @@ const TOOLS: f32 = 30.0;
 
 pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
     let grid = &view.grid;
-    let names = (w * 0.15).clamp(110.0, 160.0);
+    let names = (w * 0.15).clamp(134.0, 160.0);
     let keys = grid.keys.as_ref();
     head(ui, view, [x, y, w]);
     tools(ui, view, [x, y + HEAD + 8.0, w]);

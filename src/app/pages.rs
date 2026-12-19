@@ -310,6 +310,8 @@ impl App {
                     format!("Step {}: turn the knobs. Let go untouched: off", row + 1)
                 } else if self.step().is_some() {
                     "Lit pad: a tap takes it away. Hold it and turn a knob: change it".into()
+                } else if self.pad_is_empty() {
+                    self.empty_steps_words()
                 } else if self.bar_empty(bar) && bar > 0 && !self.bar_empty(bar - 1) {
                     format!(
                         "Bar {} is empty. COPY: bar {bar} onto bar {}",
@@ -1951,6 +1953,9 @@ impl App {
             }
             Screen::Chop => self.push_chop(),
             Screen::Steps if self.shift => self.snap_hits(),
+            Screen::Steps if self.step().is_none() && self.pad_is_empty() => {
+                self.say(self.empty_steps_words());
+            }
             Screen::Steps => self.toggle_step(100),
             // A push hears the strip's pad; muting is MUTE's job, so it never happens by surprise.
             Screen::Mix => self.preview(),

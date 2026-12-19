@@ -2232,6 +2232,10 @@ impl App {
         }
         self.row = self.row / per * per + pad;
         let lit = self.step().is_some();
+        if !lit && self.pad_is_empty() {
+            // Silent hits help no one: it says how to give the steps a sound first.
+            return self.say(self.empty_steps_words());
+        }
         if lit {
             self.say(format!(
                 "{}. Knobs change it. Let go: off",
@@ -2241,6 +2245,24 @@ impl App {
             self.toggle_step(velocity);
         }
         self.step_held = Some((pad, self.row, !lit));
+    }
+
+    /// Whether the pad the steps are for has no sound.
+    pub(super) fn pad_is_empty(&self) -> bool {
+        self.pad().is_none_or(|pad| pad.layers.is_empty())
+    }
+
+    /// STEPS on a pad with no sound: what it says instead of adding silent hits.
+    pub(super) fn empty_steps_words(&self) -> String {
+        let from = self.bank * PADS_PER_BANK;
+        let sounds_here =
+            (self.pads().iter().skip(from).take(PADS_PER_BANK)).any(|pad| !pad.layers.is_empty());
+        let how = if sounds_here {
+            "SHIFT + pad picks a sound for the steps"
+        } else {
+            "BANK to a pad with a sound for the steps"
+        };
+        format!("{} is empty. {how}", self.pad_name())
     }
 
     /// The step SELECT is on, and its values: "Step 5: Strength 110, Chance 100%".
@@ -4167,6 +4189,38 @@ mod light_tests {
         assert!(small.contains("on to C") && small.contains("back to A"));
         app.press(Key::Fx);
         assert_eq!(app.page().title, "FX PADS");
+    }
+
+    #[test]
+    fn steps_on_an_empty_pad_say_how_to_pick_a_sound_instead_of_adding_silent_hits() {
+        let mut app = app();
+        app.select(4 * PADS_PER_BANK);
+        app.press(Key::Open(Screen::Steps));
+        assert_eq!(
+            app.page().hint,
+            "E01 is empty. BANK to a pad with a sound for the steps"
+        );
+        app.press_pad(0, 100);
+        app.release_pad(0);
+        app.push_select();
+        assert!(app.sequence().tracks[0].events.is_empty(), "no silent hits");
+        assert!(app.page().hint.starts_with("E01 is empty"));
+        // In a bank with sounds, SHIFT + a pad gives the steps one.
+        app.select(15);
+        app.edit_pad("clear", |pad| pad.layers.clear());
+        app.message = None;
+        assert_eq!(
+            app.page().hint,
+            "A16 is empty. SHIFT + pad picks a sound for the steps"
+        );
+        app.shift = true;
+        app.press_pad(0, 100);
+        app.shift = false;
+        app.release_pad(0);
+        assert!(!app.page().hint.contains("is empty"), "{}", app.page().hint);
+        app.press_pad(4, 100);
+        app.release_pad(4);
+        assert_eq!(app.sequence().tracks[0].events.len(), 1);
     }
 
     #[test]

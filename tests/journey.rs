@@ -579,9 +579,9 @@ fn the_extra_keys_do_their_jobs() {
     assert_eq!(player.app.page().hint, "TC: what recorded hits snap to");
     player.app.set_help(None);
     assert_ne!(player.app.page().hint, "TC: what recorded hits snap to");
-    // TC goes round the timings and back to as played.
+    // TC shows its timing, then goes round them and back to as played.
     assert!(lit(&player, "led-tc"));
-    for _ in 0..3 {
+    for _ in 0..4 {
         player.app.press(Key::Tc);
     }
     assert!(!lit(&player, "led-tc"));
@@ -982,16 +982,20 @@ fn record_while_the_song_plays_says_what_to_do() {
 }
 
 #[test]
-fn tap_tempo_stays_on_the_page_and_says_the_tempo() {
+fn tap_tempo_opens_the_tempo_page_where_select_sets_it() {
     let mut player = Player::new("tap-tempo");
     player.app.press(Key::Open(Screen::Steps));
     for _ in 0..4 {
         player.app.press(Key::Tap);
         std::thread::sleep(Duration::from_millis(400));
     }
-    assert_eq!(player.app.screen, Screen::Steps, "TAP keeps you on STEPS");
+    assert_eq!(player.app.screen, Screen::Tempo, "TAP shows the tempo");
     let hint = player.app.page().hint;
     assert!(hint.starts_with("Tempo ") && hint.contains("BPM"), "{hint}");
+    // Turning SELECT goes on from the tapped tempo, a whole BPM a click.
+    let tapped = player.app.sequence().tempo;
+    player.app.turn_select(-3);
+    assert_eq!(player.app.sequence().tempo, tapped.round() - 3.0);
     // SHIFT + TAP (MATCH) names what changes: the sound, not the tempo.
     player.app.press(Key::Shift);
     player.app.press(Key::Tap);
@@ -1000,6 +1004,108 @@ fn tap_tempo_stays_on_the_page_and_says_the_tempo() {
         hint.contains("UNDO: as it was") || hint.starts_with("No tempo found"),
         "{hint}"
     );
+    // SHIFT + METRONOME still opens and closes it, and so does a click on the BPM.
+    player.app.press(Key::Back);
+    assert_eq!(player.app.screen, Screen::Home);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Click);
+    assert_eq!(player.app.screen, Screen::Tempo);
+    player.app.press(Key::Shift);
+    player.app.press(Key::Click);
+    assert_eq!(player.app.screen, Screen::Home);
+    player.app.click_screen(0.8, 0.05);
+    assert_eq!(
+        player.app.screen,
+        Screen::Tempo,
+        "the BPM on the screen opens TEMPO"
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn the_tempo_page_steps_whole_bpm_tenths_with_shift_and_sets_the_count_in() {
+    let mut player = Player::new("tempo-page");
+    player.app.press(Key::Shift);
+    player.app.press(Key::Click);
+    let page = player.app.page();
+    assert!(page.hint.contains("SHIFT+turn: 0.1 BPM"), "{}", page.hint);
+    assert!(!page.hint.contains("arrow") && !page.hint.contains("Type"));
+    let tempo = player.app.sequence().tempo;
+    player.app.turn_select(-28);
+    assert_eq!(player.app.sequence().tempo, tempo - 28.0);
+    // Pushing SELECT to confirm never leaves the tempo at tenths.
+    player.app.push_select();
+    player.app.turn_select(1);
+    assert_eq!(player.app.sequence().tempo, tempo - 27.0);
+    player.app.set_shift(true);
+    player.app.turn_select(3);
+    player.app.set_shift(false);
+    assert!((player.app.sequence().tempo - (tempo - 26.7)).abs() < 0.01);
+    // That push set the count-in, and the page says so.
+    let Body::Words { small, .. } = player.app.page().body else {
+        panic!("TEMPO shows the BPM in words");
+    };
+    assert!(small.contains("count-in 1 bar"), "{small}");
+    player.app.press(Key::Back);
+    player.app.press(Key::Record);
+    let (_, words) = player.app.record_progress().expect("it counts in");
+    assert!(words.starts_with("Count-in"), "{words}");
+    player.app.press(Key::Stop);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn snap_shows_first_and_fixes_recorded_hits_from_the_device() {
+    let mut player = Player::new("snap-fix");
+    // Snap off: show it, then 1/16 triplet, 1/32, off.
+    for _ in 0..4 {
+        player.app.press(Key::Tc);
+    }
+    assert!(player.app.page().hint.starts_with("Snap off"));
+    player.app.press(Key::Record);
+    player.tap(0);
+    player.run(0.37);
+    player.tap(0);
+    player.app.press(Key::Record);
+    player.app.press(Key::Stop);
+    let off_grid = |player: &Player| player.events().iter().any(|(tick, _)| tick % 240 != 0);
+    assert!(off_grid(&player), "{:?}", player.events());
+    // The first press only shows the snap; then 1/8, then 1/16.
+    player.app.press(Key::Tc);
+    assert!(player.app.page().hint.starts_with("Snap off"));
+    player.app.press(Key::Tc);
+    player.app.press(Key::Tc);
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Snap 1/16.") && hint.contains("Push SELECT"),
+        "{hint}"
+    );
+    player.app.push_select();
+    assert!(!off_grid(&player), "{:?}", player.events());
+    player.app.press(Key::Undo);
+    assert!(off_grid(&player), "UNDO puts them back");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn the_pan_knob_turns_both_ways_and_rests_at_mid() {
+    let mut player = Player::new("pan");
+    player.app.press(Key::Open(Screen::Mix));
+    assert_eq!(player.app.page().dials[1].name, "Pan");
+    player.app.nudge(1, 1.0);
+    assert_eq!(player.app.page().dials[1].value, "R 5");
+    player.app.nudge(1, 1.0);
+    assert_eq!(player.app.page().dials[1].value, "R 10");
+    for _ in 0..3 {
+        player.app.nudge(1, -1.0);
+    }
+    assert_eq!(player.app.page().dials[1].value, "L 5");
+    player.app.nudge(1, 1.0);
+    assert_eq!(player.app.page().dials[1].value, "Mid");
+    // The knob's big value goes with the page it was turned on.
+    assert!(player.app.page().popup.is_some());
+    player.app.press(Key::Open(Screen::Steps));
+    assert!(player.app.page().popup.is_none());
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 

@@ -556,6 +556,8 @@ const GAP: f32 = 14.0;
 const WINDOW_BUTTONS: f32 = 76.0;
 /// How wide the keys on the right of the top bar are, from Undo to the zoom button.
 const RIGHT_KEYS: f32 = 686.0;
+/// The room the tempo's minus and plus keys take in the top bar.
+const TEMPO_STEPS: f32 = 92.0;
 
 struct Ui {
     canvas: Canvas,
@@ -997,8 +999,13 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
         .iter()
         .map(|(_, name)| measure(&TEXT, name, 22.0) + 24.0)
         .sum();
-    let room = wide - left - EDGE - RIGHT_KEYS - 16.0;
-    let fit = (room / natural).clamp(0.55, 1.0);
+    let mut room = wide - left - EDGE - RIGHT_KEYS - 16.0;
+    if room < natural {
+        // The tempo's minus and plus make way first (see below).
+        room += TEMPO_STEPS;
+    }
+    // Never below the small text size: a page name has to stay readable at a glance.
+    let fit = (room / natural).clamp(on_scale(&TEXT_SIZES, 13.0) / 22.0, 1.0);
     let mut x = left;
     for (tab, name) in TABS {
         let size = 22.0 * fit;
@@ -1080,9 +1087,15 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     let tap_name = if view.shift { "Match" } else { "Tap" };
     ui.button(tap, tap_name, false, Spot::Tap);
     right -= 62.0;
-    let more = [right - 36.0, y, 36.0, h];
-    ui.button(more, "+", false, Spot::TempoBy(1));
-    right -= 40.0;
+    // In a narrow window the tempo's minus and plus give way to the page names; the
+    // number can still be dragged or typed, and the device has its own tempo key.
+    // They go before undo and redo do.
+    let steps = wide - EDGE - RIGHT_KEYS >= x + 8.0;
+    if steps {
+        let more = [right - 36.0, y, 36.0, h];
+        ui.button(more, "+", false, Spot::TempoBy(1));
+        right -= 40.0;
+    }
     let number = [right - 112.0, y, 112.0, h];
     // A field like any you type into: outlined, filled under the pointer, and while
     // typing it shows the digits with a cursor, so it needs no line of help.
@@ -1121,8 +1134,10 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) {
     );
     ui.hit(number, Spot::Tempo);
     right -= 116.0;
-    ui.button([right - 36.0, y, 36.0, h], "-", false, Spot::TempoBy(-1));
-    right -= 36.0 + 16.0;
+    if steps {
+        ui.button([right - 36.0, y, 36.0, h], "-", false, Spot::TempoBy(-1));
+        right -= 36.0 + 16.0;
+    }
     // Undo and redo, as arrows turning back and on; dim when there is nothing to take back.
     for (back, can) in [(false, view.undo.1), (true, view.undo.0)] {
         let rect = [right - 42.0, y, 42.0, h];

@@ -75,7 +75,15 @@ fn parts(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
     if song.parts.is_empty() {
         // Said the way every empty page says it: what is missing, then how to fill it.
         let middle = y + h / 2.0;
-        ui.text("No parts yet", x + w / 2.0, middle - 2.0, 20.0, ui.inks.ink, 0.5, w);
+        ui.text(
+            "No parts yet",
+            x + w / 2.0,
+            middle - 2.0,
+            20.0,
+            ui.inks.ink,
+            0.5,
+            w,
+        );
         ui.text(
             "Tap a sequence below to add it to the end",
             x + w / 2.0,

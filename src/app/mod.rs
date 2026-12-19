@@ -985,10 +985,11 @@ impl App {
         self.say(words);
     }
 
-    /// A key, pad or detent makes its small sound.
-    pub fn touch(&mut self, touch: Touch) {
+    /// A key, pad, knob or the body makes its small sound: with this much force (0 to 1),
+    /// this far left (-1) or right (1) on the device. Silent with the sounds setting off.
+    pub fn touch(&mut self, touch: Touch, force: f32, side: f32) {
         if self.touch_sounds {
-            let clip = self.touches.get(touch);
+            let clip = self.touches.get(touch, force, side);
             self.send(Command::Touch(clip));
         }
     }
@@ -4695,5 +4696,57 @@ mod fit_tests {
         found.sort();
         found.dedup();
         assert!(found.is_empty(), "cut short:\n{}", found.join("\n"));
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+    use crate::audio::engine::{Engine, engine};
+
+    fn app() -> (App, Engine) {
+        let home = std::env::temp_dir().join(format!(
+            "sampler-touch-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let wake: worker::Wake = Arc::new(|| {});
+        let (remote, engine) = engine(48_000);
+        (App::new(&home, Some(remote), 48_000, &wake), engine)
+    }
+
+    /// The loudest thing that comes out of the speakers over the next tenth of a second.
+    fn heard(engine: &mut Engine) -> f32 {
+        let mut output = vec![[0.0f32; 2]; 4800];
+        engine.process(&mut output);
+        output
+            .iter()
+            .flatten()
+            .fold(0.0, |peak, x| peak.max(x.abs()))
+    }
+
+    #[test]
+    fn a_touch_is_heard_and_with_the_sounds_setting_off_nothing_is_sent() {
+        let (mut app, mut engine) = app();
+        assert_eq!(heard(&mut engine), 0.0);
+        app.touch(Touch::KeyDown, 1.0, 0.0);
+        assert!(heard(&mut engine) > 0.05);
+        app.set_setting(0, false);
+        for touch in [Touch::KeyDown, Touch::PadDown, Touch::Slide, Touch::Land] {
+            app.touch(touch, 1.0, -0.5);
+        }
+        assert_eq!(heard(&mut engine), 0.0);
+    }
+
+    #[test]
+    fn the_devices_own_sounds_never_reach_what_is_recorded_from_the_output() {
+        let (mut app, mut engine) = app();
+        app.send(Command::Listen(true));
+        app.touch(Touch::CapDown, 1.0, 0.0);
+        assert!(heard(&mut engine) > 0.05);
+        let recorded = app.remote.as_mut().unwrap().heard();
+        assert!(!recorded.is_empty());
+        assert!(recorded.iter().flatten().all(|x| *x == 0.0));
     }
 }

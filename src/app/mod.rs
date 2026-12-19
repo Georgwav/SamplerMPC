@@ -1034,9 +1034,9 @@ impl App {
 
     /// A key, pad, knob or the body makes its small sound: with this much force (0 to 1),
     /// this far left (-1) or right (1) on the device. Silent with the sounds setting off.
-    pub fn touch(&mut self, touch: Touch, force: f32, side: f32) {
+    pub fn touch(&mut self, touch: Touch, force: f32, side: f32, tune: f32) {
         if self.touch_sounds {
-            let clip = self.touches.get(touch, force, side);
+            let clip = self.touches.get(touch, force, side, tune);
             self.send(Command::Touch(clip));
         }
     }
@@ -5061,11 +5061,11 @@ mod touch_tests {
     fn a_touch_is_heard_and_with_the_sounds_setting_off_nothing_is_sent() {
         let (mut app, mut engine) = app();
         assert_eq!(heard(&mut engine), 0.0);
-        app.touch(Touch::KeyDown, 1.0, 0.0);
+        app.touch(Touch::KeyDown, 1.0, 0.0, 0.0);
         assert!(heard(&mut engine) > 0.05);
         app.set_setting(0, false);
         for touch in [Touch::KeyDown, Touch::PadDown, Touch::Slide, Touch::Land] {
-            app.touch(touch, 1.0, -0.5);
+            app.touch(touch, 1.0, -0.5, 0.3);
         }
         assert_eq!(heard(&mut engine), 0.0);
     }
@@ -5074,7 +5074,7 @@ mod touch_tests {
     fn the_devices_own_sounds_never_reach_what_is_recorded_from_the_output() {
         let (mut app, mut engine) = app();
         app.send(Command::Listen(true));
-        app.touch(Touch::CapDown, 1.0, 0.0);
+        app.touch(Touch::CapDown, 1.0, 0.0, 0.0);
         assert!(heard(&mut engine) > 0.05);
         let recorded = app.remote.as_mut().unwrap().heard();
         assert!(!recorded.is_empty());

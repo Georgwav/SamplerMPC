@@ -2614,11 +2614,15 @@ impl App {
         // MUTE and SOLO pick pads on the page they were pressed on: a page key ends the
         // picking, so the pads of the next page do that page's work. What is muted stays muted.
         let mut left_pick = None;
-        if matches!(key, Key::Open(_)) && (self.mute || self.soloing) {
+        // ERASE and CLEAR PAD too: armed on one page, a press on the next (a pad, or a push on
+        // SONG) would take away what that page shows, unasked.
+        if matches!(key, Key::Open(_)) && (self.mute || self.soloing || self.erase) {
             self.mode_off(if self.mute {
                 placing::Takes::Mute
-            } else {
+            } else if self.soloing {
                 placing::Takes::Solo
+            } else {
+                placing::Takes::Erase
             });
             left_pick = self.message.as_ref().map(|(words, _)| words.clone());
         }
@@ -2657,6 +2661,9 @@ impl App {
             // SHIFT + SONG = SAVE: it saves by itself too, this makes sure and says so, then
             // shows BEAT: new, open, export. With the touch screen up, its Beat sheet.
             (Key::Open(Screen::Song), true) => {
+                if self.xy {
+                    self.mode_off(placing::Takes::Fx);
+                }
                 self.save();
                 if self.os.is_some() {
                     self.open_project_sheet(false);
@@ -2664,7 +2671,15 @@ impl App {
                     self.open_beat_page();
                 }
                 if !self.save_failed {
-                    self.say(format!("{} is saved", self.project.name));
+                    // The page's own hint, past the message: where EXPORT is.
+                    self.say(if self.os.is_some() {
+                        format!("{} is saved", self.project.name)
+                    } else {
+                        format!(
+                            "{} is saved. Turn SELECT to Export: one push writes a sound file",
+                            self.project.name
+                        )
+                    });
                 }
             }
             // With the touch screen up, a page key opens its tab there: the device's own
@@ -3091,9 +3106,9 @@ impl App {
         let bars = self.step_levels().len().div_ceil(per);
         // An empty bar after one with hits takes those, as the hint line offers.
         if bar > 0 && self.bar_empty(bar) && !self.bar_empty(bar - 1) {
-            self.copy_bar_onto(bar - 1, bar);
+            self.copy_bar_onto(bar - 1, bar, None);
             self.say(format!(
-                "Bar {bar} copied to bar {}. UNDO takes it away",
+                "Bar {bar} copied to bar {}, every sound. UNDO takes it away",
                 bar + 1
             ));
             return;
@@ -3110,32 +3125,57 @@ impl App {
             }
             return;
         }
-        self.copy_bar_onto(bar, bar + 1);
+        // Onto an empty bar every sound goes; onto one with hits only the sound shown, so
+        // what the other sounds play there is never lost to a copy of this one.
+        let (only, words) = if self.bar_empty(bar + 1) {
+            (None, ", every sound".to_owned())
+        } else {
+            (
+                Some(self.selection.pad),
+                format!(
+                    ". Only {}: the other sounds' bar {} stays",
+                    self.name(),
+                    bar + 2
+                ),
+            )
+        };
+        self.copy_bar_onto(bar, bar + 1, only);
         self.row += per;
         self.say(format!(
-            "Bar {} copied to bar {}. UNDO brings back what was there",
+            "Bar {} copied to bar {}{words}. UNDO takes it back",
             bar + 1,
             bar + 2
         ));
     }
 
-    /// Every hit and knob move of bar `bar` onto bar `onto`, in place of what was there.
-    fn copy_bar_onto(&mut self, bar: usize, onto: usize) {
+    /// Every hit and knob move of bar `bar` onto bar `onto`, in place of what was there; with
+    /// `only`, just that pad's hits, and the rest of `onto` stays.
+    fn copy_bar_onto(&mut self, bar: usize, onto: usize, only: Option<usize>) {
+        let track_of = self.selection.track;
         let long = self.bar_steps() as u32 * (PPQ / 4);
         let (from, to) = (bar as u32 * long, onto as u32 * long);
         let shift = to - from;
         let inside = move |tick: u32, start: u32| tick >= start && tick < start + long;
+        let this = move |index: usize, event: &Event| {
+            only.is_none_or(|pad| index == track_of && usize::from(event.pad) == pad)
+        };
         self.edit_sequence("copy bar", |sequence| {
-            for track in &mut sequence.tracks {
-                track.events.retain(|event| !inside(event.tick, to));
+            for (index, track) in sequence.tracks.iter_mut().enumerate() {
+                track
+                    .events
+                    .retain(|event| !(inside(event.tick, to) && this(index, event)));
                 let copies: Vec<Event> = (track.events.iter())
-                    .filter(|event| inside(event.tick, from))
+                    .filter(|event| inside(event.tick, from) && this(index, event))
                     .map(|event| Event {
                         tick: event.tick + shift,
                         ..*event
                     })
                     .collect();
                 track.events.extend(copies);
+            }
+            // Knob moves belong to the whole beat: they go only with every sound.
+            if only.is_some() {
+                return;
             }
             sequence.moves.retain(|one| !inside(one.tick, to));
             let moves: Vec<_> = (sequence.moves.iter())
@@ -4764,7 +4804,10 @@ mod swarm_tests {
         assert_eq!(app.page().saved, "Saved");
         assert_eq!(app.screen, Screen::Beats, "SAVE shows BEAT");
         let page = app.page();
-        assert_eq!(page.hint, format!("{} is saved", app.project.name));
+        assert!(page.hint.starts_with(&format!(
+            "{} is saved. Turn SELECT to Export",
+            app.project.name
+        )));
         let crate::screen::Body::List { rows, .. } = page.body else {
             panic!("BEAT is a list");
         };

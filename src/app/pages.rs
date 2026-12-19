@@ -202,6 +202,21 @@ impl App {
         let sounds_hint: String;
         let (title, body, hint) = match self.screen {
             Screen::Home => self.home(),
+            // SHIFT held where a pad picks or takes a sound: the bank by name, as at HOME.
+            Screen::Steps | Screen::Sounds if self.shift_held && self.os.is_none() => {
+                let hint = if self.screen == Screen::Steps {
+                    "What each pad plays. A pad now: STEPS edits its sound"
+                } else {
+                    "What each pad plays now. Let go of SHIFT, then a pad: it takes the sound"
+                };
+                let (_, body, _) = self.names_of_pads(hint);
+                let title = if self.screen == Screen::Steps {
+                    "STEPS"
+                } else {
+                    "SOUNDS"
+                };
+                (title.into(), body, hint)
+            }
             Screen::Sounds => {
                 sounds_hint = self.sounds_hint();
                 (
@@ -340,16 +355,21 @@ impl App {
                         bar + 1
                     )
                 } else if bar + 1 < bars {
+                    // Each bar has its own steps: said, so an edit here isn't expected in the next.
                     format!(
-                        "SHIFT + pad: sound. Turn SELECT past {per}: bar {}{dots}",
+                        "Bar {} only. Turn SELECT past {per}: bar {}. SHIFT + pad: sound{dots}",
+                        bar + 1,
                         bar + 2
                     )
                 } else if bars > 1 {
-                    format!("SHIFT + pad: sound. Turn SELECT back: bar {bar}{dots}")
+                    format!(
+                        "Bar {} only. Turn SELECT back: bar {bar}. SHIFT + pad: sound{dots}",
+                        bar + 1
+                    )
                 } else if !dots.is_empty() {
                     format!("Press pads to add steps{dots}. SHIFT + pad: sound")
                 } else {
-                    "Pads are the steps. SHIFT + pad picks the sound. SHIFT + COPY: 2 bars".into()
+                    "Pads are the steps. SHIFT + pad picks the sound. SHIFT + COPY: a 2nd bar like this".into()
                 };
                 ("STEPS".into(), body, steps_hint.as_str())
             }
@@ -803,6 +823,11 @@ impl App {
         if !self.shift || self.pad_role() != super::placing::PadRole::Play {
             return None;
         }
+        Some(self.names_of_pads("What each pad plays. SHIFT + a key: the small name under it"))
+    }
+
+    /// Every pad of the bank by name, laid out as the pads are.
+    fn names_of_pads(&mut self, hint: &'static str) -> (String, Body, &'static str) {
         self.pad_map_seen = true;
         let from = self.bank * PADS_PER_BANK;
         let names = (from..from + PADS_PER_BANK)
@@ -811,8 +836,7 @@ impl App {
         let at = (self.selection.pad / PADS_PER_BANK == self.bank)
             .then_some(self.selection.pad % PADS_PER_BANK);
         let title = format!("BANK {}", bank_letter(self.bank));
-        let hint = "What each pad plays. SHIFT + a key: the small name under it";
-        Some((title, Body::Pads { names, at }, hint))
+        (title, Body::Pads { names, at }, hint)
     }
 
     /// The letter of the bank the pads are on, when none of its pads has a sound but another

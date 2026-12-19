@@ -2314,7 +2314,10 @@ fn save_shows_the_beat_page_with_new_open_and_export() {
     player.app.press(Key::Open(Screen::Song));
     let page = player.app.page();
     assert_eq!((page.title.as_str(), page.saved), ("BEAT", "Saved"));
-    assert_eq!(page.hint, format!("{} is saved", player.app.project.name));
+    assert!(page.hint.starts_with(&format!(
+        "{} is saved. Turn SELECT to Export",
+        player.app.project.name
+    )));
     let Body::List { rows, at } = page.body else {
         panic!("BEAT is a list")
     };
@@ -2796,7 +2799,7 @@ fn erase_held_while_playing_takes_only_the_hits_that_pass() {
 }
 
 #[test]
-fn copy_ends_on_a_page_key_and_erase_stays_until_pressed_again() {
+fn copy_and_erase_end_on_a_page_key() {
     let mut player = Player::new("copy-leaves");
     player.app.press(Key::Copy);
     assert!(player.app.page().banner.is_some());
@@ -2807,12 +2810,22 @@ fn copy_ends_on_a_page_key_and_erase_stays_until_pressed_again() {
     );
     player.app.press(Key::Open(Screen::Mix));
     assert!(player.app.page().banner.is_none());
+    // ERASE too: armed on one page, a push on SONG must not delete a sequence unasked.
     player.app.press(Key::Erase);
     player.app.press(Key::Open(Screen::Song));
-    let (what, _) = player.app.page().banner.expect("ERASE stays");
-    assert_eq!(what, "Erase");
+    assert!(
+        player.app.page().banner.is_none(),
+        "ERASE ends with the page"
+    );
+    assert!(
+        player.app.page().hint.contains("Erase is off"),
+        "{}",
+        player.app.page().hint
+    );
+    // Pressed on SONG itself, it stays for that page's push.
     player.app.press(Key::Erase);
-    assert!(player.app.page().banner.is_none());
+    let (what, _) = player.app.page().banner.expect("ERASE on SONG");
+    assert_eq!(what, "Erase");
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 

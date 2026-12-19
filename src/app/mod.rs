@@ -14,6 +14,8 @@ mod repeat_tests;
 mod knob_unit_tests;
 #[cfg(test)]
 mod mute_tests;
+#[cfg(test)]
+mod knob_page_tests;
 mod rows;
 mod tempo;
 mod text;

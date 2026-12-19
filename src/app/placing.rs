@@ -335,7 +335,36 @@ impl App {
             .collect()
     }
 
+    /// The banner of whatever has the pads, with REPEAT named too while it is on and its own
+    /// page is not what the screen shows: it is never on with only its light to say so.
     pub(crate) fn banner(&self) -> Option<(String, String)> {
+        let mode = self.mode_banner();
+        let repeat = self.repeat_words().trim_end_matches(". ").to_owned();
+        // A take and a sound waiting for its pad keep their own words: they are short-lived.
+        if repeat.is_empty() || self.take_banner().is_some() || self.placing.is_some() {
+            return mode;
+        }
+        let steps = self.pad_role() == PadRole::Steps;
+        match mode {
+            // NOTES, SOFT TO HARD and a latch already say how fast it repeats.
+            Some((what, leave)) if what.contains("Repeat") || leave.contains("Repeat") => {
+                Some((what, leave))
+            }
+            Some(mode) if steps => Some(mode),
+            Some((what, leave)) => Some((format!("{what} + {repeat}"), leave)),
+            None if self.screen == Screen::Repeat => None,
+            None if steps => Some((
+                format!("{repeat} waits"),
+                "The pads are steps here. REPEAT again: off".to_owned(),
+            )),
+            None => Some((
+                repeat,
+                "Hold a pad: it repeats. REPEAT again: off".to_owned(),
+            )),
+        }
+    }
+
+    fn mode_banner(&self) -> Option<(String, String)> {
         // A sample take runs on every page, so it is named before any pad mode.
         if let Some(take) = self.take_banner() {
             return Some(take);
@@ -601,7 +630,13 @@ impl App {
                 }
                 self.send(super::Command::Arp(super::Arp::Off));
                 self.leave(Screen::Notes);
-                self.say("Notes are off");
+                // Repeat turned up on the NOTES page goes with them.
+                if self.repeat_by_notes && self.repeat.is_some() {
+                    self.repeat_off();
+                    self.say("Notes are off, and their Repeat");
+                } else {
+                    self.say("Notes are off");
+                }
             }
             Takes::Levels => {
                 self.levels = false;
@@ -634,6 +669,9 @@ impl App {
                 } else if self.latch {
                     self.set_latch(false);
                     self.say("The latched pads stop");
+                } else if self.repeat.is_some() && self.screen != Screen::Repeat {
+                    // The banner named Repeat: leaving it turns Repeat off.
+                    self.repeat_off();
                 }
             }
             _ => {

@@ -8,6 +8,8 @@ mod placing;
 pub use placing::PadRole;
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod repeat_tests;
 mod rows;
 mod tempo;
 mod text;
@@ -430,6 +432,8 @@ pub struct App {
     /// REPEAT is down, having turned repeat on: whether a pad was pressed while it was. Held
     /// and played, letting it go turns repeat off again; a press and let go alone keeps it on.
     repeat_key: Option<bool>,
+    /// Repeat was turned up on the NOTES page's knob: it ends when Notes do.
+    repeat_by_notes: bool,
     /// When NEXT SEQ last changed the sequence: its number on the screen lights up a moment.
     sequence_flash: Option<Instant>,
     /// When SELECT was last turned: STEPS follows the playing bar only once it is left alone.
@@ -682,6 +686,7 @@ impl App {
             copy_offer: None,
             erase_key: None,
             repeat_key: None,
+            repeat_by_notes: false,
             sequence_flash: None,
             select_turned: None,
             last_edit: None,
@@ -2392,6 +2397,7 @@ impl App {
 
     /// Repeat goes off, its speed kept for next time, and its page goes back.
     fn repeat_off(&mut self) {
+        self.repeat_by_notes = false;
         if let Some(repeat) = self.repeat.take() {
             self.kept_repeat = repeat;
         }
@@ -2669,6 +2675,7 @@ impl App {
                     self.repeat_off();
                 } else {
                     self.repeat_key = Some(false);
+                    self.repeat_by_notes = false;
                     self.repeat = Some(self.kept_repeat);
                     self.open_own(Screen::Repeat);
                     self.say(match self.scale {
@@ -2729,7 +2736,13 @@ impl App {
                     self.kept_scale = scale;
                     self.scale = None;
                     self.leave(Screen::Notes);
-                    self.say("Notes are off");
+                    // Repeat turned up on the NOTES page goes with them, never on unseen.
+                    if self.repeat_by_notes && self.repeat.is_some() {
+                        self.repeat_off();
+                        self.say("Notes are off, and their Repeat");
+                    } else {
+                        self.say("Notes are off");
+                    }
                 } else {
                     let off = self.take_pads(placing::Takes::Notes);
                     self.scale = Some(self.kept_scale);

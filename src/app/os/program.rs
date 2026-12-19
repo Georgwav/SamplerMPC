@@ -346,7 +346,16 @@ impl App {
                 }
             }
             (false, 0) => {
+                let was = self.repeat;
                 self.repeat = choice(share, REPEATS.len() + 1).checked_sub(1);
+                // Turned up on the NOTES page, Repeat belongs to Notes and ends with them;
+                // and the hint that asked for it is answered.
+                if was.is_none() && self.repeat.is_some() {
+                    self.repeat_by_notes = self.screen == Screen::Notes;
+                    if self.repeat_by_notes {
+                        self.say("Repeat is on: held notes repeat. NOTES off ends it");
+                    }
+                }
                 // Rate Off is REPEAT off: what the latch kept going stops too.
                 // The REPEAT key comes back on at the rate last chosen, wherever it was.
                 match self.repeat {

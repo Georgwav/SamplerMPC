@@ -292,6 +292,7 @@ pub fn help(control: Control) -> &'static str {
         Control::Knob(VOLUME) => "MAIN VOLUME: how loud everything is. PAD LEVEL sets one pad",
         Control::Knob(SELECT) => "SELECT: turn to move, push to choose",
         Control::Knob(GAIN) => "REC GAIN: how loud the input records",
+        Control::Knob(2) => "SPACE: reverb on the main page. Other pages name what it changes",
         Control::Knob(_) => "Drag up or down. The screen names what it changes",
         Control::Fader => {
             "PAD LEVEL: how loud the selected pad is, in the mix. MAIN VOLUME sets all"

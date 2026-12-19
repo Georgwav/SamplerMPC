@@ -2066,6 +2066,8 @@ impl App {
                 }
             }
             (Key::Open(screen), shift) => {
+                // A new page starts with its own hint: what was said on the last one is done.
+                self.message = None;
                 let screen = match screen {
                     Screen::Mix if shift => Screen::Master,
                     screen => screen,

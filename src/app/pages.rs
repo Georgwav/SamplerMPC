@@ -482,6 +482,10 @@ impl App {
     fn popup(&self) -> Option<Popup> {
         let (knob, _) = self.popup.filter(|(_, at)| at.elapsed() < POPUP)?;
         let (name, value, share) = match self.dials().get(knob) {
+            // Space is the reverb: said where its value shows big, for anyone looking for one.
+            Some(dial) if dial.name == "Space" => {
+                ("Space (reverb)".to_owned(), dial.value.clone(), dial.share)
+            }
             Some(dial) => (dial.name.to_owned(), dial.value.clone(), dial.share),
             None if knob == FADER => (
                 format!(
@@ -1515,6 +1519,9 @@ impl App {
             return self.step_tempo(by.signum() as i32, fine);
         }
         let steps = match dial.name {
+            // Where a part starts and ends: half a percent of the sound a click, so a long
+            // sound is trimmed by ear, not in jumps.
+            "Start" | "End" if self.screen == Screen::Chop => 200.0,
             name if let Some(steps) = self.dial_steps(name) => steps,
             "Pitch" => 48.0,
             "Parts" => PARTS.len() as f64 - 1.0,
@@ -1528,6 +1535,9 @@ impl App {
             "In song" => 16.0,
             "Tempo" => 200.0,
             "Swing" => 25.0,
+            // Levels, pan and amounts: a percent a click.
+            "Pad level" | "Pan" | "Space" | "Chorus" | "Crunch" | "Punch" | "Sound gain" | "Gain"
+            | "Filter" | "Tilt" => 100.0,
             _ => 40.0,
         };
         let share = f64::from(dial.share) + by / steps;
@@ -1554,8 +1564,9 @@ impl App {
     pub(super) fn set_pan(&mut self, share: f64) {
         let pan = share as f32 * 2.0 - 1.0;
         self.edit_pad("pan", |pad| {
-            // Rests at Mid near the middle, but a knob's step (1/20 of the way) still moves it.
-            pad.pan = if pan.abs() < 0.025 { 0.0 } else { pan }
+            // Rests at Mid near the middle, but a knob's click (a percent of the way) still
+            // moves it.
+            pad.pan = if pan.abs() < 0.015 { 0.0 } else { pan }
         });
     }
 

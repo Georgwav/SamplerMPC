@@ -369,6 +369,8 @@ pub struct App {
     copy_from: usize,
     /// Waiting for a press on the pad a sound or a chop's parts should go on.
     placing: Option<placing::Placing>,
+    /// The touch screen's tab a sound being placed came from, to go back to once it is on a pad.
+    placing_tab: Option<crate::screen::os::Tab>,
     chords: usize,
     remote: Option<Remote>,
     rate: u32,
@@ -632,6 +634,7 @@ impl App {
             solo: Default::default(),
             soloing: false,
             placing: None,
+            placing_tab: None,
             copy: false,
             copy_from: 0,
             chords: 0,
@@ -1705,6 +1708,7 @@ impl App {
             PadRole::Place => {
                 if let Some(placing) = self.placing.take() {
                     self.put(placing, index);
+                    self.back_from_placing();
                 }
             }
             // SOUNDS: the pad pressed takes the sound turned to, in place of what was there.

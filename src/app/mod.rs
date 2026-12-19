@@ -3808,7 +3808,7 @@ fn fresh(folder: &Path) -> Project {
             key: None,
             origin: Origin::Kit,
         });
-        let layer = Layer::whole(id, &project.sounds[&id]);
+        let layer = library::first_layer(id, &project.sounds[&id]);
         let selection = Selection {
             pad: index,
             ..Selection::default()

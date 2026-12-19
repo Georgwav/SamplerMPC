@@ -8,9 +8,11 @@ use super::effects;
 use super::engine::{Clip, Frame, HIGHER};
 use crate::project::model::{Effect, Layer, Stretch};
 
-/// How far a quiet sound is lifted, and to where.
-const PEAK: f32 = 0.7;
-const MOST_GAIN: f32 = 8.0;
+/// Where a sound's loudest point is put: low enough that a kick, a bass and a loop played
+/// together still fit under full level.
+const PEAK: f32 = 0.5;
+/// The most a quiet sound is lifted: enough for a very quiet recording to sit with the rest.
+const MOST_GAIN: f32 = 32.0;
 
 /// The layer as it sounds at `rate`, effects and their tails included.
 pub fn render(sound: &[Frame], source: u32, layer: &Layer, inserts: &[Effect], rate: u32) -> Clip {
@@ -54,7 +56,8 @@ pub fn render_once(
         Stretch::Vinyl => resample(&audio, turn * layer.speed * (semitones / 12.0).exp2()),
         Stretch::Warp => warp(resample(&audio, turn), rate, layer.speed, semitones),
     };
-    finish(audio, layer, inserts, rate)
+    let fade_in = layer.fade_in_heard(sound.len() as u64);
+    finish(audio, layer, fade_in, inserts, rate)
 }
 
 /// Longest sound, in seconds, that gets softer copies for playing higher: melodic
@@ -77,7 +80,13 @@ pub fn with_higher(audio: Vec<Frame>, rate: u32) -> Clip {
     Clip(audio, copies)
 }
 
-fn finish(mut audio: Vec<Frame>, layer: &Layer, inserts: &[Effect], rate: u32) -> Vec<Frame> {
+fn finish(
+    mut audio: Vec<Frame>,
+    layer: &Layer,
+    fade_in: f32,
+    inserts: &[Effect],
+    rate: u32,
+) -> Vec<Frame> {
     let mut gain = layer.gain;
     if layer.normalize {
         let peak = audio
@@ -88,7 +97,7 @@ fn finish(mut audio: Vec<Frame>, layer: &Layer, inserts: &[Effect], rate: u32) -
     }
     let length = audio.len();
     let frames = |seconds: f32| ((seconds * rate as f32) as usize).max(1).min(length);
-    let (fade_in, fade_out) = (frames(layer.fade_in), frames(layer.fade_out));
+    let (fade_in, fade_out) = (frames(fade_in), frames(layer.fade_out));
     for (index, frame) in audio.iter_mut().enumerate() {
         let rise = ((index + 1) as f32 / fade_in as f32).min(1.0);
         let fall = ((length - index) as f32 / fade_out as f32).min(1.0);
@@ -331,6 +340,67 @@ mod tests {
         assert!((peak - PEAK).abs() < 0.01);
         let silent = render(&[[0.0; 2]; 100], 48_000, &layer(100, 48_000), &[], 48_000);
         assert!(silent.0.iter().flatten().all(|x| *x == 0.0));
+    }
+
+    fn loudness(audio: &[Frame]) -> f32 {
+        (audio.iter().map(|f| f[0] * f[0]).sum::<f32>() / audio.len().max(1) as f32).sqrt()
+    }
+
+    /// A drum that starts at once: a click of noise dying away over a low thump.
+    fn drum() -> Vec<Frame> {
+        let mut seed = 7u32;
+        (0..12_000)
+            .map(|frame| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 8) as f32 / 8_388_608.0 - 1.0;
+                let time = frame as f32 / 48_000.0;
+                let thump = (time * 60.0 * 2.0 * PI as f32).sin() * (-time * 12.0).exp();
+                [0.6 * thump + 0.4 * noise * (-time * 400.0).exp(); 2]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_whole_drum_keeps_its_attack() {
+        let audio = drum();
+        let clip = render(&audio, 48_000, &layer(audio.len(), 48_000), &[], 48_000);
+        let peak = audio.iter().fold(0.0f32, |peak, f| peak.max(f[0].abs()));
+        let source: Vec<Frame> = audio.iter().map(|f| f.map(|x| x * PEAK / peak)).collect();
+        // The first millisecond is within 2 dB of the file's own; it was 14 dB under.
+        let kept = loudness(&clip.0[..48]) / loudness(&source[..48]);
+        assert!(20.0 * kept.log10() > -2.0, "{}", 20.0 * kept.log10());
+        // And it still does not start with a jump.
+        assert!(clip.0[0][0].abs() < 0.1 * PEAK);
+    }
+
+    #[test]
+    fn a_part_from_inside_a_sound_still_fades_in_over_its_cut() {
+        let audio = tone(100.0, 48_000, 1.0);
+        let mut part = layer(audio.len(), 48_000);
+        // A quarter of the way up the wave: the cut would click without the longer fade.
+        (part.start, part.normalize) = (24_120, false);
+        let clip = render(&audio, 48_000, &part, &[], 48_000);
+        let rise = |frame: usize| clip.0[frame][0] / audio[24_120 + frame][0];
+        assert!((rise(95) - 0.5).abs() < 0.01 && (rise(200) - 1.0).abs() < 0.001);
+        // Backwards it is the end that the sound starts from.
+        (part.start, part.end, part.reverse) = (0, 24_120, true);
+        let clip = render(&audio, 48_000, &part, &[], 48_000);
+        assert!((clip.0[95][0] / audio[24_119 - 95][0] - 0.5).abs() < 0.01);
+        // A fade set by hand is kept as it was set.
+        part.fade_in = 0.001;
+        let clip = render(&audio, 48_000, &part, &[], 48_000);
+        assert!((clip.0[95][0] / audio[24_119 - 95][0] - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_very_quiet_recording_is_lifted_all_the_way() {
+        let quiet: Vec<Frame> = tone(440.0, 48_000, 0.5)
+            .iter()
+            .map(|f| f.map(|x| x * 0.05))
+            .collect();
+        let clip = render(&quiet, 48_000, &layer(quiet.len(), 48_000), &[], 48_000);
+        let peak = clip.0.iter().fold(0.0f32, |peak, f| peak.max(f[0].abs()));
+        assert!((peak - PEAK).abs() < 0.01, "{peak}");
     }
 
     #[test]

@@ -253,7 +253,7 @@ impl App {
             && let Some(layer) = pad.layers.first_mut().filter(|one| one.sound == id)
         {
             if fresh.is_some_and(|fresh| fresh.as_is) {
-                layer.normalize = false;
+                (layer.normalize, layer.gain) = (false, 1.0);
             }
             if shaped {
                 (layer.semitones, layer.speed) = hear;
@@ -623,7 +623,7 @@ impl App {
 
     /// Adds a sound to the selected pad, under what is there.
     pub(super) fn add_layer(&mut self, id: SoundId) {
-        let layer = Layer::whole(id, &self.project.sounds[&id]);
+        let layer = first_layer(id, &self.project.sounds[&id]);
         if self.pad().is_some_and(|pad| pad.layers.len() >= MAX_LAYERS) {
             self.say("A pad holds eight layers");
             return;
@@ -646,7 +646,7 @@ impl App {
 
     /// Puts the sound on the selected pad in place of what it played: its only layer.
     pub(super) fn replace_sound(&mut self, id: SoundId) {
-        let layer = Layer::whole(id, &self.project.sounds[&id]);
+        let layer = first_layer(id, &self.project.sounds[&id]);
         self.edit_pad("replace", |pad| pad.layers = vec![layer]);
         self.selection.layer = 0;
         self.say(format!("Pad {} plays {}", self.pad_name(), self.name()));
@@ -1158,9 +1158,7 @@ pub(super) fn new_pad(id: SoundId, sound: &Sound) -> Pad {
         Origin::Song => (3, true),
         _ => (color_by_name(&sound.name), sound.seconds() > SONG),
     };
-    let mut layer = Layer::whole(id, sound);
-    // Parts of a song keep their balance.
-    layer.normalize = !matches!(sound.origin, Origin::Stem { .. });
+    let layer = first_layer(id, sound);
     let mode = if long {
         PadMode::Loop
     } else {
@@ -1174,22 +1172,85 @@ pub(super) fn new_pad(id: SoundId, sound: &Sound) -> Pad {
     }
 }
 
+/// A sound as it first plays from a pad: all of it, already sitting where it belongs in a
+/// beat, so a hat is not as loud as the kick. Sound gain shows it, and changes it.
+pub(super) fn first_layer(id: SoundId, sound: &Sound) -> Layer {
+    let mut layer = Layer::whole(id, sound);
+    // Parts of a song keep their balance.
+    layer.normalize = !matches!(sound.origin, Origin::Stem { .. });
+    layer.gain = start_gain(sound);
+    layer
+}
+
 /// The shortest sound that is named with a musical key, in seconds.
 const KEYED: f64 = 2.0;
+/// Longer than this a sound is a loop or a phrase, played under the drums.
+const PHRASE: f64 = 2.5;
+/// A kick or a bass note can ring this long and still be one hit.
+const LONG_NOTE: f64 = 6.0;
+
+/// What a sound is in a beat, as far as its name says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// Kicks, 808s and bass: what the beat stands on.
+    Low,
+    /// Snares, claps and rims.
+    Snare,
+    /// Closed hats, shakers and tambourines.
+    Hat,
+    /// Open hats and cymbals, which ring on.
+    Cymbal,
+    /// Keys, voices, percussion and anything not named.
+    Other,
+}
+
+fn role(name: &str) -> Role {
+    let name = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    if has(&["kick", "808", "bass"]) {
+        Role::Low
+    } else if has(&["snare", "clap", "rim", "snap"]) {
+        Role::Snare
+    } else if has(&["cymbal", "crash", "ride"]) || (has(&["hat", "hh"]) && has(&["open"])) {
+        Role::Cymbal
+    } else if has(&["hat", "hh", "shaker", "tamb"]) {
+        Role::Hat
+    } else {
+        Role::Other
+    }
+}
+
+/// How loud a sound starts against the others, as a mixer would set a kit up before the
+/// first note: the kick and bass in front, snares just under, hats well under, loops and
+/// long sounds behind the drums. A part of a split song keeps the level it had in the song.
+fn start_gain(sound: &Sound) -> f32 {
+    if matches!(sound.origin, Origin::Stem { .. }) {
+        return 1.0;
+    }
+    let (role, seconds) = (role(&sound.name), sound.seconds());
+    let looped = sound.name.to_lowercase().contains("loop");
+    let one_hit = match role {
+        Role::Low => !looped && seconds <= LONG_NOTE,
+        _ => !looped && seconds <= PHRASE && sound.origin != Origin::Song,
+    };
+    match role {
+        _ if !one_hit => 0.56,
+        Role::Low => 1.0,
+        Role::Snare => 0.8,
+        Role::Hat => 0.4,
+        Role::Cymbal => 0.45,
+        Role::Other => 0.7,
+    }
+}
 
 /// A brought-in sound's pad colour, from what its name says it is, as the kit is coloured:
 /// kicks and bass orange, snares and claps green, hats and cymbals blue, the rest white.
 fn color_by_name(name: &str) -> u8 {
-    let name = name.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
-    if has(&["kick", "808", "bass"]) {
-        0
-    } else if has(&["snare", "clap", "rim", "snap"]) {
-        1
-    } else if has(&["hat", "hh", "cymbal", "crash", "ride", "shaker", "tamb"]) {
-        2
-    } else {
-        3
+    match role(name) {
+        Role::Low => 0,
+        Role::Snare => 1,
+        Role::Hat | Role::Cymbal => 2,
+        Role::Other => 3,
     }
 }
 
@@ -1252,6 +1313,62 @@ mod tests {
         .map(|name| super::color_by_name(name))
         .collect();
         assert_eq!(colors, [0, 1, 2, 2, 1, 0, 3]);
+    }
+
+    fn sound(name: &str, seconds: f64, origin: Origin) -> Sound {
+        Sound {
+            name: name.into(),
+            file: String::new(),
+            frames: (seconds * 48_000.0) as u64,
+            rate: 48_000,
+            bpm: None,
+            key: None,
+            origin,
+        }
+    }
+
+    /// A kit lands balanced: the kick and 808 in front, snare and clap just under, hats well
+    /// under, a loop behind the drums, and everything else in between.
+    #[test]
+    fn brought_in_sounds_start_balanced_by_what_they_are() {
+        let gain = |name: &str, seconds: f64| {
+            super::new_pad(SoundId(1), &sound(name, seconds, Origin::File)).layers[0].gain
+        };
+        let db = |gain: f32| 20.0 * gain.log10();
+        assert_eq!(gain("Kick", 0.4), 1.0);
+        assert_eq!(gain("808 long", 4.0), 1.0);
+        for backbeat in ["Snare", "Clap", "Rim shot"] {
+            assert!(
+                (-3.0..=-1.0).contains(&db(gain(backbeat, 0.3))),
+                "{backbeat}"
+            );
+        }
+        for hat in ["Closed Hat", "HH 03", "Shaker", "Open Hat", "Crash", "Ride"] {
+            assert!((-10.0..=-6.5).contains(&db(gain(hat, 0.3))), "{hat}");
+        }
+        assert!(gain("Open Hat", 0.4) > gain("Closed Hat", 0.1));
+        for behind in [
+            ("Soul Loop 90bpm", 10.7),
+            ("Guitar", 8.0),
+            ("Bass loop", 5.0),
+        ] {
+            assert!(
+                (-6.0..=-4.0).contains(&db(gain(behind.0, behind.1))),
+                "{behind:?}"
+            );
+        }
+        assert!((-4.0..=-2.0).contains(&db(gain("Vocal Hey", 0.6))));
+    }
+
+    /// Parts of a split song keep the balance they had in the song.
+    #[test]
+    fn parts_of_a_song_keep_their_level() {
+        let origin = Origin::Stem {
+            song: SoundId(1),
+            part: Part::Drums,
+        };
+        let layer = super::first_layer(SoundId(2), &sound("Drums - Loop", 30.0, origin));
+        assert!(layer.gain == 1.0 && !layer.normalize);
     }
 
     /// A drum hit is never named with a musical key, however the analysis heard it.

@@ -323,7 +323,29 @@ pub struct Layer {
     pub reverse: bool,
 }
 
+/// How long a whole sound fades in, in seconds: just enough to stop a click, so a drum
+/// keeps all of its attack.
+pub const WHOLE_FADE: f32 = 0.000_3;
+/// How long a part cut from inside a sound fades in: it starts mid-wave, where a short
+/// fade would still click.
+pub const CUT_FADE: f32 = 0.004;
+
 impl Layer {
+    /// How long it really fades in, for a sound `frames` long. A part that starts inside
+    /// its sound, and was never given a fade of its own, gets the longer one that hides the cut.
+    pub fn fade_in_heard(&self, frames: u64) -> f32 {
+        let cut = if self.reverse {
+            self.end < frames
+        } else {
+            self.start > 0
+        };
+        if cut && self.fade_in.to_bits() == WHOLE_FADE.to_bits() {
+            CUT_FADE
+        } else {
+            self.fade_in
+        }
+    }
+
     pub fn whole(id: SoundId, sound: &Sound) -> Self {
         Self {
             sound: id,
@@ -332,7 +354,7 @@ impl Layer {
             velocity: (1, 127),
             gain: 1.0,
             normalize: true,
-            fade_in: 0.004,
+            fade_in: WHOLE_FADE,
             fade_out: 0.012,
             speed: 1.0,
             semitones: 0,

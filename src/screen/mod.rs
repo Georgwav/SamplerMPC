@@ -34,6 +34,8 @@ pub struct Page {
     /// Smaller, after the title: what the page is about, such as the sound.
     pub subject: String,
     pub note: String,
+    /// The note lights up a moment: NEXT SEQ just changed the sequence it names.
+    pub note_lit: bool,
     /// Playing, recording, and where in the sequence, before the note.
     pub transport: Transport,
     pub body: Body,
@@ -550,8 +552,11 @@ fn header(canvas: &mut Canvas, page: &Page, inks: &Inks, hover: Option<Spot>) {
         );
     }
     let right = ZOOM[0] - 24.0;
-    canvas.write(&DOTS, &page.note, (right, 74.0), 56.0, inks.ink, 1.0, 400.0);
-    let mut x = right - measure(&DOTS, &page.note, 56.0).min(400.0) - 48.0;
+    // A longer note, with the sequence in front, is written smaller so none of it is cut.
+    let size = 56.0 * (400.0 / measure(&DOTS, &page.note, 56.0)).min(1.0);
+    let ink = if page.note_lit { inks.accent } else { inks.ink };
+    canvas.write(&DOTS, &page.note, (right, 74.0), size, ink, 1.0, 400.0);
+    let mut x = right - measure(&DOTS, &page.note, size).min(400.0) - 48.0;
     if let Some(position) = &page.transport.position {
         canvas.write(&DOTS, position, (x, 74.0), 56.0, inks.ink, 1.0, 160.0);
         x -= measure(&DOTS, position, 56.0).min(160.0) + 18.0;
@@ -1168,6 +1173,7 @@ mod tests {
             title: "Test".into(),
             subject: "Kick".into(),
             note: "120".into(),
+            note_lit: false,
             transport: Transport {
                 state: Run::Playing,
                 position: Some("2.3".into()),

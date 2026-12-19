@@ -18,6 +18,11 @@ impl App {
                 self.new_sequence(false);
                 self.show_sequence(self.project.sequences.len() - 1);
                 self.row = 0;
+                // The Song tab makes it to add: its key is there, named in the hint.
+                if self.os == Some(Tab::Song) {
+                    let name = self.sequence().name.clone();
+                    self.say(format!("{name} is made. Tap + {name} to add it to the song"));
+                }
             }
             Spot::RenameSequence => match self.typing() {
                 Some((Field::Sequence(_), _)) => self.finish_typing(),
@@ -53,7 +58,7 @@ impl App {
         true
     }
 
-    pub(super) fn show_sequence(&mut self, index: usize) {
+    pub(in crate::app) fn show_sequence(&mut self, index: usize) {
         self.selection.sequence = index;
         self.selection.track = 0;
         self.grid_from = 0;

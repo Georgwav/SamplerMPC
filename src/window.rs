@@ -702,7 +702,7 @@ impl Desk {
         };
         let on_screen = on_screen.map(|mut pixels| {
             if backlight < 1.0 {
-                for pixel in pixels.chunks_exact_mut(4) {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
                     for channel in &mut pixel[..3] {
                         *channel = (f32::from(*channel) * backlight) as u8;
                     }

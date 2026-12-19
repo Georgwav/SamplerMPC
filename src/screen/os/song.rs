@@ -12,6 +12,8 @@ pub struct SongView {
     pub now: Option<(usize, f32)>,
     /// Every sequence, to add: its name, its colour and how long one pass is, in words.
     pub sequences: Vec<(String, u8, String)>,
+    /// The sequence the pads edit, which "+ Copy of" copies.
+    pub shown: String,
     /// How long the whole song is, in words.
     pub length: String,
     /// Whether the song is what plays.
@@ -259,15 +261,23 @@ fn add_keys(ui: &mut Ui, song: &SongView, [x, y, w, h]: [f32; 4]) {
         );
         ui.hit(rect, Spot::SongAdd(index));
     }
-    // After them, a new empty sequence to fill and add.
-    let next = song.sequences.len();
-    let rect = [
-        x + (next % across) as f32 * (wide + GAP),
-        y + 18.0 + (next / across) as f32 * (tall + GAP),
-        wide,
-        tall,
+    // After them, a copy of the sequence shown, for a variation, then a new empty one, in
+    // the order the device's SONG lists them.
+    let copy = format!("+ Copy of {}", song.shown);
+    let makes = [
+        (copy.as_str(), Spot::CopySequence),
+        ("+ New sequence", Spot::NewSequence),
     ];
-    if rect[1] + tall <= y + h {
-        ui.button(rect, "+ New sequence", false, Spot::NewSequence);
+    for (more, (words, spot)) in makes.into_iter().enumerate() {
+        let next = song.sequences.len() + more;
+        let rect = [
+            x + (next % across) as f32 * (wide + GAP),
+            y + 18.0 + (next / across) as f32 * (tall + GAP),
+            wide,
+            tall,
+        ];
+        if rect[1] + tall <= y + h {
+            ui.button(rect, words, false, spot);
+        }
     }
 }

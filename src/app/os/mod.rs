@@ -1055,7 +1055,7 @@ mod tests {
         assert!(!app.replacing_hits());
     }
 
-    fn hit_on(app: &mut App) {
+    pub(in crate::app::os) fn hit_on(app: &mut App) {
         app.sequence_mut_for_test().tracks[0].events.push(Event {
             tick: 0,
             pad: 0,

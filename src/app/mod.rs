@@ -77,6 +77,9 @@ const STEPWISE: &[&str] = &[
 const REPLACE_WARNING: &str = "Pads you play replace their old hits. OVERDUB keeps them";
 const MESSAGE: Duration = Duration::from_secs(4);
 /// How long the sequence's number stays lit after NEXT SEQ.
+/// Longest sound, in seconds, whose clip is made at once when it is put on a pad: a few
+/// thousandths of a second for a hit, so the very next tap plays it.
+const READY_NOW: usize = 8;
 const FLASH: Duration = Duration::from_millis(900);
 /// How long a knob you let go of stays yours before recorded moves take it back.
 const HOLD: Duration = Duration::from_millis(400);
@@ -396,6 +399,8 @@ pub struct App {
     pub export_choice: os::ExportChoice,
     clips: HashMap<String, Arc<Clip>>,
     asked: HashSet<String>,
+    /// The pad a sound was just put on: its clip is made at once, so the next tap plays it.
+    ready_now: Option<usize>,
     /// What each layer plays until its new version is ready.
     last: HashMap<(usize, usize), Arc<Clip>>,
     outline: Option<Outline>,
@@ -656,6 +661,7 @@ impl App {
             project_sheet: None,
             clips: HashMap::new(),
             asked: HashSet::new(),
+            ready_now: None,
             last: HashMap::new(),
             outline: None,
             preview_ticket: 0,
@@ -1169,7 +1175,16 @@ impl App {
                 if let Some(clip) = self.clips.get(&key) {
                     self.last.insert((index, number), Arc::clone(clip));
                 } else if let Some(audio) = self.audio.get(&layer.sound) {
-                    if self.asked.insert(key.clone()) {
+                    if self.ready_now == Some(index)
+                        && audio.frames.len() <= audio.rate as usize * READY_NOW
+                        && self.asked.insert(key.clone())
+                    {
+                        let clip = self
+                            .worker
+                            .clip_now(&key, audio, layer, &inserts, self.rate);
+                        self.clips.insert(key.clone(), Arc::clone(&clip));
+                        self.last.insert((index, number), clip);
+                    } else if self.asked.insert(key.clone()) {
                         jobs.push(Job::Clip {
                             key: key.clone(),
                             audio: Arc::clone(audio),
@@ -1232,6 +1247,7 @@ impl App {
         }));
         self.clips.retain(|key, _| wanted.contains(key));
         self.asked.retain(|key| wanted.contains(key));
+        self.ready_now = None;
         self.worker.want(wanted);
         jobs.into_iter().for_each(|job| self.worker.send(job));
         self.kit = Arc::new(Kit(kit));
@@ -2216,6 +2232,10 @@ impl App {
         }
         self.row = self.row / per * per + pad;
         let lit = self.step().is_some();
+        if !lit && self.pad_is_empty() {
+            // Silent hits help no one: it says how to give the steps a sound first.
+            return self.say(self.empty_steps_words());
+        }
         if lit {
             self.say(format!(
                 "{}. Knobs change it. Let go: off",
@@ -2225,6 +2245,24 @@ impl App {
             self.toggle_step(velocity);
         }
         self.step_held = Some((pad, self.row, !lit));
+    }
+
+    /// Whether the pad the steps are for has no sound.
+    pub(super) fn pad_is_empty(&self) -> bool {
+        self.pad().is_none_or(|pad| pad.layers.is_empty())
+    }
+
+    /// STEPS on a pad with no sound: what it says instead of adding silent hits.
+    pub(super) fn empty_steps_words(&self) -> String {
+        let from = self.bank * PADS_PER_BANK;
+        let sounds_here =
+            (self.pads().iter().skip(from).take(PADS_PER_BANK)).any(|pad| !pad.layers.is_empty());
+        let how = if sounds_here {
+            "SHIFT + pad picks a sound for the steps"
+        } else {
+            "BANK to a pad with a sound for the steps"
+        };
+        format!("{} is empty. {how}", self.pad_name())
     }
 
     /// The step SELECT is on, and its values: "Step 5: Strength 110, Chance 100%".
@@ -2401,9 +2439,14 @@ impl App {
                 } else {
                     screen
                 };
-                // SONG opens on the row that adds the sequence the pads play.
+                // SONG opens on the row that adds the sequence the pads play; an empty song
+                // on the first sequence's, as songs start there.
                 self.row = if self.screen == Screen::Song {
-                    self.sequence_row(self.selection.sequence)
+                    if self.project.song.is_empty() {
+                        self.sequence_row(0)
+                    } else {
+                        self.sequence_row(self.selection.sequence)
+                    }
                 } else {
                     0
                 };
@@ -2479,6 +2522,9 @@ impl App {
                     self.mode_off(placing::Takes::Copy);
                 } else if self.screen == Screen::Steps && self.os.is_none() {
                     self.copy_bar();
+                } else if self.screen == Screen::Song && self.os.is_none() {
+                    // The page is about sequences: COPY copies the one the pads edit.
+                    self.make_sequence(true);
                 } else if self.pad().is_none_or(|pad| pad.layers.is_empty()) {
                     self.say("Pick a pad with a sound, then COPY");
                 } else {
@@ -4143,6 +4189,38 @@ mod light_tests {
         assert!(small.contains("on to C") && small.contains("back to A"));
         app.press(Key::Fx);
         assert_eq!(app.page().title, "FX PADS");
+    }
+
+    #[test]
+    fn steps_on_an_empty_pad_say_how_to_pick_a_sound_instead_of_adding_silent_hits() {
+        let mut app = app();
+        app.select(4 * PADS_PER_BANK);
+        app.press(Key::Open(Screen::Steps));
+        assert_eq!(
+            app.page().hint,
+            "E01 is empty. BANK to a pad with a sound for the steps"
+        );
+        app.press_pad(0, 100);
+        app.release_pad(0);
+        app.push_select();
+        assert!(app.sequence().tracks[0].events.is_empty(), "no silent hits");
+        assert!(app.page().hint.starts_with("E01 is empty"));
+        // In a bank with sounds, SHIFT + a pad gives the steps one.
+        app.select(15);
+        app.edit_pad("clear", |pad| pad.layers.clear());
+        app.message = None;
+        assert_eq!(
+            app.page().hint,
+            "A16 is empty. SHIFT + pad picks a sound for the steps"
+        );
+        app.shift = true;
+        app.press_pad(0, 100);
+        app.shift = false;
+        app.release_pad(0);
+        assert!(!app.page().hint.contains("is empty"), "{}", app.page().hint);
+        app.press_pad(4, 100);
+        app.release_pad(4);
+        assert_eq!(app.sequence().tracks[0].events.len(), 1);
     }
 
     #[test]

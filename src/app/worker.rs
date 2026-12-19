@@ -135,8 +135,8 @@ pub enum Done {
 pub struct Worker {
     files: Sender<Job>,
     clips: Sender<Job>,
-    /// Keeps `higher` working for as long as this lives.
-    _higher: Sender<Job>,
+    /// Makes the copies for playing higher, after the clip itself.
+    higher: Sender<Job>,
     done: Receiver<Done>,
     /// Clips still needed; older versions of a turning knob are skipped.
     wanted: Arc<Mutex<HashSet<String>>>,
@@ -169,7 +169,7 @@ impl Worker {
         Self {
             files: start(None),
             clips: start(Some(higher.clone())),
-            _higher: higher,
+            higher,
             done,
             wanted,
             preview,
@@ -191,6 +191,33 @@ impl Worker {
         };
         // The threads live as long as this does.
         let _ = queue.send(job);
+    }
+
+    /// Makes a layer's clip here and now, for a pad just given its sound: its own pitch at
+    /// once, the copies for playing higher after, as `Job::Clip` would.
+    pub fn clip_now(
+        &self,
+        key: &str,
+        audio: &Audio,
+        layer: &Layer,
+        inserts: &[Effect],
+        rate: u32,
+    ) -> Arc<Clip> {
+        let audio = clip::render_once(&audio.frames, audio.rate, layer, inserts, rate);
+        if !clip::gets_higher(&audio, rate) {
+            return Arc::new(Clip::new(audio));
+        }
+        self.wanted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_owned());
+        let clip = Arc::new(Clip::new(audio.clone()));
+        let _ = self.higher.send(Job::Higher {
+            key: key.to_owned(),
+            audio,
+            rate,
+        });
+        clip
     }
 
     pub fn next(&self) -> Option<Done> {

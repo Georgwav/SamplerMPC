@@ -4213,6 +4213,12 @@ mod swarm_tests {
             (popup.name.as_str(), popup.value.as_str()),
             ("Tempo", "110")
         );
+        // A click of the knob, as the device turns it, says so too.
+        app.shift = true;
+        app.nudge(0, -1.0);
+        app.shift = false;
+        let popup = app.page().popup.unwrap();
+        assert_eq!(popup.value, "109");
         assert_eq!(popup.knob, 0, "the first knob's colour");
     }
 
@@ -4241,6 +4247,26 @@ mod swarm_tests {
         assert_eq!(app.recording, Recording::On);
         assert!(app.counting_in(), "a bar of clicks first");
         assert!(!app.count_first, "the TEMPO page's setting stays");
+    }
+
+    #[test]
+    fn shift_pad_on_steps_picks_the_sound_even_while_erase_is_on() {
+        let mut app = app();
+        app.press(Key::Open(Screen::Steps));
+        app.press(Key::Erase);
+        app.press(Key::Shift);
+        assert_ne!(
+            app.pad_role(),
+            PadRole::Clear,
+            "SHIFT + pad on STEPS never clears"
+        );
+        app.press_pad(1, 100);
+        assert_eq!(
+            app.selection.pad % PADS_PER_BANK,
+            1,
+            "it picked the pad's sound"
+        );
+        assert!(app.erase, "ERASE stays for the steps");
     }
 
     #[test]

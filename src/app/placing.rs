@@ -247,6 +247,10 @@ impl App {
 
     pub(crate) fn pad_role(&self) -> PadRole {
         let notes_or_levels = self.scale.is_some() || self.levels;
+        // On STEPS, SHIFT + pad picks the sound to edit, as its hint says, even while ERASE is
+        // on: ERASE's own SHIFT layer, CLEAR PAD, is SHIFT + ERASE there.
+        let steps_pick = self.shift && self.screen == Screen::Steps && !self.clearing;
+        let erasing = self.erase && !steps_pick;
         if self.placing.is_some() {
             PadRole::Place
         } else if self.copy {
@@ -257,11 +261,11 @@ impl App {
             PadRole::Solo
         } else if self.mute {
             PadRole::Mute
-        } else if self.erase && (self.clearing || self.shift || self.clear_asked().is_some()) {
+        } else if erasing && (self.clearing || self.shift || self.clear_asked().is_some()) {
             PadRole::Clear
-        } else if self.erase && self.screen == Screen::Steps {
+        } else if erasing && self.screen == Screen::Steps {
             PadRole::EraseStep
-        } else if self.erase {
+        } else if erasing {
             PadRole::Erase
         } else if self.xy {
             PadRole::Fx

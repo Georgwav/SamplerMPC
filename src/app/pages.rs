@@ -1587,6 +1587,9 @@ impl App {
         if dial.name == "Tempo" {
             // A BPM a step; on the Tempo page SHIFT makes it 0.1 BPM.
             let fine = self.screen == Screen::Tempo && self.fine_tempo();
+            // Its big value pops up as every knob's does, also once SHIFT is up.
+            let shifted = if self.shift { SHIFTED } else { 0 };
+            self.popup = Some((shifted + index.min(2), std::time::Instant::now()));
             self.shift_turned();
             return self.step_tempo(by.signum() as i32, fine);
         }

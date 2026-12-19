@@ -448,6 +448,11 @@ GLYPHS = {
     "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
     "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
     "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+    "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01111"),
+    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
+    "W": ("10001", "10001", "10001", "10101", "10101", "10101", "01010"),
+    "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
 }
 
 
@@ -478,81 +483,58 @@ def extrude(name, outline, z0, z1, material, edge=0.0, edge_segments=4):
     return o
 
 
-def pocket(outline, depth):
-    """A milled pocket: its walls bare milled metal; its floor dark like the pockets the keys sit in on top, or bare too."""
-    cut = extrude("pocket", outline, COVER_LOW - 1, COVER_LOW + depth, MILLED, edge=UNDER["deep"]["fillet"], edge_segments=4)
-    under_cuts.append(cut)
-
-
 def corner_feet():
     for sx in (-1, 1):
         for sy in (-1, 1):
             foot(sx * (W / 2 - FEET["inset"]), sy * (H / 2 - FEET["inset"]))
 
 
-# A unibody chassis milled out from below: an even grid of deep filleted pockets, like the pads, between straight ribs.
-# The middle is a solid island for the name; the corners stay solid under the feet.
-dp = UNDER["deep"]
-rib, wall = dp["rib"], dp["wall"]
-cols, rows = dp["grid"]
-x0, x1, y0, y1 = CX0 + wall, CX1 - wall, CY0 + wall, CY1 - wall
-cw, ch = (x1 - x0 - (cols - 1) * rib) / cols, (y1 - y0 - (rows - 1) * rib) / rows
-boss = dp["boss"]
+# A halftone of drilled dots, the sides' dots again, growing from nothing round a clean soft square in the
+# middle (the keys' shape) to full size at the rim; the name in the screen's dot type on the clean square.
+HALF = UNDER["halftone"]
+wall = HALF["wall"]
+
+
+def soft_square(x, y):
+    """How far out a point is, 0 in the middle to 1 at the cover's edge, along rounded-square rings."""
+    n = HALF["squareness"]
+    return (abs(x / (W / 2)) ** n + abs((y - CMID) / (H / 2)) ** n) ** (1 / n)
+
+
+pitch = HALF["pitch"]
+inner, outer = HALF["clear"], HALF["full"]
+foot_zone = FEET["inset"] + FEET["size"] / 2 + HALF["footClear"]
+cols, rows = int((CX1 - CX0) / pitch), int((CY1 - CY0) / pitch)
+fx0, fy0 = (CX0 + CX1) / 2 - (cols - 1) * pitch / 2, CMID - (rows - 1) * pitch / 2
 for c in range(cols):
     for r in range(rows):
-        if c in boss["cols"] and r in boss["rows"]:
+        x, y = fx0 + c * pitch, fy0 + r * pitch
+        if x < CX0 + wall or x > CX1 - wall or y < CY0 + wall + 0.4 or y > CY1 - wall:
             continue
-        if c in (0, cols - 1) and r in (0, rows - 1):
+        if abs(x) > W / 2 - foot_zone and abs(y) > H / 2 - foot_zone:
+            continue  # the feet and their screws keep the corners
+        grow = min(1.0, max(0.0, (soft_square(x, y) - inner) / (outer - inner)))
+        if grow < HALF["smallest"]:
             continue
-        px, py = x0 + c * (cw + rib), y0 + r * (ch + rib)
-        pocket(rounded_outline(px, py, px + cw, py + ch, dp["corner"], 10), dp["depth"])
-        lip = dp["lip"]
-        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + cw + lip, py + ch + lip, dp["corner"] + lip, 10), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
-bx0, by0 = x0 + min(boss["cols"]) * (cw + rib), y0 + min(boss["rows"]) * (ch + rib)
-bx1, by1 = x0 + (max(boss["cols"]) + 1) * (cw + rib) - rib, y0 + (max(boss["rows"]) + 1) * (ch + rib) - rib
-mx, my = (bx0 + bx1) / 2, (by0 + by1) / 2
-lip = dp["lip"]
-# The pad grid again, small: four by four little pockets in the middle.
-n, small_rib = 4, rib * 0.7
-sw, sh = (bx1 - bx0 - (n - 1) * small_rib) / n, (by1 - by0 - (n - 1) * small_rib) / n
-for c in range(n):
-    for r in range(n):
-        px, py = bx0 + c * (sw + small_rib), by0 + r * (sh + small_rib)
-        pocket(rounded_outline(px, py, px + sw, py + sh, dp["corner"] * 0.5, 8), dp["depth"] * 0.7)
-        under_cuts.append(extrude("lip", rounded_outline(px - lip, py - lip, px + sw + lip, py + sh + lip, dp["corner"] * 0.5 + lip, 8), COVER_LOW - 1, COVER_LOW + dp["lipDepth"], SATIN, edge=dp["lipDepth"] * 0.9, edge_segments=3))
-# A screw in each solid corner, inside the foot.
+        under_cuts.append(cylinder("half_dot", x, y, HALF["radius"] * grow, COVER_LOW - 1, COVER_LOW + HALF["depth"], POCKET, edge=0, verts=16))
+
+# The name in 5 by 7 dots, filled light like the print on the walls; the model under it.
+dot_p, dot_r = HALF["namePitch"], HALF["nameDot"]
+word = "GEORGWAV"
+wx = -(len(word) * 6 - 1) * dot_p / 2
+for i, ch in enumerate(word):
+    for ry, row in enumerate(GLYPHS[ch]):
+        for rx, bit in enumerate(row):
+            if bit == "1":
+                under_cuts.append(cylinder("name_dot", wx + (i * 6 + rx) * dot_p, CMID - 0.2 + (ry - 3) * dot_p, dot_r, COVER_LOW - 1, COVER_LOW + 0.04, PRINT_ON_METAL, edge=0, verts=16))
+model_cut = under_text("SAMPLER MPC", 0, CMID - 0.2 + 3 * dot_p + 0.75, 0.32, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
+model_cut.data.materials.clear()
+model_cut.data.materials.append(PRINT_ON_METAL)
+under_cuts.append(model_cut)
+# A screw in each corner, inside the foot.
 for sx in (-1, 1):
     for sy in (-1, 1):
         screw(sx * (W / 2 - FEET["inset"] - 1.55), sy * (H / 2 - FEET["inset"] - 1.55))
-# Four more where the ribs cross round the corners, holding the cover to the frame as a real one is.
-for c in (1, cols - 1):
-    for r in (1, rows - 1):
-        screw(x0 + c * (cw + rib) - rib / 2, y0 + r * (ch + rib) - rib / 2)
-
-
-def seam(inset, width, depth):
-    """A hairline parting line round the cover, where it meets the frame: a thin ring cut up into it."""
-    outer = rounded_outline(CX0 + inset, CY0 + inset, CX1 - inset, CY1 - inset, 1.0, 12)
-    inner = rounded_outline(CX0 + inset + width, CY0 + inset + width, CX1 - inset - width, CY1 - inset - width, 1.0 - width, 12)
-    mesh = bpy.data.meshes.new("seam")
-    bm = bmesh.new()
-    loops = [[bm.verts.new((x * M, y * M, z * M)) for x, y in outline] for outline, z in ((outer, COVER_LOW - 1), (inner, COVER_LOW - 1), (inner, COVER_LOW + depth), (outer, COVER_LOW + depth))]
-    n = len(outer)
-    for k in range(4):
-        a, b = loops[k], loops[(k + 1) % 4]
-        for i in range(n):
-            j = (i + 1) % n
-            bm.faces.new((a[i], a[j], b[j], b[i]))
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(mesh)
-    bm.free()
-    o = bpy.data.objects.new("seam", mesh)
-    bpy.context.collection.objects.link(o)
-    o.data.materials.append(POCKET)
-    return o
-
-
-under_cuts.append(seam(0.12, 0.035, 0.05))
 # The name, small, along the front edge.
 name_cut = under_text("GEORGWAV SAMPLER MPC", 0, CY0 + wall / 2, 0.3, COVER_LOW - 1, COVER_LOW + 0.04, LABEL_FONT)
 # Its cut is filled light, so it reads on the dark metal.
@@ -1142,13 +1124,14 @@ def annulus(name, cx, cy, r_in, r_out, z0, z1, material, verts=128):
     return o
 
 
-def knob(ident, c, r, size, words, small=False, push=False):
+def knob(ident, c, r, size, words, small=False, push=False, second=None):
     """A solid knob in a well, a light pipe ring round it, a notch to show where it points."""
     plate, info = cap(c, r, size, size, name=f"plate-{ident}")
     x0, y0, x1, y1, cx, cy = info
     side = x1 - x0
     well_r = side * (0.27 if small else 0.36)
-    kcy = cy + (0.12 if words else 0)
+    # Room under the knob for its name, and for what SHIFT does under that.
+    kcy = cy + (0.12 if words else 0) + (SECOND_SIZE * LINE_GAP * 0.8 if second else 0)
     subtract(plate, cylinder("well", cx, kcy, well_r, CAP_Z - 0.32, CAP_Z + 1, CAP, edge=0))
     body_r = well_r * (0.74 if small else 0.78)
     remember(f"ring-{ident}", annulus(f"ring-{ident}", cx, kcy, body_r + 0.05, well_r - 0.01, CAP_Z - 0.3, CAP_Z - 0.06, RING))
@@ -1181,7 +1164,11 @@ def knob(ident, c, r, size, words, small=False, push=False):
         reach = well_r + 0.15
         engrave(plate, f"plate-{ident}", lambda z0, z1: cylinder("default", cx + math.sin(a) * reach, kcy + math.cos(a) * reach, 0.07, z0, z1, PRINT, edge=0, verts=32), PRINT)
     if words:
-        engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(words, cx, y0 + 0.36, NAME_SIZE, z0, z1), PRINT)
+        # With a SHIFT function, it sits under the name in SHIFT's orange, as on every key.
+        name_y = y0 + 0.36 + (SECOND_SIZE * LINE_GAP if second else 0)
+        engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(words, cx, name_y, NAME_SIZE, z0, z1), PRINT)
+        if second:
+            engrave(plate, f"plate-{ident}", lambda z0, z1: solid_text(second, cx, y0 + 0.36, SECOND_SIZE, z0, z1), PRINT_SHIFT)
 
 
 # ---------- layout (grid columns 0-21, rows 0-21) ----------
@@ -1219,9 +1206,9 @@ for row, dy in enumerate((0.17, -0.17)):
         remember(name, seg)
 engrave(meter_cap, "meter", lambda z0, z1: solid_text("OUT", mx0 + 0.3, my0 + 0.22, PLATE_SIZE, z0, z1, align="LEFT"), PRINT)
 
-knob("speed", 5, 6, 4, "SOUND SPEED")
-knob("pitch", 9, 6, 4, "PITCH")
-knob("space", 13, 6, 4, "SPACE")
+knob("speed", 5, 6, 4, "SOUND SPEED", second="TEMPO")
+knob("pitch", 9, 6, 4, "PITCH", second="SWING")
+knob("space", 13, 6, 4, "SPACE", second="BARS")
 
 # The screens, all in one block; each key lights while its screen shows. Then the song's sequences.
 key("sounds", 0, 6, 2.5, 2, "SOUNDS", light=True)
@@ -1257,7 +1244,7 @@ key("shift", 0, 20, 5, 2, "SHIFT", light=True, ink=PRINT_SHIFT)
 key("fx", 17, 2, 2.5, 2, "FX PADS", light=True)
 key("repeat", 19.5, 2, 2.5, 2, "REPEAT", light=True, second="LATCH")
 key("full", 17, 4, 2.5, 2, "ALWAYS HARD", light=True)
-key("levels", 19.5, 4, 2.5, 2, "SOFT TO HARD", light=True)
+key("levels", 19.5, 4, 2.5, 2, "SOFT TO HARD", light=True, second="LEVELS KIND")
 key("bank", 17, 6, 2.5, 2, "BANK", light=True, second="PREV")
 key("notes", 19.5, 6, 2.5, 2, "NOTES", light=True, second="CHORDS")
 key("auto", 17, 8, 2.5, 2, "KNOB REC", light=True, second="CLEAR")

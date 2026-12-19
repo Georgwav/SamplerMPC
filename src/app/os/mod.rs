@@ -64,6 +64,7 @@ impl App {
         // A name being typed is kept as typed, and keys play pads again. Sheets close too.
         self.finish_typing();
         self.project_sheet = None;
+        self.fx_pick = None;
         if !self.exporting() {
             self.export_choice.open = false;
         }
@@ -221,7 +222,7 @@ impl App {
             pad: (self.selection.pad / PADS_PER_BANK == self.bank)
                 .then_some(self.selection.pad % PADS_PER_BANK),
             repeat: self.repeat.map(|repeat| {
-                let rate = crate::app::REPEATS[repeat].0.replace(" triplet", "T");
+                let rate = crate::app::rate_words(repeat);
                 if self.latch {
                     format!("{rate} kept")
                 } else {
@@ -271,6 +272,11 @@ impl App {
                     .any(|one| usize::from(one.knob) == knob)
             }),
             echo_time: self.project.mix.echo_time,
+            fx_picker: if tab == Tab::Mixer {
+                self.os_fx_picker()
+            } else {
+                None
+            },
             xy: self.xy.then_some([self.master.filter, self.master.echo]),
             browser: if tab == Tab::Sounds {
                 self.os_browser()
@@ -311,6 +317,22 @@ impl App {
         );
         if self.text.is_some() && !typing_here {
             self.finish_typing();
+        }
+        // A press off the open effect picker shuts it, as a tap beside a list does.
+        let picking = matches!(
+            hit.spot,
+            Spot::StripEffects(_)
+                | Spot::EffectPick(_)
+                | Spot::EffectAmount
+                | Spot::EffectDone
+                | Spot::EffectCard
+        );
+        if !picking {
+            self.fx_pick = None;
+        }
+        // So does one off the BPM being typed: a whole tempo is kept, anything less is dropped.
+        if hit.spot != Spot::Tempo {
+            self.leave_typing_tempo();
         }
         if self.project_press(hit) || self.export_press(hit) {
             return Ask::Nothing;
@@ -609,7 +631,7 @@ mod tests {
     fn the_octave_moves_every_pad_and_its_name() {
         let mut app = app();
         app.press(crate::app::Key::Notes);
-        app.set_card(crate::app::pages::PAD_PAGES.len(), 4, 1.0);
+        app.set_card(crate::app::pages::PAD_PAGES.len() + 1, 4, 1.0);
         assert_eq!(app.octave, 2);
         assert_eq!(app.os_view().pads[8].plays.as_deref(), Some("C5"));
         assert_eq!(app.pad_note(0, 8), 24);
@@ -857,6 +879,59 @@ mod tests {
         assert_eq!(app.os_view().hint, "");
     }
 
+    #[test]
+    fn typing_a_tempo_keeps_the_bpm_shown_and_a_tap_elsewhere_leaves_it() {
+        let mut app = app();
+        app.open_os();
+        let was = app.sequence().tempo;
+        let field = find(&mut app, |spot| *spot == Spot::Tempo);
+        app.os_press(field, middle(field));
+        app.os_release(field);
+        // Nothing typed yet: the BPM is still there, selected, for what is typed to replace.
+        let view = app.os_view();
+        assert_eq!((view.typing.as_deref(), view.tempo), (Some(""), was));
+        // Another tab: nothing was typed, so the tempo stays and the field is plain again.
+        let grid = find(&mut app, |spot| *spot == Spot::Tab(Tab::Grid));
+        app.os_press(grid, middle(grid));
+        assert_eq!((app.typed_tempo(), app.sequence().tempo), (None, was));
+        // A whole tempo typed is kept when the next tap lands elsewhere.
+        app.os_press(field, middle(field));
+        app.os_release(field);
+        for digit in [9, 2] {
+            app.type_tempo(crate::app::tempo::TypeKey::Digit(digit));
+        }
+        let bars = find(&mut app, |spot| *spot == Spot::Bars(1));
+        app.os_press(bars, middle(bars));
+        assert_eq!((app.typed_tempo(), app.sequence().tempo), (None, 92.0));
+    }
+
+    #[test]
+    fn stop_on_the_top_bar_turns_overdub_off_as_the_key_does() {
+        let mut app = app();
+        app.open_os();
+        let overdub = find(&mut app, |spot| *spot == Spot::Overdub);
+        app.os_press(overdub, middle(overdub));
+        assert!(app.os_view().overdub);
+        let stop = find(&mut app, |spot| *spot == Spot::Stop);
+        app.os_press(stop, middle(stop));
+        assert!(!app.os_view().overdub);
+        // The same on the device's own keys.
+        app.press(Key::Overdub);
+        app.press(Key::Play);
+        app.press(Key::Stop);
+        assert!(!app.os_view().overdub);
+    }
+
+    #[test]
+    fn change_sound_opens_sounds_on_the_selected_pad() {
+        let mut app = app();
+        app.select(2);
+        let change = find_on(&mut app, Tab::Main, |spot| *spot == Spot::ChangeSound);
+        app.os_press(change, middle(change));
+        assert_eq!(app.os, Some(Tab::Sounds));
+        assert_eq!(app.os_view().browser.pad, "A03");
+    }
+
     fn hit(app: &mut App, pad: u8, position: u64) {
         app.played(crate::audio::engine::Report::Hit {
             pad,
@@ -1043,12 +1118,57 @@ mod tests {
         let event = first(&app);
         assert!((45..=55).contains(&event.chance), "{}", event.chance);
         assert_eq!(event.ratchet, 4);
-        // Length, in sixteenths as the Length knob sets it: halfway is a quarter note.
-        assert_eq!(event.length, PPQ);
+        // A tap on Length steps one length on, from a sixteenth to an eighth, and says so.
+        assert_eq!(event.length, PPQ / 2);
+        assert_eq!(app.message.as_ref().unwrap().0, "Length 1/8");
         let view = app.os_view();
         assert_eq!(view.grid.lane_kind, 3);
         assert_eq!(view.grid.marks[0][0].1, 4);
-        assert_eq!(crate::screen::os::lane_words(3, view.grid.lane[0]), "4/16");
+        assert_eq!(crate::screen::os::lane_words(3, view.grid.lane[0]), "1/8");
+        // The hit shows how long it lasts: two cells of the grid.
+        assert_eq!(view.grid.lengths[0][0], 2.0);
+        // Dragged, it goes by height: halfway is a quarter note, as on the Length knob.
+        let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
+        let [lx, ly, _, lh] = lane.rect;
+        app.os_drag(
+            lane,
+            (lx + 1.0, ly + lh - 2.0 - 0.5 * (lh - 18.0)),
+            (0.0, -4.0),
+        );
+        assert_eq!(first(&app).length, PPQ);
+        assert_eq!(
+            crate::screen::os::lane_words(3, app.os_view().grid.lane[0]),
+            "1/4"
+        );
+    }
+
+    #[test]
+    fn taps_on_the_length_lane_step_through_every_length_and_round() {
+        let mut app = app();
+        app.open_os();
+        app.os = Some(Tab::Grid);
+        let cells = find(&mut app, |spot| matches!(spot, Spot::Cells { .. }));
+        let [x, y, _, _] = cells.rect;
+        if !app.has_hit(app.bank * PADS_PER_BANK, 0, None) {
+            app.os_press(cells, (x + 1.0, y + 1.0));
+            app.os_release(cells);
+        }
+        let key = find(&mut app, |spot| *spot == Spot::LaneKind(3));
+        app.os_press(key, middle(key));
+        let lane = find(&mut app, |spot| matches!(spot, Spot::Lane { .. }));
+        // Near the top, where a drag would make it a whole bar: a tap only steps one on.
+        let (lx, ly) = (lane.rect[0] + 1.0, lane.rect[1] + 10.0);
+        let mut seen = Vec::new();
+        for _ in 0..crate::screen::os::NOTE_LENGTHS.len() {
+            app.os_press(lane, (lx, ly));
+            app.os_release(lane);
+            seen.push(app.message.as_ref().unwrap().0.clone());
+        }
+        assert_eq!(
+            seen,
+            ["1/8", "3/16", "1/4", "3/8", "1/2", "3/4", "1 bar", "1/16"]
+                .map(|one| format!("Length {one}"))
+        );
     }
 
     #[test]

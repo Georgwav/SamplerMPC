@@ -50,11 +50,8 @@ pub(super) fn sheet(ui: &mut Ui, view: &ProjectView, wide: f32, tall: f32) {
     ui.fill([0.0, 0.0, wide, tall], 0.0, shade);
     ui.hit([0.0, 0.0, wide, tall], Spot::Project(ProjectSpot::Close));
     let others = view.others.len().min(OTHERS);
-    let open_h = if others == 0 {
-        0.0
-    } else {
-        34.0 + others.div_ceil(2) as f32 * (ROW + 8.0)
-    };
+    // Always room for the other beats, even when there are none to say so.
+    let open_h = 34.0 + others.div_ceil(2).max(1) as f32 * (ROW + 8.0);
     let (w, h) = (520.0f32.min(wide - EDGE * 2.0), 356.0 + open_h);
     let (x, y) = ((wide - w) / 2.0, ((tall - h) / 2.0).max(TOP_BAR));
     let card = [x, y, w, h];
@@ -157,8 +154,11 @@ pub(super) fn sheet(ui: &mut Ui, view: &ProjectView, wide: f32, tall: f32) {
         );
     }
     // The other beats, two to a line: a press opens one, this one is saved as it goes.
-    if others > 0 {
-        ui.caption("OPEN ANOTHER BEAT", ix, by + ROW + 30.0, iw);
+    ui.caption("OPEN ANOTHER BEAT", ix, by + ROW + 30.0, iw);
+    if others == 0 {
+        let words = "No other beats yet. New beat makes one";
+        ui.text(words, ix, by + ROW + 65.0, 14.0, ui.inks.dim, 0.0, iw);
+    } else {
         for (index, (at, name)) in view.others.iter().take(OTHERS).enumerate() {
             let rect = [
                 ix + (index % 2) as f32 * (half + 8.0),

@@ -144,11 +144,10 @@ impl App {
         Some(running.load(Ordering::Relaxed) as f32 / 1000.0)
     }
 
-    /// Where the last export went, in words: "exports/<folder>".
+    /// The folder the last export went to, as people read it: "~/Music/SamplerMPC/exports/Beat".
     pub(in crate::app) fn export_done(&self) -> Option<String> {
         let (path, _) = self.export_choice.done.as_ref()?;
-        let folder = path.parent()?.file_name()?.to_string_lossy();
-        Some(format!("exports/{folder}"))
+        Some(crate::platform::short(path.parent()?))
     }
 
     /// Whether there is a song to export, and how long what would be written lasts.
@@ -322,7 +321,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let done = app.export_done().expect("it says where it went");
-        assert!(done.starts_with("exports/"));
+        assert!(done.contains("exports"), "{done}");
         assert_eq!(app.page().title, "EXPORT");
         // BACK returns to BEAT, not all the way home.
         app.press(Key::Back);

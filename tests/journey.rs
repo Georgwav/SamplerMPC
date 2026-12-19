@@ -148,6 +148,28 @@ fn master_knob_moves_are_recorded_played_back_and_erased() {
 }
 
 #[test]
+fn swing_from_snap_s_print_then_the_tempo_again() {
+    let mut player = Player::new("swing");
+    let tempo = player.app.sequence().tempo;
+    // SHIFT + SNAP, printed SWING: TEMPO opens with SELECT on Swing, nothing changed yet.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Tc);
+    let page = player.app.page();
+    assert_eq!(page.title, "TEMPO");
+    assert_eq!(page.focus, Some(1));
+    assert_eq!(player.app.sequence().swing, 0.5);
+    player.app.turn_select(6);
+    assert!((player.app.sequence().swing - 0.56).abs() < 1e-9);
+    // SHIFT + METRONOME: SELECT on the tempo again, the swing kept.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Click);
+    player.app.turn_select(-3);
+    assert_eq!(player.app.sequence().tempo, tempo - 3.0);
+    assert!((player.app.sequence().swing - 0.56).abs() < 1e-9);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
 fn the_whole_mix_opens_where_it_was_left() {
     let mut player = Player::new("whole-mix");
     player.app.press(Key::Shift);
@@ -585,9 +607,12 @@ fn the_extra_keys_do_their_jobs() {
         player.app.press(Key::Tc);
     }
     assert!(!lit(&player, "led-tc"));
+    // SHIFT + TC (SWING) opens TEMPO with SELECT on Swing, and changes nothing by itself.
     player.app.press(Key::Shift);
     player.app.press(Key::Tc);
-    assert!((player.app.sequence().swing - 0.54).abs() < 1e-9);
+    assert_eq!(player.app.sequence().swing, 0.5);
+    assert!(player.app.swing_selected());
+    player.app.press(Key::Back);
     // Full level and 16 levels take turns.
     player.app.press(Key::Full);
     player.app.press(Key::Levels);
@@ -1123,7 +1148,7 @@ fn record_on_steps_says_play_starts_it() {
     player.app.press(Key::Record);
     // RECORD leaves STEPS, so the pads play and a hit starts the take.
     let (_, words) = player.app.record_progress().expect("armed");
-    assert!(words.starts_with("Play a pad to record"), "{words}");
+    assert!(words.starts_with("Waiting for your first hit"), "{words}");
     player.app.press(Key::Stop);
     std::fs::remove_dir_all(&player.home).unwrap();
 }
@@ -1132,9 +1157,7 @@ fn record_on_steps_says_play_starts_it() {
 fn record_while_the_song_plays_says_what_to_do() {
     let mut player = Player::new("record-song");
     player.app.press(Key::Open(Screen::Song));
-    // On "Add a part", one turn on is the sequence: a push puts it in the song.
-    player.app.turn_select(-50);
-    player.app.turn_select(1);
+    // SONG opens on the row that adds the sequence: a push puts it in the song.
     player.app.push_select();
     assert!(!player.app.project.song.is_empty());
     player.app.press(Key::Play);
@@ -1199,7 +1222,8 @@ fn the_tempo_page_steps_whole_bpm_tenths_with_shift_and_sets_the_count_in() {
     player.app.press(Key::Shift);
     player.app.press(Key::Click);
     let page = player.app.page();
-    assert!(page.hint.contains("SHIFT+turn: 0.1 BPM"), "{}", page.hint);
+    assert!(page.hint.contains("(SHIFT: 0.1)"), "{}", page.hint);
+    assert!(page.hint.contains("Push: count-in on/off"), "{}", page.hint);
     assert!(!page.hint.contains("arrow") && !page.hint.contains("Type"));
     let tempo = player.app.sequence().tempo;
     player.app.turn_select(-28);
@@ -1264,13 +1288,13 @@ fn the_pan_knob_turns_both_ways_and_rests_at_mid() {
     player.app.press(Key::Open(Screen::Mix));
     assert_eq!(player.app.page().dials[1].name, "Pan");
     player.app.nudge(1, 1.0);
-    assert_eq!(player.app.page().dials[1].value, "R 5");
+    assert_eq!(player.app.page().dials[1].value, "R 2");
     player.app.nudge(1, 1.0);
-    assert_eq!(player.app.page().dials[1].value, "R 10");
+    assert_eq!(player.app.page().dials[1].value, "R 4");
     for _ in 0..3 {
         player.app.nudge(1, -1.0);
     }
-    assert_eq!(player.app.page().dials[1].value, "L 5");
+    assert_eq!(player.app.page().dials[1].value, "L 2");
     player.app.nudge(1, 1.0);
     assert_eq!(player.app.page().dials[1].value, "Mid");
     // The knob's big value goes with the page it was turned on.
@@ -1530,7 +1554,7 @@ fn build_a_song_on_the_device_in_any_order() {
     player.app.press(Key::Play);
     assert!(player.app.page().hint.contains("no parts yet"));
     player.app.press(Key::Stop);
-    // A push on a sequence puts it in the song, after the part last chosen.
+    // A row for each sequence adds it at the end; SELECT stays, so pushes add it again.
     let ids: Vec<_> = player
         .app
         .project
@@ -1542,16 +1566,12 @@ fn build_a_song_on_the_device_in_any_order() {
     let Body::List { rows, at } = player.app.page().body else {
         panic!("SONG is a list")
     };
-    assert_eq!((rows[at].0.as_str(), at), ("Add a part", 0));
-    player.app.turn_select(1);
+    assert_eq!((rows[at].0.as_str(), at), ("Add Sequence 1 to the song", 0));
     player.app.push_select();
-    // SELECT is on the new part, so knob 1 sets how many times it plays.
-    player.app.set_dial(0, 1.0 / 63.0);
-    assert_eq!(player.app.page().dials[0].value, "2x");
-    // Rows: "Add a part", the part, then the sequences.
-    player.app.turn_select(2);
     player.app.push_select();
     player.app.turn_select(1);
+    player.app.push_select();
+    player.app.turn_select(-1);
     player.app.push_select();
     let song = |player: &Player| -> Vec<(usize, u32)> {
         let place = |id| ids.iter().position(|one| *one == id).unwrap();
@@ -1559,21 +1579,41 @@ fn build_a_song_on_the_device_in_any_order() {
             .map(|step| (place(step.sequence), step.repeats))
             .collect()
     };
-    assert_eq!(song(&player), [(0, 2), (1, 1), (0, 1)]);
+    assert_eq!(song(&player), [(0, 1), (0, 1), (1, 1), (0, 1)]);
+    assert_eq!(player.app.page().hint, "Song: 1 1 2 1");
+    assert_eq!(player.app.page().subject, "plays 1 1 2 1");
+    // Turning over the rows points; it never changes the sequence the pads play.
+    let playing = player.app.selection.sequence;
+    player.app.turn_select(1);
+    player.app.turn_select(1);
+    player.app.turn_select(-1);
+    assert_eq!(player.app.selection.sequence, playing);
+    // The parts are under the rows that add; on a part, knob 1 sets how many times it plays.
+    player.app.turn_select(-50);
+    player.app.turn_select(2);
     let Body::List { rows, .. } = player.app.page().body else {
         panic!()
     };
-    assert_eq!(rows[1].1, "2x");
-    assert!(rows[3].0.starts_with("Part 3: "), "{}", rows[3].0);
-    // On a part: knob 2 moves it, knob 3 picks its sequence.
+    assert_eq!(rows[2].0, "Part 1: Sequence 1");
+    player.app.set_dial(0, 1.0 / 63.0);
+    assert_eq!(player.app.page().dials[0].value, "2x");
+    player.app.turn_select(3);
+    player.app.press(Key::Erase);
+    player.app.push_select();
+    assert_eq!(song(&player), [(0, 2), (0, 1), (1, 1)]);
+    // On a part: knob 2 moves it, knob 3 picks its sequence, by number.
+    player.app.turn_select(-1);
     player.app.set_dial(1, 0.0);
-    assert_eq!(song(&player), [(0, 1), (0, 2), (1, 1)]);
-    player.app.set_dial(2, 1.0);
-    assert_eq!(song(&player), [(1, 1), (0, 2), (1, 1)]);
+    assert_eq!(song(&player), [(1, 1), (0, 2), (0, 1)]);
+    player.app.set_dial(2, 0.0);
+    assert_eq!(player.app.page().dials[2].value, "1");
+    assert_eq!(song(&player), [(0, 1), (0, 2), (0, 1)]);
+    player.app.press(Key::Undo);
+    assert_eq!(song(&player), [(1, 1), (0, 2), (0, 1)]);
     // ERASE + push takes the part out; UNDO puts it back and says what.
     player.app.press(Key::Erase);
     player.app.push_select();
-    assert_eq!(song(&player), [(0, 2), (1, 1)]);
+    assert_eq!(song(&player).len(), 2);
     player.app.press(Key::Undo);
     assert_eq!(song(&player).len(), 3);
     assert!(player.app.page().hint.starts_with("Undone: song order"));
@@ -1823,9 +1863,37 @@ fn a_new_sequence_becomes_a_variation_with_one_push() {
         "{hint}"
     );
     player.app.push_select();
+    // The push turns the new empty sequence into the copy: still two, named by number.
     assert_eq!(player.app.project.sequences.len(), 2);
-    assert_eq!(player.app.sequence().name, "Sequence 1 copy");
+    assert_eq!(player.app.sequence().name, "Sequence 2");
+    assert!(
+        player
+            .app
+            .page()
+            .hint
+            .starts_with("Sequence 2 is now a copy of Sequence 1")
+    );
     assert_eq!(player.events(), hits, "every hit is copied");
+    // SONG lists the two, and nothing that reads as a third.
+    player.app.press(Key::Open(Screen::Song));
+    let Body::List { rows, at } = player.app.page().body else {
+        panic!("SONG is a list")
+    };
+    assert_eq!(
+        rows[at].0, "Add Sequence 2 to the song",
+        "it opens on the shown one"
+    );
+    let named: Vec<_> = rows.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(
+        named[..4],
+        [
+            "Add Sequence 1 to the song",
+            "Add Sequence 2 to the song",
+            "Make a new, empty sequence",
+            "Make a copy of Sequence 2",
+        ]
+    );
+    player.app.press(Key::Open(Screen::Steps));
     // The push did not also put a step in, and one UNDO takes the whole sequence away.
     player.app.press(Key::Undo);
     assert_eq!(player.app.project.sequences.len(), 1);
@@ -1841,41 +1909,60 @@ fn a_new_sequence_becomes_a_variation_with_one_push() {
 }
 
 #[test]
-fn song_shows_its_order_at_a_glance_with_add_on_top() {
+fn song_shows_its_order_at_a_glance_and_its_rows_stay_put() {
     let mut player = Player::new("song-order");
     player.app.press(Key::Shift);
     player.app.press(Key::Seq);
     player.app.press(Key::Seq);
     player.app.press(Key::Open(Screen::Song));
-    assert_eq!(player.app.page().subject, "No parts yet");
-    // SONG opens on "Add a part", at the top: each push puts in the shown sequence.
-    let add = |player: &mut Player| {
+    assert_eq!(player.app.page().subject, "is empty");
+    let row = |player: &mut Player| {
         let Body::List { rows, at } = player.app.page().body else {
             panic!("SONG is a list")
         };
-        assert_eq!((rows[at].0.as_str(), at), ("Add a part", 0));
-        player.app.push_select();
+        rows[at].0.clone()
     };
-    add(&mut player);
-    player.app.turn_select(-50);
-    add(&mut player);
-    player.app.press(Key::Seq);
-    player.app.turn_select(-50);
-    add(&mut player);
-    player.app.press(Key::Seq);
-    player.app.turn_select(-50);
-    add(&mut player);
-    // The part SELECT is on is marked.
-    assert_eq!(player.app.page().subject, "Order 1 1 2 [1]");
-    player.app.turn_select(-50);
-    assert_eq!(player.app.page().subject, "Order 1 1 2 1");
-    // Parts and sequences are named apart.
+    // 1 1 2 1: each push adds at the end, and the add rows never move as the song grows.
+    assert_eq!(row(&mut player), "Add Sequence 1 to the song");
+    player.app.push_select();
+    player.app.push_select();
+    player.app.turn_select(1);
+    assert_eq!(row(&mut player), "Add Sequence 2 to the song");
+    player.app.push_select();
+    player.app.turn_select(-1);
+    player.app.push_select();
+    assert_eq!(player.app.page().subject, "plays 1 1 2 1");
     let Body::List { rows, .. } = player.app.page().body else {
         panic!()
     };
-    assert_eq!(rows[1].0, "Part 1: Sequence 1");
-    assert_eq!(rows[5].0, "Sequence 1");
-    assert_eq!(rows[5].1, "3x in song");
+    assert_eq!(rows[0].1, "3x in song");
+    assert_eq!(rows[2].0, "Part 1: Sequence 1");
+    assert_eq!(rows[6].0, "Make a new, empty sequence");
+    // Making one is worded as such, and SELECT goes to the row that adds it.
+    player.app.turn_select(6);
+    assert!(
+        player
+            .app
+            .page()
+            .hint
+            .starts_with("Push: Sequence 3, empty")
+    );
+    player.app.push_select();
+    assert_eq!(player.app.project.sequences.len(), 3);
+    assert_eq!(row(&mut player), "Add Sequence 3 to the song");
+    assert!(player.app.page().hint.ends_with("Push: add it to the song"));
+    player.app.push_select();
+    assert_eq!(player.app.page().subject, "plays 1 1 2 1 3");
+    // The status names the sequence once there is more than one, and NEXT SEQ lights it.
+    let page = player.app.page();
+    assert!(page.note.starts_with("SEQ 3 · "), "{}", page.note);
+    player.app.press(Key::Seq);
+    let page = player.app.page();
+    assert!(
+        page.note.starts_with("SEQ 1 · ") && page.note_lit,
+        "{}",
+        page.note
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 
@@ -1892,20 +1979,214 @@ fn a_mixer_effect_is_picked_in_place_and_the_mixer_stays() {
             .expect("the Mixer shows it")
     };
     let middle = |rect: [f32; 4]| (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
-    let cell = find(&mut player.app, Spot::StripEffects(0));
-    player.app.os_press(cell, middle(cell.rect));
-    player.app.os_release(cell);
+    let tap = |player: &mut Player, spot: Spot| {
+        let hit = find(&mut player.app, spot);
+        player.app.os_press(hit, middle(hit.rect));
+        player.app.os_release(hit);
+    };
+    // The cell opens a list of every effect, over the strips.
+    tap(&mut player, Spot::StripEffects(0));
     let view = player.app.os_view();
     assert_eq!(view.tab, Tab::Mixer);
-    assert_eq!(view.strips[0].effects, ["Filter"]);
-    assert!(view.hint.contains("Tap again"), "{}", view.hint);
-    // Another tap, the next effect; the pad still plays.
-    player.app.os_press(cell, middle(cell.rect));
-    player.app.os_release(cell);
-    assert_eq!(player.app.os_view().strips[0].effects, ["Tilt"]);
+    assert!(view.fx_picker.is_some());
+    // Reverb is picked by name, and is heard at once; the pad still plays.
+    tap(&mut player, Spot::EffectPick(7));
+    let view = player.app.os_view();
+    assert_eq!(view.strips[0].effects, ["Space"]);
+    assert!(view.hint.contains("Drag Amount"), "{}", view.hint);
     assert!(player.tap(0) > 0.01);
-    // UNDO takes back one tap at a time.
+    // More of it, from the list's Amount: the device's PAD page shows the same.
+    let amount = find(&mut player.app, Spot::EffectAmount);
+    let [x, y, w, h] = amount.rect;
+    player.app.os_press(amount, (x + w * 0.8, y + h / 2.0));
+    player.app.os_release(amount);
+    let (shown, _) = player.app.os_view().fx_picker.unwrap().amount.unwrap();
+    assert_eq!(shown.value, "80%");
+    player.app.close_os();
+    player.app.press(Key::Open(Screen::Pad));
+    player.app.turn_select(4);
+    let dials = player.app.page().dials;
+    assert_eq!((dials[2].name, dials[2].value.as_str()), ("Space", "80%"));
+    // UNDO takes back one change at a time.
+    player.app.press(Key::Back);
+    player.app.open_os();
+    player.app.os = Some(Tab::Mixer);
     player.app.press(Key::Undo);
-    assert_eq!(player.app.os_view().strips[0].effects, ["Filter"]);
+    assert_eq!(player.app.os_view().strips[0].effects, ["Space"]);
+    player.app.press(Key::Undo);
+    assert!(player.app.os_view().strips[0].effects.is_empty());
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn export_takes_the_song_once_it_has_parts_and_says_where_it_went() {
+    let mut player = Player::new("export-song");
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 120);
+    player.app.press(Key::Open(Screen::Song));
+    player.app.push_select();
+    assert_eq!(player.app.project.song.len(), 1);
+    // SONG's last row leads to BEAT, where Export is the third row.
+    player.app.turn_select(50);
+    player.app.push_select();
+    player.app.turn_select(2);
+    player.app.push_select();
+    let page = player.app.page();
+    assert_eq!(page.title, "EXPORT");
+    assert!(
+        page.hint.starts_with("Push SELECT: export"),
+        "{}",
+        page.hint
+    );
+    assert_eq!(page.dials[0].value, "Song");
+    let Body::Words { big, .. } = page.body else {
+        panic!("EXPORT says what it writes")
+    };
+    assert!(big.starts_with("The song"), "{big}");
+    player.app.push_select();
+    player.until(|player| {
+        player.run(0.01);
+        matches!(player.app.page().body, Body::Words { big, .. } if big == "Exported")
+    });
+    let Body::Words { big, small } = player.app.page().body else {
+        panic!("EXPORT says what it wrote")
+    };
+    assert_eq!(big, "Exported");
+    assert!(
+        small.starts_with("Mix.wav, in ") && small.contains("exports"),
+        "{small}"
+    );
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn a_held_lit_step_is_changed_with_the_knobs_and_a_tap_takes_it_away() {
+    let mut player = Player::new("steps-hold");
+    player.app.press(Key::Open(Screen::Steps));
+    // An empty step: the press puts the hit there, and letting go keeps it.
+    player.app.press_pad(4, 100);
+    player.app.release_pad(4);
+    assert_eq!(player.events(), [(960, 0)]);
+    // Held, a lit step stays and names its values; a knob turned while held keeps it.
+    player.app.press_pad(4, 100);
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Step 5: Strength 100, Chance 100%"),
+        "{hint}"
+    );
+    assert!(samplermpc::screen::fits_hint(&hint), "said whole: {hint}");
+    assert_eq!(player.events(), [(960, 0)], "holding never takes it away");
+    for _ in 0..10 {
+        player.app.nudge(0, -1.0);
+    }
+    player.app.release_pad(4);
+    let step = player.app.sequence().tracks[0].events[0];
+    assert!(step.velocity < 100, "softer: {}", step.velocity);
+    assert_eq!(player.events(), [(960, 0)], "turned while held: kept");
+    // A tap on a lit step, no knob turned: it goes, and UNDO brings it back.
+    player.app.press_pad(4, 100);
+    player.app.release_pad(4);
+    assert!(player.events().is_empty());
+    assert!(player.app.page().hint.contains("UNDO brings it back"));
+    player.app.press(Key::Undo);
+    assert_eq!(player.events(), [(960, 0)]);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn one_record_pass_stops_recording_and_keeps_the_beat_playing() {
+    let mut player = Player::new("record-pass");
+    player.app.press(Key::Record);
+    let (_, words) = player.app.record_progress().expect("armed");
+    assert!(words.starts_with("Waiting for your first hit"), "{words}");
+    player.tap(0);
+    let (_, words) = player.app.record_progress().expect("recording");
+    assert!(words.starts_with("Recording bar 1 of 1"), "{words}");
+    player.run(0.45);
+    player.tap(1);
+    // One pass of what is heard, however fast the clock on the wall goes: a bar of 120 BPM.
+    // Half a second of it is gone already.
+    let mut heard = 0.0;
+    while player.app.record_progress().is_some() {
+        player.run(0.05);
+        heard += 0.05;
+        assert!(heard < 1.7, "one pass, not more: {heard} s");
+    }
+    assert!(heard > 1.2, "a whole pass: {heard} s");
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Recorded 2 hits. It keeps playing. UNDO"),
+        "{hint}"
+    );
+    assert!(player.app.playing(), "the groove goes on");
+    // It plays the take back, and records nothing more.
+    player.run(2.2);
+    assert!(player.app.playing());
+    player.tap(2);
+    player.run(0.1);
+    assert_eq!(player.events().len(), 2, "{:?}", player.events());
+    player.app.press(Key::Undo);
+    assert!(player.events().is_empty());
+    player.app.press(Key::Stop);
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn erase_held_while_playing_takes_only_the_hits_that_pass() {
+    let mut player = Player::new("erase-hold");
+    player.app.press(Key::Open(Screen::Steps));
+    for step in [0, 4, 8, 12] {
+        player.app.press_pad(step, 100);
+        player.app.release_pad(step);
+    }
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press(Key::Play);
+    player.run(0.1);
+    player.app.press(Key::Erase);
+    let (_, leave) = player.app.page().banner.expect("ERASE names itself");
+    assert!(leave.starts_with("Hold a pad"), "{leave}");
+    // Held for a little over a beat: one or two kicks pass under the playhead and go.
+    player.app.press_pad(0, 100);
+    player.run(0.6);
+    player.app.release_pad(0);
+    let left = player.events().len();
+    assert!((2..4).contains(&left), "{:?}", player.events());
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Erased ") && hint.contains("UNDO"),
+        "{hint}"
+    );
+    player.app.press(Key::Undo);
+    assert_eq!(player.events().len(), 4, "one UNDO brings the hold back");
+    // Stopped, a press wipes the pad, and says so.
+    player.app.press(Key::Stop);
+    player.run(0.1);
+    let (_, leave) = player.app.page().banner.expect("still erasing");
+    assert!(leave.starts_with("Press a pad: all its hits go"), "{leave}");
+    player.app.press_pad(0, 100);
+    player.app.release_pad(0);
+    assert!(player.events().is_empty());
+    assert!(player.app.page().hint.contains("4 hits"));
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn copy_ends_on_a_page_key_and_erase_stays_until_pressed_again() {
+    let mut player = Player::new("copy-leaves");
+    player.app.press(Key::Copy);
+    assert!(player.app.page().banner.is_some());
+    player.app.press(Key::Open(Screen::Song));
+    assert!(
+        player.app.page().banner.is_none(),
+        "COPY ends with the page"
+    );
+    player.app.press(Key::Open(Screen::Mix));
+    assert!(player.app.page().banner.is_none());
+    player.app.press(Key::Erase);
+    player.app.press(Key::Open(Screen::Song));
+    let (what, _) = player.app.page().banner.expect("ERASE stays");
+    assert_eq!(what, "Erase");
+    player.app.press(Key::Erase);
+    assert!(player.app.page().banner.is_none());
     std::fs::remove_dir_all(&player.home).unwrap();
 }

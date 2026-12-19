@@ -62,12 +62,26 @@ pub fn length_at(level: f32) -> u32 {
     NOTE_LENGTHS[at - 1]
 }
 
+/// A length in sixteenths as a musician says it: "1/16", "1/8", "3/16" ... "1 bar".
+pub fn length_words(sixteenths: u32) -> String {
+    if sixteenths == 16 {
+        return "1 bar".into();
+    }
+    let mut over = 16;
+    let mut part = sixteenths.max(1);
+    while part.is_multiple_of(2) && over > 1 {
+        part /= 2;
+        over /= 2;
+    }
+    format!("{part}/{over}")
+}
+
 /// A lane value as words: strength, percent, times or sixteenths.
 pub fn lane_words(kind: usize, level: f32) -> String {
     match kind {
         1 => format!("{:.0}%", level * 100.0),
         2 => format!("{}x", (level * 8.0).round().max(1.0)),
-        3 => format!("{}/16", length_at(level)),
+        3 => length_words(length_at(level)),
         _ => format!("{:.0}", level * 127.0),
     }
 }
@@ -295,7 +309,18 @@ pub(super) fn grid_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             let sx = cells[0] + step as f32 * step_w + 1.5;
             let run = (length * step_w - 3.0).min(cells[0] + cells[2] - sx);
             let fill = mix(ui.inks.back, color, 0.4 + 0.6 * level);
-            ui.fill([sx, ry + 1.5, run, row - 3.0], radius, fill);
+            if keys.is_some() {
+                ui.fill([sx, ry + 1.5, run, row - 3.0], radius, fill);
+            } else {
+                // A pad's hit keeps its cell; how long it rings on is a bar through the cells after.
+                let from = sx + step_w - 4.5;
+                let thin = (row * 0.24).max(3.0);
+                ui.fill(
+                    [from, ry + (row - thin) / 2.0, sx + run - from, thin],
+                    thin / 2.0,
+                    fill,
+                );
+            }
         }
     }
     // A line at the start of every bar.
@@ -578,8 +603,10 @@ fn velocity_lane(ui: &mut Ui, view: &View, lane: [f32; 4], [x, names]: [f32; 2])
             knob,
             color,
         );
-        if over {
-            let words = lane_words(grid.lane_kind, *level);
+        // A length always shows where there is room, so a tap that steps it is read at once.
+        let words = lane_words(grid.lane_kind, *level);
+        let length_room = grid.lane_kind == 3 && measure(&TEXT, &words, 11.5) < step_w - 2.0;
+        if over || length_room {
             ui.text(&words, cx, head - knob - 4.0, 12.0, ui.inks.ink, 0.5, 60.0);
         }
     }

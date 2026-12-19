@@ -7,18 +7,15 @@ use super::pages::{PAD_PAGES, choice, dial, percent, share_of};
 use super::{App, PADS_PER_BANK, PPQ, Screen};
 use crate::project::model::{ECHO_TIMES, Length};
 use crate::screen::Dial;
-use crate::screen::os::{GridTool, NOTE_LENGTHS as LENGTHS};
+use crate::screen::os::{GridTool, NOTE_LENGTHS as LENGTHS, length_words};
 
 /// The rows of the CHOP page, and what a push does on each.
 pub(super) const CHOP_ROWS: [(&str, &str); 4] = [
-    (
-        "Chop",
-        "Pads play the parts. Push SELECT, then the pad for part 1. SHIFT + pad: chop another",
-    ),
+    ("Chop", "Push SELECT, then a pad: part 1 goes there"),
     ("Trim", "Push SELECT to hear it"),
     (
         "New sound",
-        "Push SELECT to save it as it sounds, then press a pad for it",
+        "Push SELECT to keep it as it sounds, then pick a pad",
     ),
     ("Cut", "Push SELECT to cut here, or to take the cut away"),
 ];
@@ -36,9 +33,9 @@ pub(super) const NOTES_ROWS: [(&str, &str); 2] = [
 /// The PAD page's last row, after the six the touch screen also shows as cards.
 pub(super) const FEEL: (&str, &str) = ("Feel", "Start, Dynamics, Hits");
 
-/// The touch screen's Notes and Timing cards, after the pad's own.
-const NOTES_CARD: usize = PAD_PAGES.len();
-const TIMING_CARD: usize = PAD_PAGES.len() + 1;
+/// The touch screen's Notes and Timing cards, after the pad's own and its Pitch card.
+const NOTES_CARD: usize = PAD_PAGES.len() + 1;
+const TIMING_CARD: usize = PAD_PAGES.len() + 2;
 /// How far the Fine knob moves a cut either side, as a share of the whole sound.
 const FINE: f32 = 0.04;
 
@@ -58,6 +55,12 @@ const PLAY_KNOBS: Mapped = [
 const FEEL_KNOBS: Mapped = [("Start", 0, 3), ("Dynamics", 1, 3), ("Hits", 5, 3)];
 const REPEAT_KNOBS: [(&str, usize, usize); 2] =
     [("Rate", TIMING_CARD, 0), ("Let go", TIMING_CARD, 1)];
+
+/// A touch-screen value in a knob's room: triplets as "1/16T"; the Arpeggio's wait for
+/// REPEAT is said on the NOTES hint instead.
+fn knob_words(value: &str) -> String {
+    value.replace(" triplet", "T").replace(" (on REPEAT)", "")
+}
 
 /// A way of chopping as the Parts knob names it.
 fn way_name(way: usize) -> String {
@@ -150,7 +153,7 @@ impl App {
             .map(|(name, card, index)| {
                 match cards.get(*card).and_then(|card| card.controls.get(*index)) {
                     Some(control) if control.live => {
-                        dial(name, control.value.clone(), f64::from(control.share))
+                        dial(name, knob_words(&control.value), f64::from(control.share))
                     }
                     _ => dial(name, "-", 0.0),
                 }
@@ -161,6 +164,14 @@ impl App {
     fn three(&self, knobs: &Mapped) -> [Dial; 3] {
         let mut dials = self.mapped(knobs).into_iter();
         [(); 3].map(|_| dials.next().unwrap_or_else(|| dial("", "", 0.0)))
+    }
+
+    /// An arpeggio is chosen, but it only plays while REPEAT is on.
+    pub(super) fn arp_waits(&self) -> bool {
+        self.os_cards()
+            .get(NOTES_CARD)
+            .and_then(|card| card.controls.get(3))
+            .is_some_and(|control| control.value.ends_with("(on REPEAT)"))
     }
 
     pub(super) fn notes_dials(&self) -> [Dial; 3] {
@@ -631,7 +642,7 @@ impl App {
             ),
             dial(
                 "Length",
-                format!("{sixteenths}/16"),
+                length_words(sixteenths),
                 share_of(at, LENGTHS.len()),
             ),
             dial(

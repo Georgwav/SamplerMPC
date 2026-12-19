@@ -608,6 +608,7 @@ impl Engine {
         while let Some((clip, _)) = self.touches.pop() {
             self.discard(Trash::Clip(clip));
         }
+        self.limiter.clear();
         self.status.voices.store(0, Relaxed);
     }
 
@@ -1228,7 +1229,8 @@ impl Voice {
         let clip = self.frames();
         let at = self.position as usize;
         let between = self.position.fract();
-        if between as f32 == 0.0 {
+        // On a frame, or as good as: the frame itself, which also keeps a whole note cheap.
+        if between < 1e-6 {
             return clip[at];
         }
         let place = between * PHASES as f64;
@@ -1257,12 +1259,14 @@ impl Voice {
         };
         // Four sums side by side, so the processor can add them at once.
         let mut sums = [[0.0f32; 4]; 2];
-        for (group, frames) in near.chunks_exact(4).enumerate() {
-            for lane in 0..4 {
-                let tap = group * 4 + lane;
-                let weight = low[tap] + (high[tap] - low[tap]) * blend;
-                sums[0][lane] += frames[lane][0] * weight;
-                sums[1][lane] += frames[lane][1] * weight;
+        let (groups, _) = near.as_chunks::<4>();
+        let (lows, _) = low.as_chunks::<4>();
+        let (highs, _) = high.as_chunks::<4>();
+        for ((frames, low), high) in groups.iter().zip(lows).zip(highs) {
+            for (lane, frame) in frames.iter().enumerate() {
+                let weight = low[lane] + (high[lane] - low[lane]) * blend;
+                sums[0][lane] += frame[0] * weight;
+                sums[1][lane] += frame[1] * weight;
             }
         }
         sums.map(|sum| (sum[0] + sum[1]) + (sum[2] + sum[3]))

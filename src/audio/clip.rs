@@ -6,7 +6,7 @@ use signalsmith_stretch::Stretch as Stretcher;
 
 use super::effects;
 use super::engine::{Clip, Frame, HIGHER};
-use crate::project::model::{Effect, Layer, Stretch};
+use crate::project::model::{CUT_FADE, Effect, Layer, Stretch, WHOLE_FADE};
 
 /// Where a sound's loudest point is put: low enough that a kick, a bass and a loop played
 /// together still fit under full level.
@@ -50,14 +50,32 @@ pub fn render_once(
     if layer.reverse {
         audio.reverse();
     }
+    let fade_in = fade_in(&audio, layer);
     let semitones = f64::from(layer.semitones) + f64::from(layer.cents) / 100.0;
     let turn = f64::from(source) / f64::from(rate);
     let audio = match layer.stretch {
         Stretch::Vinyl => resample(&audio, turn * layer.speed * (semitones / 12.0).exp2()),
         Stretch::Warp => warp(resample(&audio, turn), rate, layer.speed, semitones),
     };
-    let fade_in = layer.fade_in_heard(sound.len() as u64);
     finish(audio, layer, fade_in, inserts, rate)
+}
+
+/// How long the layer fades in, in seconds. One never given a fade of its own gets a longer
+/// one the louder it starts: a drum that begins at rest keeps all of its attack, and a
+/// sound that begins in the middle of a wave, as a cut or a tightly trimmed bass note
+/// does, does not tick.
+fn fade_in(audio: &[Frame], layer: &Layer) -> f32 {
+    if layer.fade_in.to_bits() != WHOLE_FADE.to_bits() {
+        return layer.fade_in;
+    }
+    let loud = |frame: &Frame| frame[0].abs().max(frame[1].abs());
+    let peak = audio.iter().map(loud).fold(0.0f32, f32::max);
+    let first = audio.first().map_or(0.0, loud);
+    if peak <= 0.0 {
+        return WHOLE_FADE;
+    }
+    let share = ((first / peak - 0.1) / 0.9).clamp(0.0, 1.0);
+    WHOLE_FADE + (CUT_FADE - WHOLE_FADE) * share
 }
 
 /// Longest sound, in seconds, that gets softer copies for playing higher: melodic
@@ -346,7 +364,7 @@ mod tests {
         (audio.iter().map(|f| f[0] * f[0]).sum::<f32>() / audio.len().max(1) as f32).sqrt()
     }
 
-    /// A drum that starts at once: a click of noise dying away over a low thump.
+    /// A drum that starts from rest: a click of noise dying away over a low thump.
     fn drum() -> Vec<Frame> {
         let mut seed = 7u32;
         (0..12_000)
@@ -355,7 +373,8 @@ mod tests {
                 let noise = (seed >> 8) as f32 / 8_388_608.0 - 1.0;
                 let time = frame as f32 / 48_000.0;
                 let thump = (time * 60.0 * 2.0 * PI as f32).sin() * (-time * 12.0).exp();
-                [0.6 * thump + 0.4 * noise * (-time * 400.0).exp(); 2]
+                let click = (-time * 400.0).exp() * (1.0 - (-time * 20_000.0).exp());
+                [0.6 * thump + 0.4 * noise * click; 2]
             })
             .collect()
     }

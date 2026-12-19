@@ -275,10 +275,29 @@ impl Limiter {
         self.line.len() - 1
     }
 
+    /// Forgets what was on its way out, so nothing old plays when sound comes back.
+    pub fn clear(&mut self) {
+        self.line.fill([0.0; 2]);
+        self.levels.fill(WHOLE);
+        self.sum = self.levels.len() as u64 * u64::from(WHOLE);
+        self.lowest = Lowest {
+            first: 0,
+            count: 0,
+            now: 0,
+            queue: std::mem::take(&mut self.lowest.queue),
+        };
+        self.level = 1.0;
+        self.wait = 0;
+    }
+
     pub fn process(&mut self, audio: &mut [Frame]) {
         let span = self.line.len();
         let full = (span as u64 * u64::from(WHOLE)) as f64;
         for frame in audio {
+            // A frame that is no number at all plays as silence, so it never gets out.
+            if !(frame[0].is_finite() && frame[1].is_finite()) {
+                *frame = [0.0; 2];
+            }
             let peak = frame[0].abs().max(frame[1].abs());
             let needed = if peak > CEILING { CEILING / peak } else { 1.0 };
             // Never above what any frame still on its way out needs.
@@ -291,7 +310,7 @@ impl Limiter {
             } else {
                 let risen = self.level + (1.0 - self.level) * self.let_go;
                 // Lets go all the way, so a quiet mix passes untouched.
-                self.level = if risen > 0.9999 { 1.0 } else { risen }.min(lowest);
+                self.level = if risen > 0.999 { 1.0 } else { risen }.min(lowest);
             }
             // The average of the levels since the frame going out came in: it slides to
             // each new level and is there, at the latest, as the frame that needs it leaves.
@@ -585,28 +604,60 @@ mod tests {
 
     #[test]
     fn a_mix_under_the_ceiling_comes_out_of_the_limiter_exactly_as_it_went_in() {
+        assert_eq!(
+            Limiter::new(48_000.0).latency(),
+            72,
+            "a millisecond and a half"
+        );
+        for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut limiter = Limiter::new(rate);
+            let late = limiter.latency();
+            let quiet: Vec<Frame> = noise(20_000)
+                .iter()
+                .map(|f| f.map(|x| x * CEILING))
+                .collect();
+            let mut out = quiet.clone();
+            out.chunks_mut(100).for_each(|part| limiter.process(part));
+            assert!(out[..late].iter().all(|frame| *frame == [0.0; 2]));
+            assert!(out[late..] == quiet[..quiet.len() - late]);
+            // And again once a loud moment is over.
+            limiter.process(
+                &mut noise(5000)
+                    .iter()
+                    .map(|f| f.map(|x| x * 6.0))
+                    .collect::<Vec<_>>(),
+            );
+            limiter.process(&mut vec![[0.0; 2]; rate as usize]);
+            let mut out = quiet.clone();
+            limiter.process(&mut out);
+            assert!(out[late..] == quiet[..quiet.len() - late], "{rate} Hz");
+        }
+    }
+
+    #[test]
+    fn a_frame_that_is_no_number_comes_out_of_the_limiter_as_silence() {
         let mut limiter = Limiter::new(48_000.0);
         let late = limiter.latency();
-        assert_eq!(late, 72, "a millisecond and a half");
-        let quiet: Vec<Frame> = noise(20_000)
-            .iter()
-            .map(|f| f.map(|x| x * CEILING))
-            .collect();
-        let mut out = quiet.clone();
-        out.chunks_mut(100).for_each(|part| limiter.process(part));
-        assert!(out[..late].iter().all(|frame| *frame == [0.0; 2]));
-        assert!(out[late..] == quiet[..quiet.len() - late]);
-        // And again once a loud moment is over.
-        limiter.process(
-            &mut noise(5000)
-                .iter()
-                .map(|f| f.map(|x| x * 6.0))
-                .collect::<Vec<_>>(),
-        );
-        limiter.process(&mut vec![[0.0; 2]; 48_000]);
-        let mut out = quiet.clone();
-        limiter.process(&mut out);
-        assert!(out[late..] == quiet[..quiet.len() - late]);
+        let mut audio = vec![[0.25; 2]; 4000];
+        audio[1000] = [f32::INFINITY, 0.25];
+        audio[2000] = [0.25, f32::NAN];
+        limiter.process(&mut audio);
+        assert!(audio.iter().flatten().all(|x| x.is_finite()));
+        assert!(audio[1000 + late] == [0.0; 2] && audio[2000 + late] == [0.0; 2]);
+        // And everything around it plays on as it was.
+        assert!(audio[1001 + late] == [0.25; 2] && audio[3999] == [0.25; 2]);
+    }
+
+    #[test]
+    fn a_cleared_limiter_plays_nothing_old() {
+        let mut limiter = Limiter::new(48_000.0);
+        limiter.process(&mut vec![[3.0; 2]; 500]);
+        limiter.clear();
+        let mut after = vec![[0.5; 2]; 500];
+        limiter.process(&mut after);
+        let late = limiter.latency();
+        assert!(after[..late].iter().all(|frame| *frame == [0.0; 2]));
+        assert!(after[late..].iter().all(|frame| *frame == [0.5; 2]));
     }
 
     #[test]

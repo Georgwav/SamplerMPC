@@ -1204,17 +1204,49 @@ enum Role {
     Other,
 }
 
+/// The words of a name, in small letters: "808_Hat03" holds "808", "hat" and "03".
+fn words(name: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut last = None;
+    for letter in name.to_lowercase().chars() {
+        let kind = match letter {
+            _ if letter.is_alphabetic() => Some(true),
+            _ if letter.is_numeric() => Some(false),
+            _ => None,
+        };
+        match (kind, words.last_mut()) {
+            (Some(_), Some(word)) if kind == last => word.push(letter),
+            (Some(_), _) => words.push(letter.to_string()),
+            (None, _) => {}
+        }
+        last = kind;
+    }
+    words
+}
+
+/// What a name says a sound is. Short words count only standing alone, so "That" is no
+/// hat and "Bride" no ride; and what a drum is wins over the machine it came from, so
+/// an "808 Hat" is a hat.
 fn role(name: &str) -> Role {
-    let name = name.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
-    if has(&["kick", "808", "bass"]) {
-        Role::Low
-    } else if has(&["snare", "clap", "rim", "snap"]) {
-        Role::Snare
-    } else if has(&["cymbal", "crash", "ride"]) || (has(&["hat", "hh"]) && has(&["open"])) {
+    let words = words(name);
+    let is = |whole: &[&str]| words.iter().any(|word| whole.contains(&word.as_str()));
+    let starts = |starts: &[&str]| {
+        let mut all = words.iter();
+        all.any(|word| starts.iter().any(|start| word.starts_with(start)))
+    };
+    let open = is(&["open", "op", "oh"]) || starts(&["openhat"]);
+    let hat = is(&["hat", "hats", "hh", "ch", "oh"])
+        || starts(&["hihat", "openhat", "closedhat", "shaker", "tamb"]);
+    if starts(&["cymb", "crash", "splash"]) || is(&["ride", "rides", "china"]) || (hat && open) {
         Role::Cymbal
-    } else if has(&["hat", "hh", "shaker", "tamb"]) {
+    } else if hat {
         Role::Hat
+    } else if starts(&["snare", "clap", "snap", "rimshot"])
+        || is(&["rim", "rims", "sd", "snr", "clp", "cp"])
+    {
+        Role::Snare
+    } else if starts(&["kick", "bass"]) || is(&["808", "bd", "kik", "kck", "sub"]) {
+        Role::Low
     } else {
         Role::Other
     }
@@ -1233,14 +1265,15 @@ fn start_gain(sound: &Sound) -> f32 {
         Role::Low => !looped && seconds <= LONG_NOTE,
         _ => !looped && seconds <= PHRASE && sound.origin != Origin::Song,
     };
-    match role {
-        _ if !one_hit => 0.56,
+    let gain: f32 = match role {
         Role::Low => 1.0,
         Role::Snare => 0.8,
         Role::Hat => 0.4,
         Role::Cymbal => 0.45,
         Role::Other => 0.7,
-    }
+    };
+    // A loop or a long sound sits behind the drums; a long cymbal is no louder for being long.
+    if one_hit { gain } else { gain.min(0.56) }
 }
 
 /// A brought-in sound's pad colour, from what its name says it is, as the kit is coloured:
@@ -1358,6 +1391,38 @@ mod tests {
             );
         }
         assert!((-4.0..=-2.0).contains(&db(gain("Vocal Hey", 0.6))));
+    }
+
+    /// A name is read word by word: the drum wins over the machine it came from, short
+    /// words only count standing alone, and a long cymbal is no louder than a short one.
+    #[test]
+    fn names_are_read_word_by_word() {
+        let gain = |name: &str, seconds: f64| {
+            super::new_pad(SoundId(1), &sound(name, seconds, Origin::File)).layers[0].gain
+        };
+        for hat in ["808 Hat", "TR808_HH_03", "CH 3", "Hi-Hat closed", "HiHat12"] {
+            assert_eq!(gain(hat, 0.1), 0.4, "{hat}");
+        }
+        for open in ["OH_01", "HiHat_Op", "Open hat", "Crash", "Ride 2", "Cymbal"] {
+            assert_eq!(gain(open, 0.5), 0.45, "{open}");
+        }
+        assert_eq!(gain("Crash long", 2.6), 0.45);
+        for low in ["BD 1", "808", "Kick_hard", "Sub", "Bass C2"] {
+            assert_eq!(gain(low, 0.5), 1.0, "{low}");
+        }
+        for backbeat in ["808 Snare", "SD-2", "Clap 808", "Rim"] {
+            assert_eq!(gain(backbeat, 0.3), 0.8, "{backbeat}");
+        }
+        for other in [
+            "That vocal",
+            "Chat",
+            "Bride",
+            "Trim",
+            "Primo chop",
+            "Hhh breath",
+        ] {
+            assert_eq!(gain(other, 0.6), 0.7, "{other}");
+        }
     }
 
     /// Parts of a split song keep the balance they had in the song.

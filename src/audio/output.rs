@@ -162,7 +162,9 @@ fn fill(
         let stamp = info.timestamp();
         let wait = stamp.playback.saturating_duration_since(stamp.callback);
         let frames = wait.as_secs_f64() * f64::from(engine.rate());
-        engine.status().latency.store(frames as u32, Relaxed);
+        // What is heard is late by the way to the speakers and by what the limiter hears ahead.
+        let late = frames as u32 + engine.latency() as u32;
+        engine.status().latency.store(late, Relaxed);
         let room = block.len() * channels;
         for part in output.chunks_mut(room) {
             let frames = &mut block[..part.len() / channels];

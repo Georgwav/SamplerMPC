@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::audio::clip;
 use crate::audio::engine::{Clip, Command, Frame, Hit, Kit, Pattern, engine};
-use crate::audio::master::Master;
+use crate::audio::master::{CEILING, Master};
 use crate::media::analyse;
 use crate::media::files::{self, Audio, Depth};
 use crate::project::import;
@@ -371,8 +371,9 @@ fn keep(
     })
 }
 
-/// Where the loudest moment of an exported mix sits: 1 dB under full level.
-const TOP: f32 = 0.891;
+/// Where the loudest moment of an exported mix sits: 1 dB under full level, where the
+/// limiter holds a loud one anyway.
+const TOP: f32 = CEILING;
 /// The most a quiet mix is turned up, 12 dB, so a near-silent one is not blown up into hiss.
 const MOST_LIFT: f32 = 3.981;
 

@@ -189,6 +189,70 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
   return result;
 }
 
+/// Loose grit and lint: in some cells of a grid round the device, one small speck. Returns how
+/// much of this point it covers, and whether it is pale lint (1) or dark grit (0).
+fn specks(p: vec3f, footprint: f32) -> vec2f {
+  let cell = floor(p / SPECK_CELL);
+  let seed = hash3(cell + 31.0);
+  if (seed.x > SPECK_SHARE) { return vec2f(0.0); }
+  let size = SPECK_SIZE * (0.25 + 0.75 * seed.y * seed.y);
+  let centre = (cell + 0.2 + 0.6 * hash3(cell + 77.0)) * SPECK_CELL;
+  let away = length(p - centre);
+  // Smaller than a pixel, a speck fades rather than flickers.
+  let cover = (1.0 - smoothstep(size * 0.5, size + footprint, away)) * min(1.0, size / footprint);
+  // Some grit sits proud and dark, most is a faint grey fleck.
+  return vec2f(cover * (0.3 + 0.55 * fract(seed.y * 13.0)), step(0.6, seed.z));
+}
+
+/// Oily fingerprints on the device's top, seen from above: how much of one lies on this point,
+/// ridges and all, where the finger pressed hard enough to leave them.
+fn prints(p: vec2f, footprint: f32) -> f32 {
+  let cell = floor(p / PRINT_CELL);
+  let seed = hash3(vec3f(cell, 5.0));
+  if (seed.x > PRINT_SHARE) { return 0.0; }
+  let centre = (cell + 0.3 + 0.4 * hash3(vec3f(cell, 9.0)).xy) * PRINT_CELL;
+  let angle = seed.y * 2.0 * PI;
+  let along = vec2f(cos(angle), sin(angle));
+  let offset = p - centre;
+  // A finger's pad: an oval about 13 by 17 mm.
+  let q = vec2f(dot(offset, along), dot(offset, vec2f(-along.y, along.x))) / vec2f(0.0065, 0.0085);
+  let r = length(q);
+  let shape = 1.0 - smoothstep(0.55, 1.0, r);
+  if (shape <= 0.0) { return 0.0; }
+  // Loops round a core a little off the middle, bent unevenly; they blur to an even film
+  // before they get finer than a pixel.
+  let bent = length(q - vec2f(0.0, 0.2)) + (noise(q * 2.5 + seed.z * 40.0) - 0.5) * 0.35;
+  let ridges = 0.5 + 0.5 * sin(bent * 0.0075 / PRINT_RIDGE * 2.0 * PI);
+  let sharp = clamp(PRINT_RIDGE / (footprint * 3.0), 0.0, 1.0);
+  let pressed = smoothstep(0.2, 0.65, noise(q * 1.2 + seed.z * 17.0));
+  return shape * mix(0.55, ridges, sharp) * (0.35 + 0.65 * pressed) * (0.5 + 0.5 * seed.z);
+}
+
+/// Fine hairline scratches, seen from above: straight, tapering at both ends, a few to each
+/// cell of a grid; how strongly one crosses this point.
+fn scratches(p: vec2f, footprint: f32) -> f32 {
+  let cell = floor(p / SCRATCH_CELL);
+  var most = 0.0;
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let c = cell + vec2f(f32(x), f32(y));
+      let seed = hash3(vec3f(c, 13.0));
+      if (seed.x > SCRATCH_SHARE) { continue; }
+      let middle = (c + hash3(vec3f(c, 17.0)).xy) * SCRATCH_CELL;
+      // Most scratches run one way, as the device slides in and out of a bag.
+      let angle = (seed.y - 0.5) * select(1.2, PI, fract(seed.z * 11.0) > 0.5);
+      let dir = vec2f(cos(angle), sin(angle));
+      let reach = SCRATCH_CELL * (0.2 + 0.7 * seed.z);
+      let at = clamp(dot(p - middle, dir), -reach, reach);
+      let away = length(p - middle - dir * at);
+      let width = SCRATCH_WIDTH * (1.0 - pow(at / reach, 2.0)) * (0.5 + seed.z);
+      let line = (1.0 - smoothstep(0.0, max(width, footprint), away)) * min(1.0, width * 2.0 / footprint);
+      most = max(most, line * (0.35 + 0.65 * fract(seed.z * 7.0)));
+    }
+  }
+  return most;
+}
+
 @fragment fn device_fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let part = parts[in.ids >> 8u];
   let material = materials[in.ids & 255u];
@@ -213,10 +277,17 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
     let smear = smoothstep(0.52, 0.78, fbm(in.uv * vec2f(9.0, 5.0) + 3.7)) * mix(0.45, 1.0, in.uv.y) * SMUDGE;
     let mirror = studio(in.world, reflect(-view, normal), mix(0.004, SMUDGE_BLUR, smear)) * fresnel * SCREEN_GLASS
       + studio(in.world, normal, 0.8) * smear * SMUDGE_HAZE;
-    let panel = screen.rgb * 1.15 * (1.0 - fresnel);
+    // Dust and fine scratches on the glass catch the room's light even where it doesn't mirror.
+    let on_device = (scene.device * vec4f(in.world, 1.0)).xyz;
+    let size = max(length(fwidth(in.world)), 1e-7);
+    let dust = specks(on_device, size).x * GLASS_DUST;
+    let scratch = scratches(on_device.xz * 1.37 + 0.11, size) * GLASS_SCRATCH;
+    let haze = mirror + studio(in.world, normal, 0.8) * (dust * 0.35 + scratch * 0.12)
+      + studio(in.world, reflect(-view, normal), 0.05) * scratch * 0.25;
+    let panel = screen.rgb * 1.15 * (1.0 - fresnel) * (1.0 - dust * 0.5);
     // Lit pixels shine through the glass a little, as a backlit panel does.
     let lit = max(panel.r, max(panel.g, panel.b));
-    let light = panel + mirror;
+    let light = panel + haze;
     return vec4f(light, clamp(lit * SCREEN_GLOW / max(max(light.r, max(light.g, light.b)), 1e-4), 0.0, 1.0));
   }
   if (material.kind == 2.0) {
@@ -263,7 +334,79 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
         * (0.7 + 0.6 * noise3(in.local / 0.004).y);
       rough = clamp(rough - worn * WEAR_POLISH, 0.05, 1.0);
       color *= 1.0 - worn * WEAR_DARKEN;
+    } else {
+      // Keys and knobs: the spot the finger lands on is polished and a little grubby.
+      let worn = exp(-pow(length(in.local.xz - part.finish.zw) / KEY_RADIUS, 2.0))
+        * (0.6 + 0.8 * noise3(in.local / 0.003).z);
+      rough = clamp(rough - worn * KEY_POLISH, 0.05, 1.0);
+      color *= 1.0 - worn * KEY_DARKEN;
     }
+    // No two caps aged alike: each has yellowed and greyed a little in its own way.
+    let batch = hash3(vec3f(f32(in.ids >> 8u), 3.0, 7.0));
+    color *= (1.0 + (batch.y - 0.5) * 0.04 * AGE) * (1.0 - AGE * batch.x * vec3f(0.0, 0.03, 0.09));
+    rough = clamp(rough + (batch.z - 0.5) * 0.08 * AGE, 0.05, 1.0);
+  }
+  if (finish != LENS && material.kind != 2.0) {
+    // A device that has been played. All of it in the device's own frame, so it travels with it.
+    let on_device = (scene.device * vec4f(in.world, 1.0)).xyz;
+    let up = (scene.device * vec4f(normal, 0.0)).y;
+    let anodised = metal > 0.5 && material.grain > 0.0;
+    let bright = dot(color, vec3f(0.3, 0.6, 0.1));
+    // Rubbed edges: where the surface turns sharply the anodising has worn to bare metal.
+    if (anodised) {
+      let bend = length(fwidth(normalize(in.normal))) / footprint;
+      // Only along the crest, half way round the bend, where things actually rub it.
+      let crest = exp(-pow((abs(up) - 0.7) / 0.18, 2.0));
+      let edge = smoothstep(150.0, 600.0, bend) * crest * smoothstep(0.35, 0.65, noise3(on_device / 0.004).y);
+      color = mix(color, EDGE_COLOR, edge * EDGE_WEAR);
+      rough = mix(rough, 0.22, edge * EDGE_WEAR);
+    }
+    // Marks lie flat on whichever face they are on: the top, or a wall seen from the side.
+    let turned = (scene.device * vec4f(normal, 0.0)).xyz;
+    let wall = select(on_device.zy, on_device.xy, abs(turned.z) > abs(turned.x));
+    let face = select(wall + 0.37, on_device.xz, up > 0.6);
+    // Hairline scratches catch the light in the aluminium; on the caps they are faint scuffs.
+    if ((anodised && abs(up) < 0.4 || up > 0.6) && (anodised || finish == MOULDED)) {
+      // The walls only get short, faint scuffs from the bag and the desk.
+      let on_top = up > 0.6;
+      let scratch = scratches(face * select(2.5, 1.0, on_top), footprint * select(2.5, 1.0, on_top))
+        * SCRATCH * select(0.35, 1.0, anodised) * select(0.45, 1.0, on_top);
+      color = mix(color, select(color * 0.92, EDGE_COLOR, anodised), scratch);
+      rough = mix(rough, select(0.75, 0.12, anodised), scratch);
+    }
+    // Fingerprints: skin oil makes the satin aluminium and the caps glossier and darker.
+    if ((anodised && abs(up) < 0.4 || up > 0.6) && (anodised || finish == MOULDED || finish == SILICONE)) {
+      let print = prints(face, footprint) * PRINT;
+      rough = mix(rough, rough * 0.45, print);
+      color *= 1.0 - print * 0.14;
+    }
+    // The tops of the caps are grubby in faint patches where hands rest and slide.
+    if (up > 0.6 && (finish == MOULDED || finish == SILICONE)) {
+      let grubby = smoothstep(0.45, 0.95, noise3(on_device / 0.007).y) * GRIME * 0.09;
+      color = mix(color, GRIME_COLOR, grubby);
+    }
+    // Grease and dirt packed round the foot of each cap and down in the wells.
+    let shut = 1.0 - in.open;
+    let grime = GRIME * smoothstep(0.02, 0.4, shut) * (0.4 + 0.9 * noise3(on_device / 0.0025).x);
+    color = mix(color, GRIME_COLOR * select(1.0, 0.35, bright < 0.1), clamp(grime, 0.0, 1.0) * 0.55);
+    rough = mix(rough, 0.8, grime * 0.5);
+    // Fine dust in drifts: most on what faces up, plain to see on dark surfaces.
+    let drift = smoothstep(0.35, 0.85, noise3(on_device / DUST_SIZE).x) * (0.6 + 0.4 * noise3(on_device / 0.0015).z);
+    let dust = DUST * drift * (0.25 + 0.75 * max(up, 0.0)) * (1.0 - 0.75 * smoothstep(0.1, 0.6, bright));
+    // On the aluminium it only dulls the sheen a little; big blotches would read as stains.
+    let settled = dust * select(1.0, 0.3, anodised);
+    color = mix(color, DUST_COLOR, settled * mix(0.75, 0.4, smoothstep(0.05, 0.3, bright)));
+    rough = mix(rough, 0.9, settled * 0.6);
+    metal *= 1.0 - settled * 0.4;
+    // Grit and lint; silicone pads gather twice as much.
+    var speck = specks(on_device, footprint);
+    if (finish == SILICONE) {
+      let more = specks(on_device + SPECK_CELL * 0.5, footprint);
+      if (more.x > speck.x) { speck = more; }
+    }
+    color = mix(color, select(GRIME_COLOR * 0.25, DUST_COLOR * 1.4, speck.y > 0.5), speck.x);
+    rough = mix(rough, 0.9, speck.x);
+    metal *= 1.0 - speck.x;
   }
   var light = shade(in.world, normal, color, metal, rough, coat, in.open, through, in.clip.xy);
   if (finish == SILICONE && metal < 0.5) {

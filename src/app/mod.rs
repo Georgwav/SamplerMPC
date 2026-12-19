@@ -73,6 +73,8 @@ const STEPWISE: &[&str] = &[
     "track mute",
     "tracks",
 ];
+/// What RECORD does to a sequence that has hits, said before anything is lost.
+const REPLACE_WARNING: &str = "Pads you play replace their old hits. OVERDUB keeps them";
 const MESSAGE: Duration = Duration::from_secs(4);
 /// How long the sequence's number stays lit after NEXT SEQ.
 const FLASH: Duration = Duration::from_millis(900);
@@ -491,6 +493,8 @@ pub struct App {
     sounding: HashMap<u8, (u32, u64)>,
     /// Pads played over in this recording pass; their older hits are gone.
     replaced: std::collections::HashSet<u8>,
+    /// Old hits this pass took away, by pad, in the order the pads were played.
+    lost: Vec<(u8, usize)>,
     taps: Vec<Instant>,
     message: Option<(String, Instant)>,
     played: Option<(usize, Instant)>,
@@ -513,9 +517,15 @@ pub struct App {
     lit: HashMap<usize, (Instant, f32)>,
     /// What a drag on the full-window screen started from, and whether it adds hits or takes them away.
     os_from: f64,
+    /// The touch screen's tempo minus or plus, held: which way, since when, steps made.
+    tempo_held: Option<(i32, Instant, u32)>,
     os_paint: Option<bool>,
     /// A note of the piano roll being drawn longer: where it starts and its pitch.
     os_stretch: Option<(u32, i8)>,
+    /// A Mixer pan or To echo held: its value and where the pointer was when it went down,
+    /// and the last tap on one, to find a second tap that puts it back.
+    os_grab: Option<(f32, f32)>,
+    os_tapped: Option<(crate::screen::os::Spot, Instant)>,
     /// What the lane under the grid shows and sets: how hard, chance or repeats.
     os_lane: usize,
     /// The Mixer's effect picker, open over the strips: for which pad, and the effect whose
@@ -692,6 +702,7 @@ impl App {
             held: HashMap::new(),
             sounding: HashMap::new(),
             replaced: std::collections::HashSet::new(),
+            lost: Vec::new(),
             taps: Vec::new(),
             message: message.map(|message| (message, Instant::now())),
             played: None,
@@ -705,8 +716,11 @@ impl App {
             grid_from: 0,
             lit: HashMap::new(),
             os_from: 0.0,
+            tempo_held: None,
             os_paint: None,
             os_stretch: None,
+            os_grab: None,
+            os_tapped: None,
             os_lane: 0,
             fx_pick: None,
             song_at: 0,
@@ -835,6 +849,7 @@ impl App {
         let pass = self.record_pass.map(|(_, end)| end);
         let popup = self.popup.map(|(_, since)| since + pages::POPUP);
         let flash = self.sequence_flash.map(|since| since + FLASH);
+        let held = self.next_tempo_step();
         self.unsaved
             .map(|since| since + SAVE_AFTER)
             .into_iter()
@@ -842,6 +857,7 @@ impl App {
             .chain(popup)
             .chain(flash)
             .chain(pass)
+            .chain(held)
             .min()
     }
 
@@ -1283,6 +1299,7 @@ impl App {
             self.swing_focus = false;
         }
         self.follow_midi();
+        self.follow_tempo_hold();
         while let Some(done) = self.worker.next() {
             match done {
                 Done::Clip(key, clip) => {
@@ -1430,13 +1447,18 @@ impl App {
                 }
                 let track = &mut self.project.sequences[self.selection.sequence].tracks
                     [self.selection.track];
+                let before = track.events.len();
+                if fresh_pad {
+                    track.events.retain(|old| old.pad != pad);
+                }
+                let lost = before - track.events.len();
                 track.events.retain(|old| {
-                    if fresh_pad && old.pad == pad {
-                        return false;
-                    }
                     (old.tick, old.pad, old.tune) != (event.tick, event.pad, event.tune)
                 });
                 track.events.push(event);
+                if lost > 0 {
+                    self.lost.push((pad, lost));
+                }
                 self.pass_hits += 1;
                 true
             }
@@ -2708,13 +2730,16 @@ impl App {
         };
         self.record_pass = None;
         match self.recording {
-            Recording::On => self.start_pass(),
+            Recording::On => {
+                self.start_pass();
+                if self.replacing_hits() {
+                    self.say(REPLACE_WARNING);
+                }
+            }
             // Count-in on (TEMPO page): one bar of clicks, then it records.
             Recording::Armed if self.count_first => return self.count_in(),
             // Before anything is lost, it says what a take does to the pads played.
-            Recording::Armed => {
-                self.say("Pads you play replace their old hits. OVERDUB keeps them")
-            }
+            Recording::Armed => self.say(REPLACE_WARNING),
             Recording::Off if was == Recording::On && self.playing() => self.say_recorded(),
             Recording::Off => {}
         }
@@ -2784,6 +2809,7 @@ impl App {
     /// A pass that starts after `wait`, which is `count` ticks of count-in.
     fn start_pass_after(&mut self, wait: Duration, count: f64) {
         self.replaced.clear();
+        self.lost.clear();
         let seconds = self.sequence().seconds().max(0.1);
         let start = Instant::now() + wait;
         self.record_pass = Some((start, start + Duration::from_secs_f64(seconds)));
@@ -2897,11 +2923,47 @@ impl App {
 
     /// A take is over and the beat plays on: how many hits went in, and how to lose them.
     fn say_recorded(&mut self) {
+        if let Some(words) = self.replaced_words() {
+            return self.say(words);
+        }
         self.say(match self.pass_hits {
             0 => "Recording stopped: no hits. It keeps playing".to_owned(),
             1 => "Recorded 1 hit. It keeps playing. UNDO takes it back".to_owned(),
             hits => format!("Recorded {hits} hits. It keeps playing. UNDO takes them back"),
         });
+    }
+
+    /// After a take that played over pads with hits: how many went, and from which sounds.
+    fn replaced_words(&self) -> Option<String> {
+        if self.lost.is_empty() {
+            return None;
+        }
+        let hits: usize = self.lost.iter().map(|(_, lost)| lost).sum();
+        let names: Vec<String> = (self.lost.iter())
+            .map(|(pad, _)| {
+                let index = usize::from(*pad);
+                self.sound_on(index)
+                    .unwrap_or_else(|| format!("Pad {}", index + 1))
+            })
+            .collect();
+        let hits = if hits == 1 {
+            "1 hit".to_owned()
+        } else {
+            format!("{hits} hits")
+        };
+        Some(format!(
+            "Replaced {hits} on {}. UNDO brings them back",
+            names.join(", ")
+        ))
+    }
+
+    /// RECORD, not OVERDUB, armed or running while the sequence has hits it could replace.
+    pub fn replacing_hits(&self) -> bool {
+        self.recording != Recording::Off
+            && !self.overdub
+            && !self.sequence().tracks[self.selection.track]
+                .events
+                .is_empty()
     }
 
     /// How far through the sequence it is playing, from 0 to 1.
@@ -2937,6 +2999,11 @@ impl App {
                     self.length_words()
                 ),
             )),
+            // Before anything is lost, it says what a take does to the pads played.
+            (Recording::Armed, _) if self.replacing_hits() => Some((
+                0.0,
+                format!("Waiting for your first hit. {REPLACE_WARNING}"),
+            )),
             (Recording::Armed, _) => Some((
                 0.0,
                 format!(
@@ -2968,6 +3035,8 @@ impl App {
                 };
                 let words = if on_steps {
                     format!("{words}. Pads set steps")
+                } else if self.replacing_hits() {
+                    format!("{words}. Pads you play replace their old hits")
                 } else {
                     format!("{words}. It stops by itself")
                 };
@@ -3050,6 +3119,12 @@ impl App {
     fn stop(&mut self) {
         if self.take.is_some() {
             self.end_take();
+        }
+        // A take stopped short says what it replaced, as one that ran to the end does.
+        if self.recording == Recording::On
+            && let Some(words) = self.replaced_words()
+        {
+            self.say(words);
         }
         let was = self.playing();
         self.recording = Recording::Off;

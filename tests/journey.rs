@@ -1137,7 +1137,13 @@ fn record_says_it_replaces_before_and_when_it_does() {
         player.app.page().hint.contains("old hits make way")
     });
     assert!(player.app.page().hint.contains("UNDO brings them back"));
+    // Stopped, it says how many hits went and from which sound.
     player.app.press(Key::Stop);
+    let hint = player.app.page().hint;
+    assert!(
+        hint.starts_with("Replaced 1 hit on") && hint.ends_with("UNDO brings them back"),
+        "{hint}"
+    );
     std::fs::remove_dir_all(&player.home).unwrap();
 }
 

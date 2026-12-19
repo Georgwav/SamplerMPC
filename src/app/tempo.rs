@@ -8,6 +8,12 @@ use super::{App, Screen};
 pub const SLOWEST: f64 = 40.0;
 pub const FASTEST: f64 = 240.0;
 
+/// A held tempo minus or plus: the wait before it repeats, how often it then steps,
+/// and how many single steps before it moves five at a time.
+const HOLD_WAIT: Duration = Duration::from_millis(400);
+const HOLD_EVERY: Duration = Duration::from_millis(90);
+const HOLD_SLOW_STEPS: u32 = 10;
+
 /// A key pressed while a BPM is being typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeKey {
@@ -114,6 +120,47 @@ impl App {
             (now - 0.05).ceil() + f64::from(by)
         };
         self.set_tempo(tempo);
+    }
+
+    /// The touch screen's tempo minus or plus goes down: one step now, and more while held.
+    pub fn hold_tempo(&mut self, by: i32) {
+        self.step_tempo(by, self.shift);
+        self.tempo_held = Some((by, Instant::now(), 0));
+    }
+
+    /// When the held minus or plus steps next: after a wait, then quickly.
+    pub(super) fn next_tempo_step(&self) -> Option<Instant> {
+        let (_, since, steps) = self.tempo_held?;
+        Some(since + HOLD_WAIT + HOLD_EVERY * steps)
+    }
+
+    /// Held minus or plus: a BPM a step, and five once it has gone on a while.
+    pub(super) fn follow_tempo_hold(&mut self) {
+        if self.os.is_none() {
+            self.tempo_held = None;
+        }
+        while let Some(due) = self.next_tempo_step()
+            && Instant::now() >= due
+            && let Some((by, since, steps)) = self.tempo_held
+        {
+            let fast = if steps >= HOLD_SLOW_STEPS { 5 } else { 1 };
+            self.step_tempo(by * fast, self.shift);
+            self.tempo_held = Some((by, since, steps + 1));
+        }
+    }
+
+    /// Typing a BPM, a key under it moves the tempo: from what is typed, if it is a tempo,
+    /// else from the tempo now. Typing goes on, so another key or digits can follow.
+    pub fn nudge_typed_tempo(&mut self, by: i32) {
+        self.leave_typing_tempo();
+        self.step_tempo(by, false);
+        self.start_typing_tempo();
+    }
+
+    /// Typing a BPM, a key under it with a common tempo sets it and stops typing.
+    pub fn preset_tempo(&mut self, tempo: u16) {
+        self.typing_tempo = None;
+        self.set_tempo(f64::from(tempo));
     }
 
     /// What has been typed so far, while a BPM is being typed.

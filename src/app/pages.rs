@@ -31,7 +31,7 @@ pub(super) const PARTS: [usize; 8] = [0, BY_BEAT, BY_BAR, 2, 4, 8, 16, 32];
 /// Time signatures, the common ones first. None has more than sixteen steps a bar.
 pub(super) const METERS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (2, 4)];
 pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
-    ("Play", ["Mode", "Group", "Warp"]),
+    ("Play", ["Mode", "Choke group", "Warp"]),
     ("Shape", ["Fade in", "Fade out", "Sound gain"]),
     ("Tone", ["Filter", "Tilt", "Pan"]),
     ("Drive", ["Crunch", "Punch", "Fine"]),
@@ -108,7 +108,7 @@ pub(super) fn percent(share: f32) -> String {
 
 /// Which of `count` choices a share of a turn stands for.
 /// A speed as short as it reads: "1x", "1.5x", "0.75x".
-fn times_words(speed: f64) -> String {
+pub(super) fn times_words(speed: f64) -> String {
     let words = format!("{speed:.2}");
     format!("{}x", words.trim_end_matches('0').trim_end_matches('.'))
 }
@@ -1290,7 +1290,11 @@ impl App {
                 let vinyl = layer.stretch == Stretch::Vinyl;
                 [
                     dial("Mode", mode, share_of(at, 3)),
-                    dial("Group", group, f64::from(pad.choke.unwrap_or(0)) / 8.0),
+                    dial(
+                        "Choke group",
+                        group,
+                        f64::from(pad.choke.unwrap_or(0)) / 8.0,
+                    ),
                     dial(
                         "Warp",
                         if vinyl { "Vinyl" } else { "Warp" },
@@ -1416,12 +1420,7 @@ impl App {
                 self.changed = true;
             }
             (Screen::Sounds, _) => {}
-            (Screen::Home | Screen::Beats, 0) => {
-                // Catches on normal speed, so it is easy to get back to.
-                let turn = share * 4.0 - 2.0;
-                let speed = if turn.abs() < 0.04 { 1.0 } else { turn.exp2() };
-                self.edit_layer("speed", |layer| layer.speed = speed);
-            }
+            (Screen::Home | Screen::Beats, 0) => self.set_speed(share),
             (Screen::Home | Screen::Beats, 1) => {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
                 self.edit_layer("pitch", |layer| layer.semitones = semitones);
@@ -1514,7 +1513,7 @@ impl App {
             "Time" => 2.0,
             "Bars" => (BAR_CHOICES - 1) as f64,
             "Mode" => 2.0,
-            "Group" => 8.0,
+            "Choke group" => 8.0,
             "Warp" | "Click" | "What" | "Files" => 1.0,
             "Times" => 7.0,
             "Roll" => 7.0,
@@ -1542,6 +1541,14 @@ impl App {
             _ => 0.0,
         };
         self.set_dial(index, share);
+    }
+
+    /// The SOUND SPEED knob: a quarter to four times, catching on normal speed so it is easy
+    /// to get back to.
+    pub(super) fn set_speed(&mut self, share: f64) {
+        let turn = share * 4.0 - 2.0;
+        let speed = if turn.abs() < 0.04 { 1.0 } else { turn.exp2() };
+        self.edit_layer("speed", |layer| layer.speed = speed);
     }
 
     pub(super) fn set_pan(&mut self, share: f64) {

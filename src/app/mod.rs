@@ -413,6 +413,8 @@ pub struct App {
     copy_offer: Option<CopyOffer>,
     /// When NEXT SEQ last changed the sequence: its number on the screen lights up a moment.
     sequence_flash: Option<Instant>,
+    /// When SELECT was last turned: STEPS follows the playing bar only once it is left alone.
+    select_turned: Option<Instant>,
     /// The last edit: what, on which pad and sequence, and when. Knob turns join it.
     last_edit: Option<(&'static str, Selection, Instant)>,
     unsaved: Option<Instant>,
@@ -654,6 +656,7 @@ impl App {
             beat_from: Screen::Home,
             copy_offer: None,
             sequence_flash: None,
+            select_turned: None,
             last_edit: None,
             unsaved: None,
             save_failed: false,
@@ -1288,6 +1291,31 @@ impl App {
         self.open_midi_out();
     }
 
+    /// While the beat plays, STEPS shows the bar that is playing, on the same step, unless
+    /// SELECT was just turned or a step is held: then the hand leads.
+    fn follow_steps(&mut self) {
+        let left_alone = self
+            .select_turned
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(2));
+        if self.screen != Screen::Steps
+            || self.os.is_some()
+            || !self.playing()
+            || self.step_held.is_some()
+            || !left_alone
+        {
+            return;
+        }
+        let (per, count) = (self.bar_steps(), self.step_levels().len());
+        if count <= per {
+            return;
+        }
+        let at = (self.step_now() % count) / per * per + self.row % per;
+        if at != self.row && at < count {
+            self.row = at;
+            self.changed = true;
+        }
+    }
+
     pub fn tick(&mut self) {
         // Typing a BPM only shows on the touch screen and the Tempo page; leaving both ends it.
         if self.typing_tempo.is_some() && self.os.is_none() && self.screen != Screen::Tempo {
@@ -1300,6 +1328,7 @@ impl App {
         }
         self.follow_midi();
         self.follow_tempo_hold();
+        self.follow_steps();
         while let Some(done) = self.worker.next() {
             match done {
                 Done::Clip(key, clip) => {

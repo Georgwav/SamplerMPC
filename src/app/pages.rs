@@ -1758,6 +1758,7 @@ impl App {
     pub fn turn_select(&mut self, steps: i32) {
         self.spend_shift();
         self.changed = true;
+        self.select_turned = Some(std::time::Instant::now());
         self.copy_offer = None;
         if self.screen == Screen::Tempo {
             // SELECT steps the tempo here, a BPM a turn; with SHIFT held, 0.1 BPM. After

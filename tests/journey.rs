@@ -817,8 +817,14 @@ fn the_pads_follow_one_mode_and_both_screens_name_it() {
     assert!(player.app.os_view().pads[2].mute);
     player.app.close_os();
     player.app.press(Key::Back);
-    assert!(player.app.page().banner.is_none());
+    // MUTE is off; the muted pad stays named so it isn't forgotten.
+    let (what, _) = player.app.page().banner.expect("the muted pad is named");
+    assert!(what.starts_with("Muted: "), "{what}");
     assert_eq!(said(&mut player), "Mute is off");
+    player.app.press(Key::Mute);
+    player.app.press_pad(2, 100);
+    player.app.press(Key::Mute);
+    assert!(player.app.page().banner.is_none());
     // At HOME, BACK leaves NOTES before it stops anything.
     player.app.press(Key::Notes);
     player.app.press(Key::Back);
@@ -2245,5 +2251,25 @@ fn one_click_of_space_turns_the_reverb_on() {
     assert_eq!(player.app.page().dials[2].value, "1%");
     player.app.nudge(2, 5.0);
     assert_ne!(player.app.page().dials[2].value, "0%");
+    std::fs::remove_dir_all(&player.home).unwrap();
+}
+
+#[test]
+fn steps_follow_the_playing_bar_until_select_is_turned() {
+    let mut player = Player::new("steps-follow");
+    player.app.press(Key::Open(Screen::Steps));
+    player.app.press_pad(0, 100);
+    player.app.release_pad(0);
+    // SHIFT + COPY: two bars, the second playing what the first does.
+    player.app.press(Key::Shift);
+    player.app.press(Key::Copy);
+    assert!(player.app.page().subject.ends_with("bar 1 of 2"));
+    player.app.press(Key::Play);
+    // At 120 BPM a bar lasts 2 s: by 2.5 s the second bar plays, and STEPS shows it.
+    player.until(|player| {
+        player.run(0.05);
+        player.app.page().subject.ends_with("bar 2 of 2")
+    });
+    player.app.press(Key::Stop);
     std::fs::remove_dir_all(&player.home).unwrap();
 }

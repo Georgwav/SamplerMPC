@@ -306,6 +306,14 @@ impl App {
     /// While a key changes what the pads do: what is on, and how to leave it. Both screens
     /// show it as a strip that stays until it is left. It names what the pads do now, never a
     /// mode they are not following.
+    /// The pads with a sound that are muted, in every bank.
+    fn muted_pads(&self) -> Vec<usize> {
+        (self.pads().iter().enumerate())
+            .filter(|(_, pad)| pad.mute && !pad.layers.is_empty())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     pub(crate) fn banner(&self) -> Option<(String, String)> {
         // A sample take runs on every page, so it is named before any pad mode.
         if let Some(take) = self.take_banner() {
@@ -441,6 +449,17 @@ impl App {
                         "Only these are heard. SHIFT + MUTE: change it".to_owned()
                     },
                 )
+            }
+            // Muted pads stay muted after MUTE is off: at HOME the banner keeps them in sight.
+            PadRole::Play if self.screen == Screen::Home && !self.muted_pads().is_empty() => {
+                let pads: Vec<_> = (self.muted_pads().into_iter())
+                    .map(Self::label_of)
+                    .collect();
+                let what = match pads.len() {
+                    1..=4 => format!("Muted: {}", pads.join(" ")),
+                    many => format!("{many} pads muted"),
+                };
+                (what, "MUTE, then a muted pad: hear it again".to_owned())
             }
             PadRole::Put(_) | PadRole::Play if self.latch && !self.latched.is_empty() => (
                 self.repeat_words().trim_end_matches(". ").to_owned(),
@@ -732,7 +751,10 @@ mod pad_role_tests {
         );
         app.press(Key::Back);
         assert_eq!(app.pad_role(), PadRole::Play);
-        assert!(app.banner().is_none());
+        // MUTE is off, but the muted pad stays in sight at HOME.
+        let (what, leave) = app.banner().expect("the muted pad is named");
+        assert_eq!(what, format!("Muted: {}", App::label_of(2)));
+        assert!(leave.starts_with("MUTE"), "{leave}");
     }
 
     #[test]

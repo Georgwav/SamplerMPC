@@ -189,7 +189,7 @@ mod tests {
         project.sequences[0].tracks[0].events = vec![event(0), event(240), event(480), event(960)];
         let frames = |project: &Project| -> Vec<u64> {
             let pattern = sequence(project, &project.sequences[0], 48_000, false, &[]);
-            assert_eq!(pattern.length, 192_000);
+            assert_eq!(pattern.length, 96_000);
             pattern.hits.iter().map(|hit| hit.frame).collect()
         };
         assert_eq!(frames(&project), [0, 6000, 12_000, 24_000]);
@@ -224,8 +224,8 @@ mod tests {
             repeats: 3,
         }];
         let song = song(&project, 48_000).unwrap();
-        assert_eq!(song.length, 576_000);
-        assert_eq!(song.hits[2].frame, 384_000);
+        assert_eq!(song.length, 288_000);
+        assert_eq!(song.hits[2].frame, 192_000);
     }
 
     #[test]
@@ -245,10 +245,10 @@ mod tests {
                 repeats: 1,
             },
         ];
-        // Two bars at 120 are 4 s; at 60 they are 8 s.
+        // A bar at 120 is 2 s; at 60 it is 4 s.
         let rate = 1000;
         assert_eq!(song_place(&project, rate, 1000), Some((0, 960 * 2)));
-        assert_eq!(song_place(&project, rate, 9000), Some((1, 960)));
-        assert_eq!(song_place(&project, rate, 16000), Some((0, 0)));
+        assert_eq!(song_place(&project, rate, 5000), Some((1, 960)));
+        assert_eq!(song_place(&project, rate, 8000), Some((0, 0)));
     }
 }

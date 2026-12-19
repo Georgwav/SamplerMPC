@@ -936,6 +936,7 @@ mod tests {
         let mut app = app();
         app.sequence_mut_for_test().tracks[0].events.clear();
         app.sequence_mut_for_test().swing = 0.5;
+        app.sequence_mut_for_test().length = Length::Bars(2);
         app.recording = Recording::On;
         app.start_pass();
         app.grid = 0;
@@ -967,12 +968,12 @@ mod tests {
         app.open_os();
         app.os = Some(Tab::Grid);
         let sequence = app.sequence().clone();
-        assert_eq!(app.os_grid(&sequence).total, 32);
+        assert_eq!(app.os_grid(&sequence).total, 16);
         app.grid = PPQ / 8;
-        assert_eq!(app.os_grid(&sequence).total, 64);
+        assert_eq!(app.os_grid(&sequence).total, 32);
         app.grid = PPQ / 6;
         let grid = app.os_grid(&sequence);
-        assert_eq!((grid.total, grid.bar, grid.beat), (48, 24, 6));
+        assert_eq!((grid.total, grid.bar, grid.beat), (24, 24, 6));
     }
 
     #[test]

@@ -113,9 +113,11 @@ pub enum Body {
         rows: Vec<(String, String)>,
         at: usize,
     },
-    /// Loudness of each step, 0 for none.
+    /// One bar: loudness of each step, 0 for none, and how many other sounds hit there.
+    /// Laid out like the pads: step 1 bottom left, step 16 top right.
     Steps {
         steps: Vec<f32>,
+        others: Vec<u8>,
         at: usize,
         now: Option<usize>,
     },
@@ -755,36 +757,61 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
                 canvas.rounded([WIDTH - 14.0, y, 6.0, size], 3.0, inks.dim, None);
             }
         }
-        Body::Steps { steps, at, now } => {
+        Body::Steps {
+            steps,
+            others,
+            at,
+            now,
+        } => {
             for (index, level) in steps.iter().enumerate() {
                 let cell = step(index);
                 let [x, y, w, h] = cell;
                 let beat = index % 4 == 0;
                 canvas.rounded(
                     cell,
-                    14.0,
+                    12.0,
                     if over(index) || beat {
                         inks.dim
                     } else {
                         inks.line
                     },
-                    Some(if over(index) { 6.0 } else { 3.0 }),
+                    Some(if over(index) { 5.0 } else { 3.0 }),
                 );
-                // The step's number in the corner, as printed on its pad; the hit stays below it.
+                // The step's number at the left, as printed on its pad; the hit fills the rest.
                 let number = if *at == index { inks.ink } else { inks.dim };
                 let label = (index + 1).to_string();
-                canvas.text(&label, (x + 14.0, y + 32.0), 26.0, number, 0.0, w - 28.0);
+                canvas.text(
+                    &label,
+                    (x + 16.0, y + h * 0.5 + 9.0),
+                    26.0,
+                    number,
+                    0.0,
+                    40.0,
+                );
+                let room = [x + 60.0, y + 8.0, w - 104.0, h - 16.0];
                 if *level > 0.0 {
-                    let tall = (h - 44.0) * (0.25 + 0.75 * level);
-                    let fill = [x + 7.0, y + h - 7.0 - tall, w - 14.0, tall];
-                    canvas.rounded(fill, 9.0, inks.ink, None);
+                    let wide = room[2] * (0.25 + 0.75 * level);
+                    canvas.rounded([room[0], room[1], wide, room[3]], 8.0, inks.ink, None);
+                }
+                // The other sounds that hit here, as small dots at the right, so the whole
+                // beat shows: up to six, three high.
+                let count = others.get(index).copied().unwrap_or(0).min(6);
+                for dot in 0..count {
+                    let (across, down) = (f32::from(dot / 3), f32::from(dot % 3));
+                    let dot = [
+                        x + w - 22.0 - across * 13.0,
+                        y + 10.0 + down * 13.0,
+                        9.0,
+                        9.0,
+                    ];
+                    canvas.rounded(dot, 4.5, inks.dim, None);
                 }
                 if *now == Some(index) {
-                    canvas.rounded([x, y - 16.0, w, 7.0], 3.5, inks.accent, None);
+                    canvas.rounded([x + 2.0, y + 6.0, 7.0, h - 12.0], 3.5, inks.accent, None);
                 }
                 if *at == index {
-                    let ring = [x - 5.0, y - 5.0, w + 10.0, h + 10.0];
-                    canvas.rounded(ring, 18.0, inks.accent, Some(5.0));
+                    let ring = [x - 4.0, y - 4.0, w + 8.0, h + 8.0];
+                    canvas.rounded(ring, 15.0, inks.accent, Some(4.0));
                 }
             }
         }
@@ -983,15 +1010,16 @@ fn row(line: usize) -> [f32; 4] {
     [EDGE, TOP + tall * line as f32, WIDTH - EDGE * 2.0, tall]
 }
 
+/// A step's box: four across, four up, in the places of the pads (step 1 bottom left).
 fn step(index: usize) -> [f32; 4] {
-    let wide = (WIDTH - EDGE * 2.0) / 8.0;
-    let tall = (BOTTOM - TOP) / 2.0;
-    let (across, down) = ((index % 8) as f32, (index / 8) as f32);
+    let wide = (WIDTH - EDGE * 2.0) / 4.0;
+    let tall = (BOTTOM - TOP) / 4.0;
+    let (across, up) = ((index % 4) as f32, (index / 4) as f32);
     [
         EDGE + wide * across + 8.0,
-        TOP + tall * down + 10.0,
+        BOTTOM - tall * (up + 1.0) + 5.0,
         wide - 16.0,
-        tall - 26.0,
+        tall - 10.0,
     ]
 }
 
@@ -1043,8 +1071,9 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
             (index < rows.len()).then_some(Spot::Item(index))
         }
         Body::Steps { steps, .. } => {
-            let across = ((x - EDGE) / ((WIDTH - EDGE * 2.0) / 8.0)).clamp(0.0, 7.0) as usize;
-            let index = across + if y > (TOP + BOTTOM) / 2.0 { 8 } else { 0 };
+            let across = ((x - EDGE) / ((WIDTH - EDGE * 2.0) / 4.0)).clamp(0.0, 3.0) as usize;
+            let up = ((BOTTOM - y) / ((BOTTOM - TOP) / 4.0)).clamp(0.0, 3.0) as usize;
+            let index = across + up * 4;
             (index < steps.len()).then_some(Spot::Item(index))
         }
         Body::Strips { .. } => Some(Spot::Item(
@@ -1208,6 +1237,7 @@ mod tests {
             },
             Body::Steps {
                 steps: vec![0.0, 1.0, 0.5],
+                others: vec![2, 0, 1],
                 at: 1,
                 now: Some(2),
             },

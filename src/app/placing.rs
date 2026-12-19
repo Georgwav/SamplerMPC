@@ -311,14 +311,8 @@ impl App {
         if let Some(take) = self.take_banner() {
             return Some(take);
         }
-        // At HOME, BACK leaves the mode too; on a page it first goes HOME.
-        let off = |key: &str| {
-            if self.screen == Screen::Home {
-                format!("{key} or BACK: off")
-            } else {
-                format!("{key} again: off")
-            }
-        };
+        // The device has no BACK key: the banner names the printed key that leaves.
+        let off = |key: &str| format!("{key} again: off");
         let (what, leave) = match self.pad_role() {
             PadRole::Place => {
                 let Some(placing) = &self.placing else {
@@ -346,38 +340,38 @@ impl App {
                     Self::label_of(from),
                     self.sound_on(from).unwrap_or_default()
                 ),
-                "Press the pad to copy it to. COPY or BACK: cancel".to_owned(),
+                "Press the pad to copy it to. COPY again: cancel".to_owned(),
             ),
             PadRole::Solo => (
                 "Solo".to_owned(),
-                "Press pads to hear only those. SHIFT + MUTE or BACK: off".to_owned(),
+                "Press pads to hear only those. SHIFT + MUTE again: off".to_owned(),
             ),
             PadRole::Mute => (
                 "Mute".to_owned(),
-                "Press pads to mute them. MUTE or BACK: off".to_owned(),
+                "Press pads to mute them. MUTE again: off".to_owned(),
             ),
             PadRole::Clear => (
                 "Clear pad".to_owned(),
                 match self.clear_asked() {
                     Some(pad) => format!(
-                        "Press {} again to remove {}. BACK: cancel",
+                        "Press {} again to remove {}. Any key: cancel",
                         Self::label_of(pad),
                         self.sound_on(pad).unwrap_or_default()
                     ),
-                    None => "Press a pad, then again, to take its sound off. BACK: cancel".into(),
+                    None => "Press a pad, then again, to take its sound off. SHIFT + ERASE: off".into(),
                 },
             ),
             PadRole::EraseStep => (
                 "Erase steps".to_owned(),
-                "Press a lit step to take it away. ERASE or BACK: off".to_owned(),
+                "Press a lit step to take it away. ERASE again: off".to_owned(),
             ),
             PadRole::Erase if self.screen == Screen::Sounds => (
                 "Erase".to_owned(),
-                "Press a pad to erase its hits, or push on a sound. ERASE or BACK: off".to_owned(),
+                "Press a pad to erase its hits, or push on a sound. ERASE again: off".to_owned(),
             ),
             PadRole::Erase => (
                 "Erase".to_owned(),
-                "Press a pad to erase its hits. ERASE or BACK: off".to_owned(),
+                "Press a pad to erase its hits. ERASE again: off".to_owned(),
             ),
             PadRole::Fx => (
                 "FX pads".to_owned(),
@@ -435,7 +429,7 @@ impl App {
                 (
                     format!("Solo on: {}", pads.join(" ")),
                     if self.screen == Screen::Home {
-                        "Only these are heard. BACK: hear every pad".to_owned()
+                        "Only these are heard. SHIFT + MUTE, then the pads: change it".to_owned()
                     } else {
                         "Only these are heard. SHIFT + MUTE: change it".to_owned()
                     },
@@ -525,7 +519,7 @@ impl App {
                 self.say(if self.solo.is_empty() {
                     "Solo is off"
                 } else {
-                    "Solo keys off. The soloed pads stay: BACK at HOME hears every pad"
+                    "Solo keys off. The soloed pads stay: SHIFT + MUTE changes them"
                 });
                 self.sync();
             }
@@ -665,7 +659,7 @@ mod pad_role_tests {
         assert!(!app.xy && said(&app).contains("FX pads are off"));
         let (what, leave) = app.banner().expect("MUTE is named");
         assert_eq!(what, "Mute");
-        assert!(leave.contains("BACK"), "{leave}");
+        assert!(leave.contains("MUTE again"), "{leave}");
         // The pads, the banner and the press all follow MUTE.
         app.press_pad(2, 100);
         assert!(app.pads()[2].mute);
@@ -799,7 +793,7 @@ mod pad_role_tests {
         assert!(app.solo.contains(&2), "leaving MUTE keeps the solo");
         let (what, leave) = app.banner().expect("solo is shown");
         assert!(what.contains("A03"), "{what}");
-        assert!(leave.contains("BACK"), "{leave}");
+        assert!(leave.contains("SHIFT + MUTE"), "{leave}");
         assert!(app.pad_light(0).1 < app.pad_light(2).1);
         app.press(Key::Back);
         assert!(app.solo.is_empty());
@@ -814,7 +808,7 @@ mod pad_role_tests {
         app.press(Key::Back);
         assert_eq!(app.screen, Screen::Home);
         assert!(app.levels, "leaving a page keeps the mode");
-        assert!(app.banner().unwrap().1.contains("BACK"));
+        assert!(app.banner().unwrap().1.contains("again: off"));
         app.press(Key::Back);
         assert!(!app.levels);
     }

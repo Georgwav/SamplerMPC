@@ -776,7 +776,7 @@ impl App {
                 big: "Nothing to export".into(),
                 small: "Record a beat first".into(),
             };
-            return ("EXPORT".into(), body, "BACK goes to BEAT");
+            return ("EXPORT".into(), body, "SHIFT + SONG: back to BEAT");
         }
         let choice = &self.export_choice;
         let what = if has_song && !choice.sequence_only {

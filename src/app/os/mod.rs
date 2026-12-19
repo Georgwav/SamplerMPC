@@ -446,7 +446,8 @@ impl App {
         }
         match hit.spot {
             Spot::Tempo => {
-                let tempo = self.os_from + f64::from(by.0 - by.1) * 0.2;
+                // About 9 points a BPM: a finger can land on the tempo it wants.
+                let tempo = self.os_from + f64::from(by.0 - by.1) * 0.11;
                 let tempo = (tempo * 2.0).round() / 2.0;
                 self.set_tempo(tempo);
             }
@@ -767,7 +768,7 @@ mod tests {
         let tempo = find(&mut app, |spot| *spot == Spot::Tempo);
         let was = app.sequence().tempo;
         app.os_press(tempo, middle(tempo));
-        app.os_drag(tempo, middle(tempo), (0.0, -50.0));
+        app.os_drag(tempo, middle(tempo), (0.0, -90.0));
         assert!((app.sequence().tempo - (was + 10.0).min(240.0)).abs() < 0.6);
         let bars = |app: &App| match app.sequence().length {
             Length::Bars(bars) => bars,

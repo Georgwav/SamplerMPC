@@ -773,6 +773,36 @@ mod tests {
     }
 
     #[test]
+    fn repeat_held_while_playing_is_momentary_and_a_tap_stays_on() {
+        let mut app = app_with_sound();
+        // Held, pads played, let go: off again, like NOTE REPEAT.
+        app.press(Key::Repeat);
+        app.press_pad(0, 100);
+        app.release_pad(0);
+        app.let_go(Key::Repeat);
+        assert_eq!(app.repeat, None);
+        assert_ne!(app.screen, Screen::Repeat);
+        // Pressed and let go alone: it stays on until pressed again.
+        app.press(Key::Repeat);
+        app.let_go(Key::Repeat);
+        assert!(app.repeat.is_some());
+        app.press_pad(0, 100);
+        app.release_pad(0);
+        assert!(app.repeat.is_some());
+        app.press(Key::Repeat);
+        app.let_go(Key::Repeat);
+        assert_eq!(app.repeat, None);
+        // LATCH keeps it on when REPEAT is let go.
+        app.press(Key::Repeat);
+        app.set_dial(1, 1.0);
+        assert!(app.latch);
+        app.press_pad(0, 100);
+        app.release_pad(0);
+        app.let_go(Key::Repeat);
+        assert!(app.repeat.is_some());
+    }
+
+    #[test]
     fn the_feel_row_sets_start_dynamics_and_hits() {
         let mut app = app_with_sound();
         app.press(Key::Open(Screen::Pad));

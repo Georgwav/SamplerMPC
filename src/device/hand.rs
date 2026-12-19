@@ -23,8 +23,10 @@ const LIFT: Feel = Feel {
 /// The rubber feet under a kilo of aluminium: stiff, and back at rest within a sixth of a second.
 const FEET: Feel = Feel {
     stiffness: 2000.0,
-    damping: 54.0,
+    damping: 68.0,
 };
+/// The most any blows together push into the feet: straight down (m/s) and as a tip (rad/s).
+const PUSH_MOST: (f64, f64) = (0.06, 0.4);
 /// How far past the table the hand aims as it lowers the device, as a share of the way down,
 /// so it arrives with a little speed and the table stops it.
 const LOWER_PAST: f64 = 0.12;
@@ -120,9 +122,11 @@ impl Hand {
     /// changes nothing.
     pub fn push(&mut self, speed: f32, tip: Vec3) {
         if self.grip == Grip::Rest && self.lift.value == 0.0 {
-            self.feet[0].velocity -= f64::from(speed);
-            self.feet[1].velocity += f64::from(tip.x);
-            self.feet[2].velocity += f64::from(tip.z);
+            // Many blows at once are still one device on one table: the feet only give so far.
+            let (down, round) = (PUSH_MOST.0, PUSH_MOST.1);
+            self.feet[0].velocity = (self.feet[0].velocity - f64::from(speed)).max(-down);
+            self.feet[1].velocity = (self.feet[1].velocity + f64::from(tip.x)).clamp(-round, round);
+            self.feet[2].velocity = (self.feet[2].velocity + f64::from(tip.z)).clamp(-round, round);
         }
     }
 
@@ -144,8 +148,14 @@ impl Hand {
             let pull = LIFT.stiffness * self.taken * (1.0 - lift.value);
             lift.velocity += (pull - LIFT.damping * lift.velocity) * step;
             lift.value = (lift.value + lift.velocity * step).max(0.0);
+            // Caught again just as it lands, the table still takes the speed it had.
+            if lift.value <= 0.0 && lift.velocity < 0.0 {
+                self.feet[0].velocity += lift.velocity * f64::from(HEIGHT);
+                lift.velocity = 0.0;
+            }
         } else if lift.value > 0.0 {
-            let aim = 1.0 - (1.0 + LOWER_PAST) * level;
+            // Still turned, it waits where it is; it never rises again on its way down.
+            let aim = (1.0 - (1.0 + LOWER_PAST) * level).min(lift.value);
             let pull = LIFT.stiffness * (aim - lift.value);
             lift.velocity += (pull - LIFT.damping * lift.velocity) * step;
             lift.value += lift.velocity * step;
@@ -376,6 +386,24 @@ mod tests {
             hand.orientation,
             "in the hand the feet touch nothing"
         );
+    }
+
+    #[test]
+    fn sixteen_pads_struck_at_once_still_sink_it_less_than_a_millimetre() {
+        let size = Vec3::new(0.3, 0.03, 0.25);
+        let mut hand = Hand::default();
+        for _ in 0..16 {
+            hand.push(0.018, Vec3::new(0.2, 0.0, 0.2));
+        }
+        let mut lowest = 0.0f32;
+        let mut tipped = 0.0f32;
+        while hand.step(1.0 / 240.0) {
+            lowest = lowest.min(hand.height(size));
+            tipped = tipped.max(hand.attitude().angle_between(Quat::IDENTITY));
+        }
+        assert!(lowest > -0.0008, "{lowest}");
+        assert!(tipped < 0.01, "{tipped}");
+        assert_eq!(hand.height(size), 0.0);
     }
 
     #[test]

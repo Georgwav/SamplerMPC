@@ -71,23 +71,24 @@ fn voice(touch: Touch, force: f32) -> Voice {
         Touch::PushDown => strike(240.0, 190.0, 0.5, 0.14),
         Touch::PushUp => strike(350.0, 250.0, 0.4, 0.065),
         Touch::Switch => strike(700.0, 420.0, 0.6, 0.07),
-        Touch::PadUp => strike(210.0, 170.0, 0.25, 0.07),
+        // Silicone coming back off its contact is all but silent, or every hit would knock twice.
+        Touch::PadUp => strike(210.0, 200.0, 0.2, 0.035),
         Touch::Detent => strike(1450.0, 900.0, 0.6, 0.045),
         // A soft tap is quiet and dull; a hard hit is fuller, brighter and rings a little longer.
         Touch::PadDown => strike(
-            118.0 + 10.0 * force,
-            115.0 - 30.0 * force,
+            130.0 + 20.0 * force,
+            150.0 - 30.0 * force,
             0.03 + 0.13 * force,
             0.06 * (0.4 + 0.8 * force),
         ),
         Touch::Slide => Voice {
-            rub: (1200.0, 3500.0, 0.07, 0.02 * (0.25 + 0.75 * force)),
+            rub: (2000.0, 6000.0, 0.09, 0.014 * (0.25 + 0.75 * force)),
             ..strike(0.0, 0.0, 0.0, 0.0)
         },
-        Touch::Stop => strike(160.0, 190.0, 0.2, 0.045 * (0.5 + 0.5 * force)),
+        Touch::Stop => strike(160.0, 190.0, 0.2, 0.045 * (0.15 + 0.85 * force)),
         Touch::Land => Voice {
-            rub: (120.0, 500.0, 0.09, 0.014),
-            ..strike(58.0, 42.0, 0.18, 0.07 * (0.6 + 0.4 * force))
+            rub: (200.0, 900.0, 0.09, 0.018),
+            ..strike(92.0, 95.0, 0.18, 0.07 * (0.5 + 0.5 * force))
         },
         Touch::Lift => Voice {
             rub: (150.0, 700.0, 0.11, 0.008),
@@ -188,8 +189,9 @@ fn rubbed(rate: u32, rub: (f32, f32, f32, f32), dice: &mut Dice) -> Vec<f32> {
         first += (dice.roll() - first) * above;
         fast += (first - fast) * above;
         slow += (fast - slow) * below;
+        // Two grains half a length apart cross over at even strength: friction, not a purr.
         let swell = (PI * i as f32 / frames as f32).sin();
-        (fast - slow) * swell * swell * level
+        (fast - slow) * swell * level
     });
     sound.collect()
 }

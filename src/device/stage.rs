@@ -56,10 +56,10 @@ const THUD: (f32, f32) = (0.018, 1.4);
 /// Softer hits than this share of full strength move nothing but the pad.
 const THUD_FROM: f32 = 0.45;
 /// A key pressed home pushes this share of a hard pad hit into the feet.
-const KEY_THUD: f32 = 0.3;
+const KEY_THUD: f32 = 0.15;
 /// How far the viewer's head swings round what the pointer is on, with the pointer at the
 /// window's side and at its top or bottom (radians): enough to show that knobs stand up.
-const HEAD: Vec2 = Vec2::new(0.06, 0.04);
+const HEAD: Vec2 = Vec2::new(0.045, 0.03);
 /// The head follows the pointer softly and never swings past.
 const LEAN_IN: Feel = Feel {
     stiffness: 60.0,
@@ -184,6 +184,8 @@ pub struct Stage {
     /// Where the viewer's head leans, after the pointer: -1 to 1 right and up from the
     /// middle of the window.
     head: [Spring; 2],
+    /// Where the pointer is in the window (0 to 1 across and down), if it is in it.
+    pointer: Option<Vec2>,
     slide: Spring,
     lights: HashMap<String, Light>,
     meter: [f32; 2],
@@ -473,6 +475,7 @@ impl Stage {
             from: Pose::of(View::Top, model.max - model.min, screen, 1.0),
             blend: Spring::at(1.0),
             head: [Spring::default(); 2],
+            pointer: None,
             slide: Spring::default(),
             lights,
             meter: [0.0; 2],
@@ -537,11 +540,17 @@ impl Stage {
     /// The pointer is here in the window (0 to 1 across and down), or has left it: the
     /// viewer leans a little toward it, or sits back. A knob or the fader held in the hand,
     /// or the device itself, keeps the head where it is, so nothing swims under the hand.
+    /// Once that is let go the head goes after the pointer again, wherever it has got to.
     pub fn point(&mut self, at: Option<Vec2>) {
+        self.pointer = at;
+    }
+
+    /// The head aims at the pointer, unless something is in the hand.
+    fn aim_head(&mut self) {
         if self.held.is_some() || self.hand.grip == Grip::Held {
             return;
         }
-        let lean = at.map_or(Vec2::ZERO, |at| {
+        let lean = self.pointer.map_or(Vec2::ZERO, |at| {
             (Vec2::new(at.x, 1.0 - at.y) * 2.0 - 1.0).clamp(Vec2::NEG_ONE, Vec2::ONE)
         });
         self.head[0].target = lean.x.into();
@@ -822,8 +831,9 @@ impl Stage {
     pub fn step(&mut self, now: f64, dt: f64) -> bool {
         let mut moving = self.hand.step(dt);
         moving |= self.blend.step(VIEW, dt, 1e-4);
+        self.aim_head();
         for lean in &mut self.head {
-            moving |= lean.step(LEAN_IN, dt, 1e-4);
+            moving |= lean.step(LEAN_IN, dt, 2e-3);
         }
         for press in self.presses.values_mut() {
             moving |= press.step(now, dt);

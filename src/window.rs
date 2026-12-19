@@ -51,7 +51,7 @@ const SLIDE_FAST: f32 = 0.35;
 /// How far off the table the device is before it counts as lifted, and as landed again.
 const LIFTED: (f64, f64) = (0.06, 0.03);
 /// It comes down this fast (of its whole lift, a second) when it lands hardest.
-const LAND_FAST: f64 = 0.4;
+const LAND_FAST: f64 = 1.2;
 
 /// What stays the same from one start to the next: the volume and the settings on the front.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -221,6 +221,8 @@ struct Desk {
     slid: (Instant, f32),
     /// The device is off the table.
     aloft: bool,
+    /// How fast it was coming down when last seen in the air, of its whole lift a second.
+    falling: f64,
     /// Sound lives as long as this does.
     output: Output,
     /// When the screen last said the sound broke up, so it says so once, not on and on.
@@ -312,6 +314,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         seats,
         slid: (Instant::now(), 0.0),
         aloft: false,
+        falling: 0.0,
         output,
         broke_up: None,
     };
@@ -423,8 +426,8 @@ impl ApplicationHandler<Event> for Desk {
                     .map_or(1.0, |shown| shown.window.scale_factor());
                 let point = position.to_logical::<f32>(scale);
                 self.pointer = Vec2::new(point.x, point.y);
-                // The viewer leans toward what they reach for, unless the touch screen covers it.
-                let covered = self.app.os.is_some() && self.app.big_screen;
+                // The viewer leans toward what they reach for, unless they work on the touch screen or drag a bar on the small one.
+                let covered = self.app.os.is_some() || self.screen_dial.is_some();
                 if let Some((size, _, _)) = self.view() {
                     self.stage.point((!covered).then_some(self.pointer / size));
                 }
@@ -459,6 +462,7 @@ impl ApplicationHandler<Event> for Desk {
             // Nothing stays held when you look away.
             WindowEvent::Focused(false) => {
                 self.mouse_up();
+                self.stage.press(Control::Knob(SELECT), false, self.now());
                 for pad in 0..16 {
                     self.app.release_pad(pad);
                     self.stage.press(Control::Pad(pad), false, self.now());
@@ -742,8 +746,13 @@ impl Desk {
     /// louder the faster it goes.
     fn slide_on(&mut self, control: Control, moved: f32) {
         let (last, travelled) = self.slid;
-        let travelled = travelled + moved;
         let since = last.elapsed();
+        // What an earlier drag left over is forgotten.
+        let travelled = if since > SLIDE_GAP * 2 {
+            moved
+        } else {
+            travelled + moved
+        };
         if since < SLIDE_GAP || travelled <= 0.0 {
             self.slid.1 = travelled;
             return;
@@ -758,13 +767,17 @@ impl Desk {
     /// with a soft thump, harder the faster it comes down.
     fn land_or_lift(&mut self) {
         let lift = self.stage.hand.lift;
+        // The table takes its speed the moment it lands, so the last one seen in the air counts.
+        if lift.value > 0.0 {
+            self.falling = -lift.velocity;
+        }
         if !self.aloft && lift.value > LIFTED.0 {
             self.aloft = true;
             self.app.touch(Sound::Lift, 1.0, 0.0);
         } else if self.aloft && lift.target <= 0.0 && lift.value < LIFTED.1 {
             self.aloft = false;
             self.app
-                .touch(Sound::Land, (-lift.velocity / LAND_FAST) as f32, 0.0);
+                .touch(Sound::Land, (self.falling / LAND_FAST) as f32, 0.0);
         }
     }
 
@@ -1231,6 +1244,8 @@ impl Desk {
             dialog = dialog.set_parent(&*shown.window);
         }
         self.mouse_up();
+        // The dialog swallows the key's way up: SELECT comes back out by itself.
+        self.stage.press(Control::Knob(SELECT), false, self.now());
         self.app.add_files(dialog.pick_files().unwrap_or_default());
     }
 

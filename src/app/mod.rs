@@ -524,7 +524,9 @@ pub struct App {
     os_from: f64,
     /// The touch screen's tempo minus or plus, held: which way, since when, steps made.
     tempo_held: Option<(i32, Instant, u32)>,
-    os_paint: Option<bool>,
+    /// A drag painting the Grid: whether it adds hits or takes them away, and the last cell
+    /// (row, step) it went over.
+    os_paint: Option<(bool, (usize, usize))>,
     /// A note of the piano roll being drawn longer: where it starts and its pitch.
     os_stretch: Option<(u32, i8)>,
     /// A Mixer pan or To echo held: its value and where the pointer was when it went down,

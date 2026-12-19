@@ -133,16 +133,20 @@ impl App {
         let steps_hint: String;
         let song_hint: String;
         let mix_hint: String;
+        let sounds_hint: String;
         let (title, body, hint) = match self.screen {
             Screen::Home => self.home(),
-            Screen::Sounds => (
-                "SOUNDS".into(),
-                Body::List {
-                    rows: self.sound_rows(),
-                    at: self.row,
-                },
-                "Turn SELECT to hear a sound, then press an empty pad: it goes there. SHIFT + push: as a layer",
-            ),
+            Screen::Sounds => {
+                sounds_hint = self.sounds_hint();
+                (
+                    "SOUNDS".into(),
+                    Body::List {
+                        rows: self.sound_rows(),
+                        at: self.row,
+                    },
+                    sounds_hint.as_str(),
+                )
+            }
             Screen::Export => self.export_page(),
             Screen::Sample => self.sample_page(),
             Screen::Master => {
@@ -526,8 +530,14 @@ impl App {
             };
             return (self.name(), body, "Keep playing. Push SELECT to cancel");
         }
+        if let Some(map) = self.pad_map() {
+            return map;
+        }
         let hint = match self.can_split() {
             Some(_) => "Push SELECT to split it into vocals, drums, bass and music",
+            None if !self.pad_map_seen => {
+                "Play the pads. STEPS builds a beat. Hold SHIFT: what's on each pad"
+            }
             None => "Play the pads. STEPS builds a beat, PLAY plays it",
         };
         if let Some(bank) = self.empty_bank() {
@@ -542,6 +552,24 @@ impl App {
             None => self.nothing(),
         };
         (self.name(), body, hint)
+    }
+
+    /// SHIFT at HOME, where a pad does nothing else with it: every pad of the bank by name, laid
+    /// out as the pads are, so you know what a press plays before you press.
+    fn pad_map(&mut self) -> Option<(String, Body, &'static str)> {
+        if !self.shift || self.pad_role() != super::placing::PadRole::Play {
+            return None;
+        }
+        self.pad_map_seen = true;
+        let from = self.bank * PADS_PER_BANK;
+        let names = (from..from + PADS_PER_BANK)
+            .map(|pad| self.sound_on(pad).unwrap_or_default())
+            .collect();
+        let at = (self.selection.pad / PADS_PER_BANK == self.bank)
+            .then_some(self.selection.pad % PADS_PER_BANK);
+        let title = format!("BANK {}", bank_letter(self.bank));
+        let hint = "What each pad plays. SHIFT + a key: the small name under it";
+        Some((title, Body::Pads { names, at }, hint))
     }
 
     /// The letter of the bank the pads are on, when none of its pads has a sound but another
@@ -647,6 +675,20 @@ impl App {
             .filter(|step| step.sequence == id)
             .map(|step| step.repeats)
             .sum()
+    }
+
+    /// What to do with the row SELECT is on, short enough to be read whole.
+    fn sounds_hint(&self) -> String {
+        if self.row == 0 {
+            "Push SELECT to add a sound file. Turn it to hear the sounds".into()
+        } else if self.row > self.project.sounds.len() {
+            "Press a pad: this sound comes in on it, in place of what was there".into()
+        } else {
+            format!(
+                "Press a pad: it goes there. SHIFT + push: add it as a layer of {}",
+                self.pad_name()
+            )
+        }
     }
 
     /// Where a push puts the sound under SELECT, so the page says it before you push.
@@ -2027,6 +2069,8 @@ impl App {
                     self.toggle_step(100);
                 }
                 Screen::Pad => self.move_to(item),
+                // The map of the pads SHIFT shows: a click picks the pad.
+                Screen::Home => self.select(self.bank * PADS_PER_BANK + item),
                 _ => {
                     self.move_to(item);
                     return self.push_select();

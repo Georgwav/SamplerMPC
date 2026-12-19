@@ -262,8 +262,8 @@ impl App {
         });
     }
 
-    /// On SOUNDS, the Library sound SELECT is turned to: pressing an empty pad brings it in
-    /// onto that pad, as a sound of this beat does.
+    /// On SOUNDS, the Library sound SELECT is turned to: pressing a pad brings it in onto
+    /// that pad, as a sound of this beat does.
     pub(in crate::app) fn shelf_turned_to(&self) -> Option<usize> {
         let count = self.project.sounds.len();
         if self.screen != crate::app::Screen::Sounds || self.erase || self.row <= count {

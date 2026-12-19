@@ -128,6 +128,12 @@ pub enum Body {
         cells: Vec<(String, String)>,
         at: usize,
     },
+    /// The bank's sixteen pads as they sit on the device, pad 1 bottom left: each one's
+    /// number and what is on it, the selected one filled.
+    Pads {
+        names: Vec<String>,
+        at: Option<usize>,
+    },
     /// The live effects on everything, drawn over their knobs: filter, echo, crunch, 0 to 1.
     Effects {
         filter: f32,
@@ -409,6 +415,11 @@ impl Canvas {
             });
         }
     }
+}
+
+/// A hint is read whole on the hint line, not cut short.
+pub fn fits_hint(words: &str) -> bool {
+    measure(&TEXT, words, 36.0) <= WIDTH - EDGE * 2.0
 }
 
 /// How wide a line of text is at a size, in the same units.
@@ -852,6 +863,39 @@ fn body(canvas: &mut Canvas, body: &Body, inks: &Inks, hover: Option<Spot>) {
                 canvas.text(note, (x + 22.0, y + h - 22.0), 28.0, dim, 0.0, w - 44.0);
             }
         }
+        Body::Pads { names, at } => {
+            for (index, name) in names.iter().enumerate() {
+                let [x, y, w, h] = pad_cell(index);
+                let chosen = *at == Some(index);
+                let empty = name.is_empty();
+                if chosen {
+                    canvas.rounded([x, y, w, h], 14.0, inks.ink, None);
+                } else {
+                    let line = if over(index) { 5.0 } else { 3.0 };
+                    canvas.rounded([x, y, w, h], 14.0, inks.line, Some(line));
+                }
+                let (ink, dim) = if chosen {
+                    (inks.back, inks.back)
+                } else {
+                    (inks.ink, inks.dim)
+                };
+                let base = y + h * 0.5 + 12.0;
+                canvas.text(
+                    &(index + 1).to_string(),
+                    (x + 18.0, base),
+                    28.0,
+                    dim,
+                    0.0,
+                    44.0,
+                );
+                let (name, ink) = if empty {
+                    ("empty", dim)
+                } else {
+                    (name.as_str(), ink)
+                };
+                canvas.text(name, (x + 66.0, base), 34.0, ink, 0.0, w - 80.0);
+            }
+        }
         Body::Effects {
             filter,
             echo,
@@ -967,6 +1011,16 @@ fn cell(index: usize, count: usize) -> [f32; 4] {
     [EDGE + wide * col, TOP + tall * row, wide - gap, tall - gap]
 }
 
+/// Where pad `index` of a bank sits in the map of the pads: four across, pad 1 bottom left
+/// and pad 13 top left, as on the device.
+fn pad_cell(index: usize) -> [f32; 4] {
+    let gap = 12.0;
+    let wide = (WIDTH - EDGE * 2.0 + gap) / 4.0;
+    let tall = (BOTTOM - TOP + gap) / 4.0;
+    let (col, row) = ((index % 4) as f32, (3 - index / 4 % 4) as f32);
+    [EDGE + wide * col, TOP + tall * row, wide - gap, tall - gap]
+}
+
 /// Where along a value's bar a point across the screen (0 to 1) falls.
 pub fn dial_share(index: usize, x: f32) -> f32 {
     let column = (WIDTH - EDGE * 2.0) / 3.0;
@@ -1057,6 +1111,12 @@ pub fn spot(page: &Page, x: f32, y: f32) -> Option<Spot> {
             .find(|index| {
                 let [cx, cy, w, h] = cell(*index, cells.len());
                 x >= cx - 8.0 && x <= cx + w + 8.0 && y >= cy - 8.0 && y <= cy + h + 8.0
+            })
+            .map(Spot::Item),
+        Body::Pads { names, .. } => (0..names.len())
+            .find(|index| {
+                let [cx, cy, w, h] = pad_cell(*index);
+                x >= cx - 6.0 && x <= cx + w + 6.0 && y >= cy - 6.0 && y <= cy + h + 6.0
             })
             .map(Spot::Item),
         Body::Words { .. } | Body::Progress { .. } | Body::Effects { .. } | Body::Meter { .. } => {
@@ -1186,6 +1246,18 @@ mod tests {
     }
 
     #[test]
+    fn the_pad_map_sits_as_the_pads_do() {
+        let page = page(Body::Pads {
+            names: vec![String::new(); 16],
+            at: None,
+        });
+        // Pad 1 bottom left, pad 13 top left, pad 16 top right.
+        for (pad, x, y) in [(0, 0.1, 0.55), (12, 0.1, 0.22), (15, 0.9, 0.22)] {
+            assert_eq!(spot(&page, x, y), Some(Spot::Item(pad)));
+        }
+    }
+
+    #[test]
     fn every_body_draws() {
         let strip = Strip {
             level: 0.5,
@@ -1222,6 +1294,18 @@ mod tests {
             Body::Grid {
                 cells: vec![("Play".into(), "Mode, Group".into()); 6],
                 at: 2,
+            },
+            Body::Pads {
+                names: (0..16)
+                    .map(|pad| {
+                        if pad % 2 == 0 {
+                            "Kick".into()
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .collect(),
+                at: Some(4),
             },
             Body::Effects {
                 filter: 0.3,

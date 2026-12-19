@@ -75,7 +75,7 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         header(
             ui,
             strip,
-            index,
+            (view.bank, index),
             view.pad == Some(index),
             [sx, top, strip_w, KEY_H.medium],
         );
@@ -217,7 +217,13 @@ pub(super) fn mixer_page(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
 }
 
 /// A strip's name: its pad's number and the sound on it. Click to pick the pad.
-fn header(ui: &mut Ui, strip: &MixStrip, index: usize, chosen: bool, rect: [f32; 4]) {
+fn header(
+    ui: &mut Ui,
+    strip: &MixStrip,
+    (bank, index): (usize, usize),
+    chosen: bool,
+    rect: [f32; 4],
+) {
     let [sx, top, strip_w, _] = rect;
     if chosen {
         ui.fill(rect, RADIUS.small, ui.inks.ink);
@@ -233,7 +239,7 @@ fn header(ui: &mut Ui, strip: &MixStrip, index: usize, chosen: bool, rect: [f32;
     };
     let middle = sx + strip_w / 2.0;
     ui.text(
-        &(index + 1).to_string(),
+        &crate::app::App::label_of(bank * crate::project::model::PADS_PER_BANK + index),
         middle,
         top + 15.0,
         13.0,

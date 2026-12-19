@@ -335,7 +335,9 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
         if own && view.pad == Some(index) {
             ui.outline(rect, RADIUS.medium, ui.inks.ink, 2.5);
         }
-        let label = format!("{}{:02}", char::from(b'A' + view.bank as u8), index + 1);
+        // The pad's name as the device's screen gives it, A13; the device prints 13 on it.
+        let label =
+            crate::app::App::label_of(view.bank * crate::project::model::PADS_PER_BANK + index);
         let small = (size * 0.13).clamp(10.0, 13.0);
         if own {
             ui.text(
@@ -378,8 +380,11 @@ fn pad_grid(ui: &mut Ui, view: &View, [x, y, w, h]: [f32; 4]) {
             0.0,
             pw - 20.0 - (size * 0.2).clamp(18.0, 24.0),
         );
-        // The computer key that plays it, as a small key in the corner.
-        if let Some((_, key)) = crate::keys::PADS.get(index) {
+        // The computer key that plays it, as a small key in the corner, only under the pointer:
+        // a "1" always there would read as the pad's number.
+        if ui.over(rect)
+            && let Some((_, key)) = crate::keys::PADS.get(index)
+        {
             let cap = (size * 0.2).clamp(18.0, 24.0);
             let rect = [px + pw - cap - 8.0, py + ph - cap - 8.0, cap, cap];
             ui.outline(rect, RADIUS.small, ui.inks.line, 1.5);

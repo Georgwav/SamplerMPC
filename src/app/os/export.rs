@@ -162,6 +162,8 @@ impl App {
     pub(in crate::app) fn open_device_export(&mut self) {
         self.screen = Screen::Export;
         self.export_choice.done = None;
+        // The page's own hint says what a push does; an older message would hide it.
+        self.message = None;
         self.changed = true;
     }
 

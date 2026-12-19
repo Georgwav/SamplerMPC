@@ -2098,11 +2098,17 @@ impl App {
                 .filter(|pad| !pad.layers.is_empty())
                 .count();
             let letter = char::from(b'A' + bank as u8);
-            self.say(match used {
+            let what = match used {
                 0 => format!("Bank {letter}: empty"),
                 1 => format!("Bank {letter}: 1 sound"),
                 _ => format!("Bank {letter}: {used} sounds"),
-            });
+            };
+            // On STEPS the steps change pad with the bank: it says whose they are now.
+            if self.screen == Screen::Steps {
+                self.say(format!("{what}. Steps now for {}", self.pad_name()));
+            } else {
+                self.say(what);
+            }
         }
     }
 
@@ -2332,6 +2338,11 @@ impl App {
                     self.swing_focus = true;
                     self.say("SELECT turns swing now. SHIFT+SNAP again: tempo");
                 }
+            }
+            // With one sequence there is no next: it says how to make one.
+            (Key::Seq, false) if self.project.sequences.len() == 1 => {
+                let name = self.sequence().name.clone();
+                self.say(format!("Only {name} so far. SHIFT + NEXT SEQ: a new one"));
             }
             (Key::Seq, false) => {
                 let next = (self.selection.sequence + 1) % self.project.sequences.len();

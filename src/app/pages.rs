@@ -336,7 +336,7 @@ impl App {
                     .collect();
                 let at = self.selection.pad - from;
                 mix_hint = format!(
-                    "SELECT or a pad picks a strip; push hears it. Main volume {}: VOLUME knob",
+                    "SELECT or a pad picks a strip; push hears it. Main volume {}: MAIN VOLUME",
                     percent(self.volume)
                 );
                 ("MIX".into(), Body::Strips { strips, at }, mix_hint.as_str())
@@ -829,10 +829,18 @@ impl App {
             return ("EXPORT".into(), body, "Push SELECT to write it again");
         }
         let (has_song, seconds, empty) = self.export_about();
+        // A muted pad is left out of the file too: say so before it is written.
+        let muted = (self.pads().iter())
+            .filter(|pad| pad.mute && !pad.layers.is_empty())
+            .count();
         if empty {
             let body = Body::Words {
                 big: "Nothing to export".into(),
-                small: "Record a beat first".into(),
+                small: if muted > 0 {
+                    "The pads with hits are muted: MUTE, then the pads".into()
+                } else {
+                    "Record a beat first".into()
+                },
             };
             return ("EXPORT".into(), body, "SHIFT + SONG: back to BEAT");
         }
@@ -843,6 +851,11 @@ impl App {
             self.sequence().name.clone()
         };
         let length = format!("{}:{:02}", (seconds / 60.0) as u32, seconds as u32 % 60);
+        let muted = match muted {
+            0 => String::new(),
+            1 => ". 1 pad is muted: not in the file".into(),
+            n => format!(". {n} pads are muted: not in the file"),
+        };
         let files = if choice.pads {
             "Mix and a file per pad"
         } else {
@@ -851,13 +864,14 @@ impl App {
         let body = Body::Words {
             big: format!("{what} · {length}"),
             small: format!(
-                "{files}, {}{}",
+                "{files}, {}{}{}",
                 depth_words(choice.depth),
                 if has_song {
                     ""
                 } else {
                     ". No song yet: SONG makes one"
-                }
+                },
+                muted
             ),
         };
         (

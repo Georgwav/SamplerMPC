@@ -535,7 +535,11 @@ impl App {
                     sequence.moves.extend(moves);
                     sequence.length = Length::Bars(bars * 2);
                 });
-                self.say(format!("{} bars, playing what was there twice", bars * 2));
+                self.say(if self.screen == Screen::Steps && self.os.is_none() {
+                    format!("{} bars now. Turn SELECT past 16 to see them", bars * 2)
+                } else {
+                    format!("{} bars, playing what was there twice", bars * 2)
+                });
             }
         }
     }

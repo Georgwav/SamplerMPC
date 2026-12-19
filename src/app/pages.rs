@@ -43,6 +43,8 @@ pub(super) const PAD_PAGES: [(&str, [&str; 3]); 6] = [
 
 /// The rows at the top of BEAT, always in the same place: save, a new beat, export.
 const BEAT_HEAD: usize = 3;
+/// How much of the tempo's range a hand's turn of its knob covers: 60 BPM a usual turn.
+const TEMPO_REACH: f64 = 0.3;
 /// SONG's rows between the sequences and the parts: a new sequence and a copy.
 const SONG_MAKE: usize = 2;
 /// The row of BEAT that opens EXPORT, where BACK from EXPORT lands.
@@ -1581,6 +1583,16 @@ impl App {
                 layer.start = frame.min(layer.end.saturating_sub(least));
             }
         });
+    }
+
+    /// How much of a knob's range a hand's turn of it covers, against the usual whole range:
+    /// tempo turns slower, a BPM every few points of a drag, so 90 is easy to land on and a
+    /// long turn still goes from 60 to 180.
+    pub fn dial_reach(&self, index: usize) -> f64 {
+        match self.dials().get(index).map(|dial| dial.name) {
+            Some("Tempo") => TEMPO_REACH,
+            _ => 1.0,
+        }
     }
 
     /// Turns a knob by one small step, for the keyboard.

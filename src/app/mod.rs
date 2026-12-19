@@ -3989,6 +3989,17 @@ mod light_tests {
     }
 
     #[test]
+    fn the_tempo_knob_turns_slower_than_the_others() {
+        let mut app = app();
+        app.set_shift(true);
+        assert_eq!(app.dials()[0].name, "Tempo");
+        assert!(app.dial_reach(0) < 0.5);
+        assert_eq!(app.dial_reach(1), 1.0, "swing turns as usual");
+        app.set_shift(false);
+        assert_eq!(app.dial_reach(0), 1.0);
+    }
+
+    #[test]
     fn shift_snap_puts_select_on_swing_without_changing_it() {
         let mut app = app();
         let (tempo, swing) = (app.sequence().tempo, app.sequence().swing);

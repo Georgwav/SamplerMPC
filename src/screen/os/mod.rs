@@ -124,6 +124,8 @@ pub struct View {
     pub window: bool,
     /// While recording: how far through, and what to say about it.
     pub progress: Option<(f32, String)>,
+    /// RECORD would replace hits of the pads played: the recording line stands out.
+    pub warn: bool,
     /// Program: every value of the selected pad, a card per page, then Notes and Timing.
     pub cards: Vec<Card>,
     /// Mixer: the sixteen pads of the bank, and the live effects on everything.
@@ -242,8 +244,14 @@ pub enum Spot {
     Overdub,
     /// Dragged up or across to change.
     Tempo,
-    /// One beat a minute slower or faster.
+    /// One beat a minute slower or faster; held, it goes on.
     TempoBy(i32),
+    /// Under the BPM while it is typed: a key that moves the tempo by so many BPM.
+    TempoNudge(i32),
+    /// Under the BPM while it is typed: a key that sets a common tempo.
+    TempoSet(u16),
+    /// The card round those keys: a press between them does nothing.
+    TempoKeys,
     Tap,
     /// The metronome on or off.
     Click,
@@ -837,7 +845,7 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
     };
     ui.canvas.pixels.fill(ui.inks.back);
     let (wide, tall) = (size.0 as f32 / scale, size.1 as f32 / scale);
-    let tip = top_bar(&mut ui, view, wide);
+    let (tip, bpm) = top_bar(&mut ui, view, wide);
     let mut area = [
         EDGE,
         TOP_BAR + 6.0,
@@ -863,6 +871,10 @@ pub fn draw(view: &View, size: (u32, u32), scale: f32) -> (Vec<u8>, Vec<Hit>) {
         xy_card(&mut ui, xy, area);
     }
     status(&mut ui, view, wide, tall);
+    // Typing a BPM: keys to set it by touch, under the field, over the page.
+    if view.typing.is_some() {
+        tempo_keys(&mut ui, bpm, wide);
+    }
     // Over the page: the device key's name under the transport key the pointer rests on.
     if let Some((words, under)) = tip {
         key_tip(&mut ui, words, under, wide);
@@ -981,20 +993,18 @@ fn status(ui: &mut Ui, view: &View, wide: f32, tall: f32) {
     }
     if let Some((share, words)) = &view.progress {
         ui.fill([EDGE, base - 12.0, 12.0, 12.0], 6.0, ui.inks.accent);
+        // A take that will replace hits says so in the accent colour, so it is not missed.
+        let ink = if view.warn {
+            ui.inks.accent
+        } else {
+            ui.inks.ink
+        };
         // Words too long for beside the bar (what an armed key waits for) take its room.
         if measure(&TEXT, words, 14.0) > 220.0 {
-            ui.text(
-                words,
-                EDGE + 20.0,
-                base,
-                14.0,
-                ui.inks.ink,
-                0.0,
-                wide * 0.58,
-            );
+            ui.text(words, EDGE + 20.0, base, 14.0, ink, 0.0, wide * 0.58);
             return;
         }
-        ui.text(words, EDGE + 20.0, base, 14.0, ui.inks.ink, 0.0, 220.0);
+        ui.text(words, EDGE + 20.0, base, 14.0, ink, 0.0, 220.0);
         let bar = [EDGE + 240.0, base - 8.0, wide * 0.7 - 260.0, 5.0];
         ui.fill(bar, 2.5, ui.inks.line);
         ui.fill(
@@ -1040,7 +1050,9 @@ fn key_tip(ui: &mut Ui, words: &str, [x, y, w, h]: [f32; 4], wide: f32) {
 }
 
 /// Draws the top bar; gives back the name of the transport key under the pointer, and where it is.
-fn top_bar(ui: &mut Ui, view: &View, wide: f32) -> Option<(&'static str, [f32; 4])> {
+/// The bar across the top. Gives back the tip under a transport key the pointer rests on,
+/// and where the BPM field is.
+fn top_bar(ui: &mut Ui, view: &View, wide: f32) -> (Option<(&'static str, [f32; 4])>, [f32; 4]) {
     let mut tip = None;
     let left = if view.window { WINDOW_BUTTONS } else { EDGE };
     // The pages, named large like the device's titles; the one shown is underlined. Where the
@@ -1224,7 +1236,44 @@ fn top_bar(ui: &mut Ui, view: &View, wide: f32) -> Option<(&'static str, [f32; 4
         }
         right -= 48.0;
     }
-    tip
+    (tip, number)
+}
+
+/// The steps a typed BPM can be moved by, and the tempos most beats use.
+pub const TEMPO_NUDGES: [i32; 4] = [-10, -1, 1, 10];
+pub const TEMPO_PRESETS: [u16; 4] = [70, 90, 120, 140];
+
+/// Under the BPM being typed, for a screen with no keyboard: a row of keys that move the
+/// tempo, and a row that set a common one.
+fn tempo_keys(ui: &mut Ui, [nx, ny, nw, nh]: [f32; 4], wide: f32) {
+    let (key, gap, pad) = (56.0, 6.0, 10.0);
+    let tall = KEY_H.medium.max(44.0);
+    let w = key * 4.0 + gap * 3.0 + pad * 2.0;
+    let h = tall * 2.0 + gap + pad * 2.0;
+    let x = (nx + nw / 2.0 - w / 2.0).clamp(EDGE, wide - EDGE - w);
+    let y = ny + nh + 6.0;
+    let card = [x, y, w, h];
+    ui.fill(card, RADIUS.medium, ui.inks.back);
+    ui.outline(card, RADIUS.medium, ui.inks.accent, 2.0);
+    ui.hit(card, Spot::TempoKeys);
+    for (at, by) in TEMPO_NUDGES.into_iter().enumerate() {
+        let rect = [x + pad + at as f32 * (key + gap), y + pad, key, tall];
+        let words = if by > 0 {
+            format!("+{by}")
+        } else {
+            by.to_string()
+        };
+        ui.button(rect, &words, false, Spot::TempoNudge(by));
+    }
+    for (at, tempo) in TEMPO_PRESETS.into_iter().enumerate() {
+        let rect = [
+            x + pad + at as f32 * (key + gap),
+            y + pad + tall + gap,
+            key,
+            tall,
+        ];
+        ui.button(rect, &tempo.to_string(), false, Spot::TempoSet(tempo));
+    }
 }
 
 /// A metronome: the case narrowing to the top, and its arm leaning over.

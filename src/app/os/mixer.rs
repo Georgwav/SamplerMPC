@@ -1,6 +1,6 @@
 //! The Mixer tab: a strip for each pad of the bank and the master effects, and what their clicks do.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::app::pages::effect_of;
@@ -15,6 +15,8 @@ const FLOOR: f32 = -48.0;
 const CLIP_HOLD: f32 = 1.5;
 /// Output this close to the top counts as too loud.
 const TOP: f32 = 0.97;
+/// A second tap on a pan or To echo this soon puts it back.
+const TAP_AGAIN: Duration = Duration::from_millis(400);
 
 /// How loud each pad and the output have been lately, falling back like a real meter.
 pub struct Meters {
@@ -292,6 +294,51 @@ impl App {
         self.master_dials().iter().map(knob).collect()
     }
 
+    /// A strip's pan or To echo: a press holds it and a drag moves it from where it was,
+    /// so a tap a little off never moves a neighbour's. A second tap soon after puts it back
+    /// to Mid, or the echo to Off.
+    fn strip_value(&mut self, hit: Hit, x: f32, first: bool) {
+        let (Spot::Pan(index) | Spot::Send(index)) = hit.spot else {
+            return;
+        };
+        let pad = self.bank * PADS_PER_BANK + index;
+        let pan = matches!(hit.spot, Spot::Pan(_));
+        if first {
+            self.select(pad);
+            let again = (self.os_tapped.take())
+                .is_some_and(|(spot, at)| spot == hit.spot && at.elapsed() < TAP_AGAIN);
+            if again {
+                self.os_grab = None;
+                if pan {
+                    self.set_pan(0.5);
+                    self.say("Pan back to Mid");
+                } else {
+                    self.edit_pad("echo", |pad| pad.send = 0.0);
+                    self.say("To echo back to Off");
+                }
+                return;
+            }
+            self.os_tapped = Some((hit.spot, Instant::now()));
+            let now = self.pads().get(pad).map_or(0.0, |one| {
+                if pan { (one.pan + 1.0) / 2.0 } else { one.send }
+            });
+            self.os_grab = Some((now, x));
+            return;
+        }
+        let Some((from, down)) = self.os_grab else {
+            return;
+        };
+        let share = (from + (x - down) / hit.rect[2].max(1.0)).clamp(0.0, 1.0);
+        // Moved, it is a drag, not the first of two taps.
+        self.os_tapped = None;
+        if pan {
+            self.set_pan(f64::from(share));
+        } else {
+            let send = if share < 0.015 { 0.0 } else { share };
+            self.edit_pad("echo", |pad| pad.send = send);
+        }
+    }
+
     /// A press or drag on the Mixer tab. True if it was one of theirs.
     pub(super) fn mixer_press(&mut self, hit: Hit, (x, y): (f32, f32), first: bool) -> bool {
         let across = f64::from(hit.across(x));
@@ -301,15 +348,7 @@ impl App {
                 self.select(at(index));
                 self.set_level(hit.up(y));
             }
-            Spot::Pan(index) => {
-                self.select(at(index));
-                self.set_pan(across);
-            }
-            Spot::Send(index) => {
-                self.select(at(index));
-                let send = if across < 0.015 { 0.0 } else { across as f32 };
-                self.edit_pad("echo", |pad| pad.send = send);
-            }
+            Spot::Pan(_) | Spot::Send(_) => self.strip_value(hit, x, first),
             Spot::StripMute(index) if first => {
                 self.select(at(index));
                 self.edit_pad("mute", |pad| pad.mute = !pad.mute);
@@ -381,6 +420,63 @@ mod tests {
         assert_eq!(app.solo.iter().copied().collect::<Vec<_>>(), [3, 5]);
         app.os_press(solo, middle(solo));
         assert_eq!(app.solo.iter().copied().collect::<Vec<_>>(), [5]);
+    }
+
+    /// The topmost place on the Mixer, drawn as wide as the tester's screen, that takes `spot`.
+    fn row(app: &mut App, spot: Spot) -> Hit {
+        app.open_os();
+        app.os = Some(Tab::Mixer);
+        let (_, hits) = crate::screen::os::draw(&app.os_view(), (1440, 900), 1.0);
+        let row = hits.into_iter().rev().find(|hit| hit.spot == spot);
+        row.expect("the Mixer shows it")
+    }
+
+    #[test]
+    fn pan_is_big_enough_to_touch_moves_only_by_dragging_and_two_taps_put_it_back() {
+        let mut app = app();
+        let (pan, other) = (row(&mut app, Spot::Pan(4)), row(&mut app, Spot::Pan(5)));
+        let [x, y, w, h] = pan.rect;
+        assert!(h >= 44.0 && w >= 44.0, "{:?}", pan.rect);
+        assert!(other.rect[0] >= x + w + 4.0, "a gap to the next strip's");
+        // A tap, even off to one side, only picks the strip: no pan moves.
+        app.os_press(pan, (x + w * 0.9, y + h / 2.0));
+        app.os_release(pan);
+        assert_eq!(app.selection.pad, 4);
+        assert_eq!(app.pads()[4].pan, 0.0);
+        // A drag moves it from where it was, by how far the finger went.
+        std::thread::sleep(TAP_AGAIN);
+        app.os_press(pan, (x + w / 2.0, y + h / 2.0));
+        app.os_drag(pan, (x + w * 0.75, y + h / 2.0), (w * 0.25, 0.0));
+        app.os_release(pan);
+        let moved = app.pads()[4].pan;
+        assert!((moved - 0.5).abs() < 0.02, "{moved}");
+        assert_eq!(app.pads()[5].pan, 0.0, "the neighbour stays");
+        // Two quick taps: back to Mid.
+        app.os_press(pan, middle(pan));
+        app.os_release(pan);
+        app.os_press(pan, middle(pan));
+        app.os_release(pan);
+        assert_eq!(app.pads()[4].pan, 0.0);
+        assert_eq!(app.os_view().hint, "Pan back to Mid");
+    }
+
+    #[test]
+    fn two_taps_on_to_echo_turn_it_off() {
+        let mut app = app();
+        let send = row(&mut app, Spot::Send(2));
+        let [x, y, w, h] = send.rect;
+        assert!(h >= 44.0);
+        app.os_press(send, (x, y + h / 2.0));
+        app.os_drag(send, (x + w * 0.6, y + h / 2.0), (w * 0.6, 0.0));
+        app.os_release(send);
+        assert!(app.pads()[2].send > 0.5);
+        // Taps on another strip in between don't count as a second tap.
+        std::thread::sleep(TAP_AGAIN);
+        app.os_press(send, middle(send));
+        app.os_release(send);
+        app.os_press(send, middle(send));
+        app.os_release(send);
+        assert_eq!(app.pads()[2].send, 0.0);
     }
 
     #[test]

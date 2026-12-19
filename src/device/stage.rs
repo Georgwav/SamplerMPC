@@ -917,7 +917,10 @@ fn looks(parts: &[Part]) -> Vec<(Vec4, Vec4)> {
             } else if name.starts_with("ring-") {
                 (lamp(part.min, part.max, index), Finish::Plain.code())
             } else if name.starts_with("pad-") {
-                (Vec4::ZERO, Finish::Silicone.code())
+                // Where it is struck, for the wear in the middle of its dish.
+                let middle = lamp(part.min, part.max, index);
+                let finish = Finish::Silicone.code();
+                (Vec4::ZERO, Vec4::new(finish.x, 0.0, middle.x, middle.y))
             } else if ["key-", "knob-", "setting-", "fader-cap"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))

@@ -257,6 +257,13 @@ fn shade(world: vec3f, normal: vec3f, color: vec3f, metal: f32, rough: f32, coat
     let drift = noise3(in.local / 0.003).x - 0.5;
     rough = clamp(rough + bump.x * PLASTIC_JITTER * fine + drift * PLASTIC_SATIN * 2.0, 0.05, 1.0);
     through = select(CAP_TRANSLUCENCY, PAD_TRANSLUCENCY, finish == SILICONE);
+    if (finish == SILICONE) {
+      // Years of fingers polish the middle of a pad a little smoother and darker, unevenly.
+      let worn = exp(-pow(length(in.local.xz - part.finish.zw) / WEAR_RADIUS, 2.0))
+        * (0.7 + 0.6 * noise3(in.local / 0.004).y);
+      rough = clamp(rough - worn * WEAR_POLISH, 0.05, 1.0);
+      color *= 1.0 - worn * WEAR_DARKEN;
+    }
   }
   var light = shade(in.world, normal, color, metal, rough, coat, in.open, through, in.clip.xy);
   if (finish == SILICONE && metal < 0.5) {

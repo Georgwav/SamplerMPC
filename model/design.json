@@ -454,7 +454,7 @@
       }
     },
     "plastic": {
-      "$comment": "Moulded caps, as the app draws them. Keys and knobs are hard plastic with a fine spark-eroded texture; pads are silicone, softer, with a velvet sheen at grazing angles and light that scatters inside them, so their shade and gaps are never dead. size and strength: the texture's grain, m and how much it tilts the surface; satin: how much the sheen varies across a cap; translucency: how much light the silicone and the hard caps let through; sheen: the silicone's grazing glow.",
+      "$comment": "Moulded caps, as the app draws them. Keys and knobs are hard plastic with a fine spark-eroded texture; pads are silicone, softer, with a velvet sheen at grazing angles and light that scatters inside them, so their shade and gaps are never dead. size and strength: the texture's grain, m and how much it tilts the surface; satin: how much the sheen varies across a cap; translucency: how much light the silicone and the hard caps let through; sheen: the silicone's grazing glow. wear: the middle of each pad, polished by fingers: radius, m; polish, how much smoother it is there; darken, how much the skin's oil dulls it.",
       "size": 0.00011,
       "strength": 0.06,
       "roughnessJitter": 0.05,
@@ -463,7 +463,12 @@
         "pad": 0.45,
         "cap": 0.15
       },
-      "sheen": 0.14
+      "sheen": 0.14,
+      "wear": {
+        "radius": 0.008,
+        "polish": 0.18,
+        "darken": 0.025
+      }
     },
     "ringLight": {
       "$comment": "A knob's light ring: a frosted guide over a row of LEDs, so it shows each LED as a soft hot spot, is brightest along its middle, and leaks a little light past the lit end. hotspots: LEDs round the full circle; ripple: how much they show; leak: how much light runs past the end.",

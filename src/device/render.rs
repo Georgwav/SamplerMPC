@@ -35,7 +35,8 @@ pub struct PartState {
     /// On a cap holding an LED it is that LED's, and `glow` is the light it spills into the cap.
     pub lamp: Vec4,
     /// What the part is made of beyond its material: a [`Finish`] as a number; then, on a cap
-    /// holding an LED, how hard that LED is flashing from a hit (0 at rest, up to 2); the rest unused.
+    /// holding an LED, how hard that LED is flashing from a hit (0 at rest, up to 2); then, on a
+    /// pad, the middle of its top in its own frame, x and z, where fingers have worn it.
     pub finish: Vec4,
 }
 
@@ -1085,6 +1086,9 @@ fn lit_source() -> String {
             number("material.plastic.translucency.cap"),
         ),
         ("PAD_SHEEN", number("material.plastic.sheen")),
+        ("WEAR_RADIUS", number("material.plastic.wear.radius")),
+        ("WEAR_POLISH", number("material.plastic.wear.polish")),
+        ("WEAR_DARKEN", number("material.plastic.wear.darken")),
         ("RING_HOTSPOTS", number("material.ringLight.hotspots")),
         ("RING_RIPPLE", number("material.ringLight.ripple")),
         ("RING_LEAK", number("material.ringLight.leak")),

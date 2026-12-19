@@ -6,6 +6,8 @@ mod os;
 mod pages;
 mod placing;
 pub use placing::PadRole;
+#[cfg(test)]
+mod key_tests;
 mod rows;
 mod tempo;
 mod text;
@@ -75,6 +77,10 @@ const STEPWISE: &[&str] = &[
 ];
 /// What RECORD does to a sequence that has hits, said before anything is lost.
 const REPLACE_WARNING: &str = "Pads you play replace their old hits. OVERDUB keeps them";
+/// RECORD pressed while stopped: nothing moves yet, so it says what it waits for, and what a
+/// take does to hits already there before any are lost.
+const ARMED_WORDS: &str = "First pad starts it. Pads you play replace their old hits";
+const ARMED_EMPTY: &str = "Record starts on your first pad. OVERDUB adds to a beat";
 const MESSAGE: Duration = Duration::from_secs(4);
 /// How long the sequence's number stays lit after NEXT SEQ.
 /// Longest sound, in seconds, whose clip is made at once when it is put on a pad: a few
@@ -908,7 +914,12 @@ impl App {
         let now = (self.selection.pad, self.selection.sequence);
         let about = self.message_about.get().unwrap_or(now);
         self.message_about.set(Some(about));
-        (about == now).then_some(words.as_str())
+        // Only words that name that pad or sequence can name the wrong one: the rest stay.
+        let names_pad = about.0 != now.0 && words.contains(&App::label_of(about.0));
+        let names_sequence = about.1 != now.1
+            && (self.project.sequences.get(about.1))
+                .is_some_and(|one| words.contains(one.name.as_str()));
+        (!names_pad && !names_sequence).then_some(words.as_str())
     }
 
     fn send(&mut self, command: Command) {
@@ -2412,14 +2423,28 @@ impl App {
         }
         match (key, self.shift) {
             (Key::Shift, _) => self.shift = !self.shift,
+            // SHIFT + PAD, printed LOOP: it says what the pad does now, as nothing else shows it.
             (Key::Open(Screen::Pad), true) => {
-                self.edit_pad("loop", |pad| {
-                    pad.mode = if pad.mode == PadMode::Loop {
-                        PadMode::OneShot
+                let label = App::label_of(self.selection.pad);
+                if self.pad().is_none_or(|pad| pad.layers.is_empty()) {
+                    self.say(format!(
+                        "Nothing on {label} to loop. SOUNDS puts a sound there"
+                    ));
+                } else {
+                    self.edit_pad("loop", |pad| {
+                        pad.mode = if pad.mode == PadMode::Loop {
+                            PadMode::OneShot
+                        } else {
+                            PadMode::Loop
+                        };
+                    });
+                    let name = self.name();
+                    self.say(if self.pad().is_some_and(|pad| pad.mode == PadMode::Loop) {
+                        format!("{name} loops now: tap {label} to start, again to stop. SHIFT + PAD: off")
                     } else {
-                        PadMode::Loop
-                    };
-                });
+                        format!("{name} plays once per hit again")
+                    });
+                }
             }
             // SHIFT + SONG = SAVE: it saves by itself too, this makes sure and says so, then
             // shows BEAT: new, open, export. With the touch screen up, its Beat sheet.
@@ -2443,6 +2468,11 @@ impl App {
                 }
             }
             (Key::Open(screen), shift) => {
+                // FX PADS has the screen and the pads: a page key leaves it, as "<" does, or
+                // the page asked for would stay hidden behind it.
+                if self.xy {
+                    self.mode_off(placing::Takes::Fx);
+                }
                 // A new page starts with its own hint: what was said on the last one is done.
                 self.message = None;
                 let screen = match screen {
@@ -2588,15 +2618,23 @@ impl App {
             }
             (Key::Auto, false) => {
                 self.auto = !self.auto;
+                // It records the knobs of MASTER FX: on, that page shows, so the key is never
+                // on with nothing to say which knobs it means.
+                if self.auto {
+                    self.open_own(Screen::Master);
+                }
                 self.say(if self.auto {
-                    "Knob moves are written while you record"
+                    "Knob rec on: RECORD, then turn Filter, Echo or Crunch"
                 } else {
-                    "Knob moves only play back"
+                    "Knob rec off. Written moves still play back. SHIFT + KNOB REC clears"
                 });
+            }
+            (Key::Auto, true) if self.sequence().moves.is_empty() => {
+                self.say("No knob moves to clear. KNOB REC, then RECORD, writes them");
             }
             (Key::Auto, true) => {
                 self.edit_sequence("moves", |one| one.moves.clear());
-                self.say("Knob moves cleared");
+                self.say("Knob moves cleared. UNDO brings them back");
             }
             (Key::Fx, _) => {
                 let off = if self.xy {
@@ -2782,6 +2820,13 @@ impl App {
                 }
                 self.send_pattern();
                 self.send(Command::Play);
+                // Nothing to hear is not a fault: it says what makes a beat.
+                let silent = (self.project.sequences.iter())
+                    .all(|one| one.tracks.iter().all(|track| track.events.is_empty()));
+                let quiet = self.recording == Recording::Off && !self.overdub;
+                if silent && quiet && !song_shown {
+                    self.say("Nothing to play yet. STEPS or RECORD makes a beat");
+                }
             }
         }
         if !matches!(key, Key::Shift) && self.shift && !self.shift_held {
@@ -2902,7 +2947,8 @@ impl App {
             // Count-in on (TEMPO page): one bar of clicks, then it records.
             Recording::Armed if self.count_first => return self.count_in(),
             // Before anything is lost, it says what a take does to the pads played.
-            Recording::Armed => self.say(REPLACE_WARNING),
+            Recording::Armed if self.sequence_is_empty() => self.say(ARMED_EMPTY),
+            Recording::Armed => self.say(ARMED_WORDS),
             Recording::Off if was == Recording::On && self.playing() => self.say_recorded(),
             Recording::Off => {}
         }
@@ -3677,6 +3723,12 @@ impl App {
         (found.color, level)
     }
 
+    /// The sequence the pads play has no hits yet.
+    fn sequence_is_empty(&self) -> bool {
+        let mut tracks = self.sequence().tracks.iter();
+        tracks.all(|track| track.events.is_empty())
+    }
+
     /// The pad has hits in the sequence, on any track.
     fn has_hits(&self, index: usize) -> bool {
         self.sequence().tracks.iter().any(|track| {
@@ -3980,19 +4032,25 @@ mod light_tests {
         let page = app.page();
         assert!(!page.hint.contains("B01"), "stale: {}", page.hint);
         assert!(!page.said);
-        // Said in the same move that picks the pad, it is about the new pad and stays.
-        app.say("Kept");
+        // Words that name no pad are true of any pad: they stay until their time is up.
+        app.say("1 sound is missing. Find it in SOUNDS");
         app.select(2);
-        assert_eq!(app.page().hint, "Kept");
         app.select(3);
-        assert_ne!(app.page().hint, "Kept", "any message, not only the bank's");
+        assert_eq!(app.page().hint, "1 sound is missing. Find it in SOUNDS");
+        // Said in the same move that picks the pad, it is about the new pad and stays.
+        app.say("Hat is on A03");
+        app.select(2);
+        assert_eq!(app.page().hint, "Hat is on A03");
+        app.select(3);
+        assert_ne!(app.page().hint, "Hat is on A03");
         // The same when another sequence is picked.
         app.press(Key::Shift);
         app.press(Key::Seq);
-        app.say("About the new sequence");
-        assert_eq!(app.page().hint, "About the new sequence");
+        let name = app.sequence().name.clone();
+        app.say(format!("{name} is new and empty"));
+        assert_eq!(app.page().hint, format!("{name} is new and empty"));
         app.pick_sequence(0);
-        assert_ne!(app.page().hint, "About the new sequence");
+        assert_ne!(app.page().hint, format!("{name} is new and empty"));
     }
 
     #[test]
@@ -4070,7 +4128,7 @@ mod light_tests {
         };
         assert_eq!(at, 0, "SELECT starts on Saved");
         let names: Vec<_> = rows[1..3].iter().map(|row| row.0.as_str()).collect();
-        assert_eq!(names, ["New beat", "Export"]);
+        assert_eq!(names, ["New beat", "Export a sound file"]);
         // The open beat is named once, in the list of beats, not on the Saved row too.
         let named = rows.iter().filter(|row| row.0 == app.project.name);
         assert_eq!(named.count(), 1);
@@ -4405,7 +4463,9 @@ mod swarm_tests {
         let crate::screen::Body::List { rows, .. } = page.body else {
             panic!("BEAT is a list");
         };
-        assert_eq!(rows[0], ("Saved".to_owned(), app.project.name.clone()));
+        assert_eq!(rows[0].0, "Saved");
+        // The open beat is named once, on its own row and in the title.
+        assert_eq!(rows[0].1, "by itself, as you go");
         // With the touch screen up, SAVE opens its Beat sheet instead.
         app.open_os();
         app.press(Key::Shift);

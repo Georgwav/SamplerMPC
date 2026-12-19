@@ -199,10 +199,14 @@ impl App {
             Screen::Export => self.export_page(),
             Screen::Sample => self.sample_page(),
             Screen::Master => {
-                let hint = if self.row == 0 {
-                    "Effects on everything. SELECT: moves, echo time"
-                } else {
-                    "Turn a knob down to clear its moves. Push SELECT: clear all"
+                let hint = match self.row {
+                    0 if self.auto => "RECORD, then turn a knob: its moves are written",
+                    0 => "Effects on everything. SELECT: moves, echo time",
+                    2 => "Knob 1: how fast the echo repeats",
+                    _ if self.sequence().moves.is_empty() => {
+                        "No knob moves yet. KNOB REC, then RECORD, writes them"
+                    }
+                    _ => "Turn a knob down to clear its moves. Push SELECT: clear all",
                 };
                 let body = Body::Effects {
                     filter: self.master.filter,
@@ -1115,6 +1119,8 @@ impl App {
                 ]
             }
             Screen::Master => self.master_row_dials(),
+            // BEAT is a list: the knobs would change a pad nobody is looking at.
+            Screen::Beats => [dial("", "", 0.0), dial("", "", 0.0), dial("", "", 0.0)],
             Screen::Notes => self.notes_dials(),
             Screen::Repeat => {
                 let mut dials = self.repeat_dials();
@@ -1145,7 +1151,7 @@ impl App {
                 let third = if self.shift {
                     let at = Depth::ALL.iter().position(|one| *one == choice.depth);
                     dial(
-                        "Quality",
+                        "Bit depth",
                         depth_words(choice.depth),
                         share_of(at.unwrap_or(1), Depth::ALL.len()),
                     )
@@ -1181,7 +1187,7 @@ impl App {
                     dial("Space", "-", 0.0),
                 ]
             }
-            Screen::Home | Screen::Beats => {
+            Screen::Home => {
                 let space = amount(&pad, EffectKind::Space);
                 let Some(layer) = layer else {
                     return ["Sound speed", "Pitch", "Space"].map(|name| dial(name, "-", 0.0));
@@ -1480,6 +1486,10 @@ impl App {
             return;
         }
         match (self.screen, index) {
+            (Screen::Beats, _) => {
+                self.popup = None;
+                self.say("The knobs rest on BEAT. Turn SELECT, push to choose");
+            }
             (Screen::Sample, 0) => {
                 self.set_from(share);
                 self.changed = true;
@@ -1534,12 +1544,12 @@ impl App {
                 self.changed = true;
             }
             (Screen::Sounds, _) => {}
-            (Screen::Home | Screen::Beats, 0) => self.set_speed(share),
-            (Screen::Home | Screen::Beats, 1) => {
+            (Screen::Home, 0) => self.set_speed(share),
+            (Screen::Home, 1) => {
                 let semitones = (share * 48.0 - 24.0).round() as i8;
                 self.edit_layer("pitch", |layer| layer.semitones = semitones);
             }
-            (Screen::Home | Screen::Beats, _) => {
+            (Screen::Home, _) => {
                 self.set_effect(EffectKind::Space, share);
             }
             (Screen::Tempo, 0) => self.set_tempo(tempo),
@@ -1839,6 +1849,11 @@ impl App {
         } else {
             steps
         };
+        // EXPORT and SAMPLE have no rows, and are not about one pad: SELECT is for pushing
+        // there. Turning it would pick another pad unseen.
+        if matches!(self.screen, Screen::Export | Screen::Sample) {
+            return;
+        }
         if self.count() == 0 {
             let from = self.bank * PADS_PER_BANK;
             let pad = (self.selection.pad - from) as i32 + steps;
@@ -1872,11 +1887,13 @@ impl App {
         self.row = row;
         self.beats_ask = None;
         self.changed = true;
+        // On SONG, BEAT and MASTER FX, what was said gives way to what the new row does.
+        if matches!(self.screen, Screen::Song | Screen::Beats | Screen::Master) {
+            self.message = None;
+        }
         if self.screen != Screen::Song {
             return;
         }
-        // On SONG, what was said gives way to what the new row does.
-        self.message = None;
         // Turning only points: the knobs follow a part, the pads keep their sequence.
         if let SongRow::Part(at) = self.song_row() {
             self.song_at = at;
@@ -2257,7 +2274,10 @@ impl App {
         let mut rows = vec![
             (self.save_state().to_owned(), kept.to_owned()),
             ("New beat".to_owned(), "empty".to_owned()),
-            ("Export a sound file".to_owned(), format!("push: {open}.wav")),
+            (
+                "Export a sound file".to_owned(),
+                format!("push: {open}.wav"),
+            ),
         ];
         rows.extend(
             (projects.into_iter().skip(1)).map(|(name, note, _)| match note.as_str() {

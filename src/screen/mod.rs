@@ -552,6 +552,10 @@ fn paint(page: &Page) -> Canvas {
     hint_line(&mut canvas, page, &inks, hover == Some(Spot::Hint));
     let column = (WIDTH - EDGE * 2.0) / 3.0;
     for (index, dial) in page.dials.iter().enumerate() {
+        // A knob with no name does nothing on this page: no line to drag, nothing to read.
+        if dial.name.is_empty() && dial.value.is_empty() {
+            continue;
+        }
         let x = EDGE + column * index as f32;
         let room = column - 34.0;
         let over = matches!(hover, Some(Spot::Dial(at, _)) if at == index);

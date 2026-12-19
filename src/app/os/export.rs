@@ -183,8 +183,10 @@ impl App {
         if !self.export_choice.loops_picked {
             self.export_choice.loops = self.useful_loops();
         }
-        // With nothing to write, the page says why in its own words.
-        if !self.export_about().2 {
+        // With nothing to write, the page says why in its own words. With a muted pad it
+        // waits too: the page says the pad won't be in the file before the file is written.
+        let muted = (self.pads().iter()).any(|pad| pad.mute && !pad.layers.is_empty());
+        if !self.export_about().2 && !muted {
             self.export();
         }
     }
@@ -391,7 +393,7 @@ mod tests {
         let crate::screen::Body::List { rows, at } = app.page().body else {
             panic!("BEAT is a list");
         };
-        assert_eq!(rows[at].0, "Export");
+        assert_eq!(rows[at].0, "Export a sound file");
     }
 
     fn words(app: &mut App) -> (String, String) {

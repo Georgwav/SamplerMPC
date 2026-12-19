@@ -70,7 +70,20 @@ fn finish(mut audio: Vec<Frame>, layer: &Layer, inserts: &[Effect], rate: u32) -
         let gain = gain * rise * fall;
         *frame = frame.map(|x| x * gain);
     }
-    effects::apply(audio, inserts, rate)
+    let mut audio = effects::apply(audio, inserts, rate);
+    // Whatever went wrong on the way, a frame the engine can't play becomes silence.
+    if !all_finite(&audio) {
+        for x in audio.as_flattened_mut() {
+            if !x.is_finite() {
+                *x = 0.0;
+            }
+        }
+    }
+    audio
+}
+
+fn all_finite(audio: &[Frame]) -> bool {
+    audio.as_flattened().iter().all(|x| x.is_finite())
 }
 
 /// Changes speed and pitch on their own.
@@ -82,7 +95,10 @@ fn warp(audio: Vec<Frame>, rate: u32, speed: f64, semitones: f64) -> Vec<Frame> 
     let mut stretcher = Stretcher::preset_default(2, rate);
     stretcher.set_transpose_factor_semitones(semitones as f32, Some(8000.0 / rate as f32));
     let mut output = vec![Frame::default(); length];
-    if !stretcher.exact(audio.as_flattened(), output.as_flattened_mut()) {
+    let stretched = stretcher.exact(audio.as_flattened(), output.as_flattened_mut());
+    // A short sound slowed down a lot can come back broken, and one broken frame would
+    // silence everything that plays after it.
+    if !stretched || !all_finite(&output) {
         // Too short to stretch: like a record instead.
         return resample(&audio, audio.len() as f64 / length as f64);
     }
@@ -196,6 +212,15 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_short_sound_slowed_right_down_stays_playable() {
+        // 58 ms slowed to under a third once came back from the stretcher as NaN.
+        let audio = tone(440.0, 48_000, 0.0577);
+        let slowed = warp(audio, 48_000, 0.298, 7.0);
+        assert!(!slowed.is_empty());
+        assert!(slowed.as_flattened().iter().all(|x| x.is_finite()));
+    }
+
     /// Counts upward crossings in the middle half.
     fn pitch(audio: &[Frame], rate: u32) -> f64 {
         let middle = &audio[audio.len() / 4..audio.len() * 3 / 4];
@@ -292,3 +317,4 @@ mod tests {
         println!("{} frames in {:?}", out.len(), start.elapsed());
     }
 }
+

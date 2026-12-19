@@ -1367,7 +1367,7 @@ fn a_take_is_always_shown_and_kept_or_thrown_away_on_purpose() {
     let files = |audio: &std::path::Path| std::fs::read_dir(audio).unwrap().count();
     let before = files(&audio);
     player.app.press(Key::Open(Screen::Sample));
-    assert!(player.app.page().hint.starts_with("REC or push SELECT"));
+    assert!(player.app.page().hint.starts_with("RECORD or push SELECT"));
     assert!(matches!(player.app.page().body, Body::Meter { .. }));
     // From this device, starting at once.
     player.app.set_dial(0, 1.0);

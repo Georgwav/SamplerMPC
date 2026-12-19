@@ -628,7 +628,7 @@ impl App {
                     cuts: Vec::new(),
                     at: None,
                 },
-                "REC or push SELECT: stop. Then press a pad for it",
+                "RECORD or push SELECT: stop. Then press a pad for it",
             ),
             Some(_) => (
                 "SAMPLE".into(),
@@ -636,12 +636,12 @@ impl App {
                     "Listening",
                     format!("Starts with the first sound from {from}"),
                 ),
-                "REC, push SELECT or BACK: cancel",
+                "RECORD, push SELECT or <: cancel",
             ),
             None if waiting => (
                 "SAMPLE".into(),
                 meter("Keep it?", "Press a pad for the take".into()),
-                "Press a pad to keep it. REC: the next empty pad. BACK: throw it away",
+                "Press a pad to keep it. RECORD: the next empty pad. <: throw it away",
             ),
             None => (
                 "SAMPLE".into(),
@@ -650,7 +650,7 @@ impl App {
                     format!("Records {from}. REC GAIN on the back sets the level"),
                 ),
                 // Someone with a file in hand presses SAMPLE too: it says where files go.
-                "REC or push SELECT to start. Have a file? Drag it onto the window",
+                "RECORD or push SELECT to start. Have a file? Drag it onto the window",
             ),
         }
     }
@@ -1064,7 +1064,7 @@ impl App {
         let pad = self.pad_name();
         self.say(match placed {
             0 => "No empty pads left".to_owned(),
-            1 => format!("It is on pad {pad}. Play it, or press REC to record it"),
+            1 => format!("It is on pad {pad}. Play it, or press RECORD to record it"),
             _ if placed < parts.len() => {
                 format!("{placed} of {} parts fit on the pads", parts.len())
             }
@@ -2368,7 +2368,8 @@ impl App {
     pub fn click_screen(&mut self, x: f32, y: f32) -> bool {
         let page = self.page();
         match crate::screen::spot(&page, x, y) {
-            Some(Spot::Title) if self.screen != Screen::Home => self.press(Key::Back),
+            // The "<" is there on every page but HOME, and on a banner that names it.
+            Some(Spot::Title) if crate::screen::shows_back(&page) => self.press(Key::Back),
             Some(Spot::Note) => {
                 self.screen = if self.screen == Screen::Tempo {
                     Screen::Home

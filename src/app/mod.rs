@@ -4711,6 +4711,35 @@ mod fit_tests {
             .collect()
     }
 
+    /// The device has no BACK key and its record key is printed RECORD: the words on the
+    /// screen name the "<" it shows, and a click on it leaves the mode.
+    #[test]
+    fn a_banner_names_only_what_is_on_the_device() {
+        let mut app = app();
+        app.press(Key::Open(Screen::Sample));
+        assert!(app.page().hint.starts_with("RECORD or push SELECT"));
+        app.press(Key::Open(Screen::Sounds));
+        app.turn_select(2);
+        app.push_select();
+        assert!(app.placing.is_some(), "a sound waits for its pad");
+        let page = app.page();
+        let (_, leave) = page.banner.clone().expect("the waiting sound is named");
+        assert!(leave.ends_with("<: cancel"), "{leave}");
+        assert!(!leave.contains("BACK"));
+        assert!(crate::screen::shows_back(&page));
+        app.click_screen(0.02, 0.05);
+        assert!(app.placing.is_none(), "the < on the banner cancels");
+        assert_eq!(app.screen, Screen::Sounds, "one step back, not two");
+        // At HOME the header has no "<"; a banner that names it shows it, and it works.
+        app.turn_select(2);
+        app.push_select();
+        app.screen = Screen::Home;
+        let page = app.page();
+        assert!(!page.back && crate::screen::shows_back(&page));
+        app.click_screen(0.02, 0.05);
+        assert!(app.placing.is_none());
+    }
+
     #[test]
     fn no_page_cuts_its_words_short() {
         let mut app = app();

@@ -383,8 +383,16 @@ impl ApplicationHandler<Event> for Desk {
             let proxy = self.proxy.clone();
             let size = window.inner_size();
             let size = (size.width.max(1), size.height.max(1));
+            // How often the display shows a new picture: 60 a second unless it says otherwise.
+            let period = window
+                .current_monitor()
+                .and_then(|monitor| monitor.refresh_rate_millihertz())
+                .map_or(1.0 / 60.0, |rate| 1000.0 / f64::from(rate.max(1)));
             std::thread::spawn(move || {
-                if let Err(error) = paint(&instance, &surface, size, &model, &pictures, &proxy) {
+                let pace = Pace::new(period);
+                if let Err(error) =
+                    paint(&instance, &surface, size, &model, &pictures, &proxy, pace)
+                {
                     eprintln!("{error}");
                     std::process::exit(1);
                 }
@@ -1662,6 +1670,85 @@ fn icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(small, small_width, small_height).ok()
 }
 
+/// Keeps movement smooth on a slower graphics card: while the device or the camera moves and
+/// pictures come later than the display wants them, moving views are drawn smaller; once they
+/// keep up for a good while, a size larger is tried again.
+struct Pace {
+    /// Seconds between two pictures on the display.
+    period: f64,
+    last: Option<Instant>,
+    late: u32,
+    on_time: u32,
+    scale: f32,
+    /// The largest size still worth trying: one that was tried and fell behind again soon
+    /// is not tried again.
+    ceiling: f32,
+    raised: bool,
+}
+
+impl Pace {
+    /// Late pictures in a row, less on-time ones, before moving views are drawn smaller.
+    const LATE: u32 = 6;
+    /// Moving pictures in a row on time before a larger size is tried again.
+    const ON_TIME: u32 = 240;
+    const STEP: f32 = 0.125;
+
+    fn new(period: f64) -> Self {
+        Self {
+            period: period.clamp(1.0 / 360.0, 1.0 / 24.0),
+            last: None,
+            late: 0,
+            on_time: 0,
+            scale: 1.0,
+            ceiling: 1.0,
+            raised: false,
+        }
+    }
+
+    /// A picture went to the display. Gives back the new size to draw moving views at,
+    /// when it changes.
+    fn shown(&mut self, moved: bool, now: Instant) -> Option<f32> {
+        let last = self.last.replace(now).filter(|_| moved);
+        if !moved {
+            self.last = None;
+            return None;
+        }
+        let gap = now.duration_since(last?).as_secs_f64();
+        // A pause between moves, not a slow picture.
+        if gap > 0.5 {
+            return None;
+        }
+        if gap > self.period * 1.5 {
+            self.late += 1;
+            self.on_time = 0;
+        } else {
+            self.late = self.late.saturating_sub(1);
+            self.on_time += 1;
+        }
+        let smallest = crate::device::render::SMALLEST;
+        if self.late >= Self::LATE && self.scale > smallest {
+            if self.raised {
+                self.ceiling = self.scale - Self::STEP;
+            }
+            self.raised = false;
+            self.scale = (self.scale - Self::STEP).max(smallest);
+        } else if self.on_time >= Self::ON_TIME && self.raised {
+            // The larger size held up: it stays.
+            self.raised = false;
+            self.on_time = 0;
+            return None;
+        } else if self.on_time >= Self::ON_TIME && self.scale < self.ceiling {
+            self.scale = (self.scale + Self::STEP).min(self.ceiling);
+            self.raised = true;
+        } else {
+            return None;
+        }
+        self.late = 0;
+        self.on_time = 0;
+        Some(self.scale)
+    }
+}
+
 /// Runs on its own thread, so the pads never wait for the picture.
 fn paint(
     instance: &wgpu::Instance,
@@ -1670,8 +1757,11 @@ fn paint(
     model: &Model,
     pictures: &Receiver<Picture>,
     proxy: &EventLoopProxy<Event>,
+    mut pace: Pace,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (adapter, device, queue) = gpu(instance, Some(surface))?;
+    let card = adapter.get_info();
+    eprintln!("Drawing with {} ({:?})", card.name, card.backend);
     let mut config = surface.get_default_config(&adapter, size.0, size.1).ok_or(
         if cfg!(target_os = "macos") {
             "This Mac can't show the device"
@@ -1724,6 +1814,10 @@ fn paint(
                     );
                 }
                 renderer.queue.present(texture);
+                let moved = !picture.panel_on && renderer.moved();
+                if let Some(scale) = pace.shown(moved, Instant::now()) {
+                    renderer.set_scale(scale);
+                }
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 surface.configure(&renderer.device, &config);
@@ -1738,6 +1832,59 @@ fn paint(
         last = Some(picture);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    /// Feeds `count` moving pictures `gap` seconds apart; gives back the last new size.
+    fn feed(pace: &mut Pace, at: &mut Instant, gap: f64, count: usize) -> Option<f32> {
+        let mut scale = None;
+        for _ in 0..count {
+            *at += Duration::from_secs_f64(gap);
+            scale = pace.shown(true, *at).or(scale);
+        }
+        scale
+    }
+
+    #[test]
+    fn a_card_that_keeps_up_draws_at_full_size() {
+        let (mut pace, mut at) = (Pace::new(1.0 / 60.0), Instant::now());
+        assert_eq!(feed(&mut pace, &mut at, 1.0 / 60.0, 1000), None);
+        assert_eq!(pace.scale, 1.0);
+    }
+
+    #[test]
+    fn late_pictures_shrink_moving_views_down_to_the_smallest() {
+        let (mut pace, mut at) = (Pace::new(1.0 / 60.0), Instant::now());
+        assert_eq!(feed(&mut pace, &mut at, 1.0 / 30.0, 8), Some(0.875));
+        feed(&mut pace, &mut at, 1.0 / 20.0, 200);
+        assert_eq!(pace.scale, crate::device::render::SMALLEST);
+    }
+
+    #[test]
+    fn pauses_and_still_pictures_are_not_late() {
+        let (mut pace, mut at) = (Pace::new(1.0 / 60.0), Instant::now());
+        for _ in 0..50 {
+            feed(&mut pace, &mut at, 1.0 / 60.0, 1);
+            at += Duration::from_secs(1);
+            assert_eq!(pace.shown(false, at), None);
+        }
+        assert_eq!(pace.scale, 1.0);
+    }
+
+    #[test]
+    fn a_larger_size_that_falls_behind_again_is_not_tried_again() {
+        let (mut pace, mut at) = (Pace::new(1.0 / 60.0), Instant::now());
+        feed(&mut pace, &mut at, 1.0 / 30.0, 8);
+        assert_eq!(pace.scale, 0.875);
+        // Keeps up at the smaller size, so the full size is tried, and falls behind again.
+        assert_eq!(feed(&mut pace, &mut at, 1.0 / 60.0, 240), Some(1.0));
+        assert_eq!(feed(&mut pace, &mut at, 1.0 / 30.0, 8), Some(0.875));
+        assert_eq!(feed(&mut pace, &mut at, 1.0 / 60.0, 2000), None);
+        assert_eq!(pace.scale, 0.875);
+    }
 }
 
 #[cfg(all(test, not(target_os = "macos")))]

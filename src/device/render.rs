@@ -17,6 +17,9 @@ const TABLE_SIZE: u32 = 4096;
 const SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = 2048;
 const BLOOM_LEVELS: u32 = 5;
+/// The smallest share of the window's width and height a moving view is drawn at, when the
+/// graphics card can't keep up at full size.
+pub const SMALLEST: f32 = 0.5;
 /// How many pictures a still view is refined over: each one a fraction of a pixel aside, its soft
 /// shadow sampled afresh, all of them averaged, so fine detail stops shimmering.
 pub const REFINE: u32 = 16;
@@ -130,12 +133,21 @@ pub struct Renderer {
     /// How many pictures in a row have shown the same thing, and what that was.
     still: u32,
     last: Vec<u8>,
+    /// A new picture on the device's screen since the last one was drawn.
+    new_screen: bool,
+    /// Whether the last picture moved, and was drawn smaller for it.
+    moved: bool,
+    quick: bool,
+    /// The share of the window's width and height a moving view is drawn at.
+    scale: f32,
     /// What the shadow map was last drawn from: the sun's view and every part's place.
     shadowed: Vec<u8>,
     /// The full-window screen, drawn instead of the device while it is open.
     panel_pipeline: wgpu::RenderPipeline,
     panel: Option<((u32, u32), wgpu::Texture, wgpu::BindGroup)>,
     targets: Option<Targets>,
+    /// The same, at `scale`, for moving views.
+    quick_targets: Option<Targets>,
     boxes: [Softbox; 4],
     soft: [Vec4; 3],
 }
@@ -521,10 +533,15 @@ impl Renderer {
             keep,
             still: 0,
             last: Vec::new(),
+            new_screen: false,
+            moved: false,
+            quick: false,
+            scale: 1.0,
             shadowed: Vec::new(),
             panel_pipeline,
             panel: None,
             targets: None,
+            quick_targets: None,
             soft: soft(&boxes),
             boxes,
             device,
@@ -535,8 +552,19 @@ impl Renderer {
     /// Shows a new picture on the device's screen, as straight RGBA.
     pub fn show(&mut self, pixels: &[u8]) {
         upload(&self.queue, &self.screen, 0, SCREEN, pixels);
-        self.still = 0;
-        self.last.clear();
+        self.new_screen = true;
+    }
+
+    /// Whether the last picture showed the device or the camera moving.
+    pub fn moved(&self) -> bool {
+        self.moved
+    }
+
+    /// Draws moving views at `scale` of the window's width and height: smaller when the
+    /// graphics card can't keep up, so movement stays smooth. Still views are always refined
+    /// at full size.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale.clamp(SMALLEST, 1.0);
     }
 
     /// Whether the last picture was of a still view that further pictures would still refine.
@@ -598,35 +626,57 @@ impl Renderer {
         place: &Placement,
         parts: &[PartState],
     ) {
-        if self
-            .targets
-            .as_ref()
-            .is_none_or(|targets| targets.size != size)
-        {
-            self.targets = Some(self.targets_for(size));
-        }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view = pose.matrix(aspect);
         let mut seen = bytemuck::bytes_of(&view).to_vec();
         seen.extend_from_slice(bytemuck::cast_slice(parts));
         seen.extend_from_slice(bytemuck::bytes_of(&place.world));
-        if seen == self.last {
-            self.still = (self.still + 1).min(REFINE);
-        } else {
+        self.moved = seen != self.last;
+        let quick = self.moved && self.scale < 1.0;
+        // Moved, a new screen, or the first full-size picture after small ones: start afresh.
+        if self.moved || self.new_screen || self.quick {
             self.still = 0;
-            self.last = seen;
+        } else {
+            self.still = (self.still + 1).min(REFINE);
+        }
+        self.last = seen;
+        self.new_screen = false;
+        self.quick = quick;
+        let drawn = if quick {
+            let shrunk = |length: u32| ((length as f32 * self.scale).round() as u32).max(1);
+            (shrunk(size.0), shrunk(size.1))
+        } else {
+            size
+        };
+        let slot = if quick {
+            &self.quick_targets
+        } else {
+            &self.targets
+        };
+        if slot.as_ref().is_none_or(|targets| targets.size != drawn) {
+            let made = Some(self.targets_for(drawn));
+            if quick {
+                self.quick_targets = made;
+            } else {
+                self.targets = made;
+            }
         }
         // Each refining picture a fraction of a pixel aside, spread evenly over the pixel.
         let aside = if self.still == 0 {
             Vec3::ZERO
         } else {
             Vec3::new(
-                (halton(self.still, 2) - 0.5) * 2.0 / size.0 as f32,
-                (halton(self.still, 3) - 0.5) * 2.0 / size.1.max(1) as f32,
+                (halton(self.still, 2) - 0.5) * 2.0 / drawn.0 as f32,
+                (halton(self.still, 3) - 0.5) * 2.0 / drawn.1.max(1) as f32,
                 0.0,
             )
         };
-        let Some(targets) = &self.targets else { return };
+        let targets = if quick {
+            &self.quick_targets
+        } else {
+            &self.targets
+        };
+        let Some(targets) = targets else { return };
         let reach = 0.2 + 0.08 * place.lifted;
         let middle = place.world.transform_point3(place.centre);
         let light = directx::orthographic(-reach, reach, -reach, reach, 0.1, 1.4)
@@ -1170,6 +1220,8 @@ pub fn gpu(
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), Box<dyn std::error::Error>> {
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         compatible_surface: surface,
+        // A laptop with two graphics cards runs this on the fast one, not the built-in one.
+        power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
